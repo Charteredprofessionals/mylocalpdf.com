@@ -160,6 +160,33 @@ export function PropertiesPanel() {
         </Row>
       )}
 
+      {ann.type === 'whiteout' && (
+        <Row label="Cover color">
+          <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+            <input
+              type="color"
+              value={ann.fill || '#ffffff'}
+              onChange={(e) => set({ fill: e.target.value })}
+              aria-label="Cover color"
+            />
+            <button
+              className={`btn small ${!ann.fill || ann.fill.toLowerCase() === '#ffffff' ? 'primary' : ''}`}
+              onClick={() => set({ fill: '#ffffff' })}
+              title="Whiteout (white cover)"
+            >
+              White
+            </button>
+            <button
+              className={`btn small ${ann.fill?.toLowerCase() === '#000000' ? 'primary' : ''}`}
+              onClick={() => set({ fill: '#000000' })}
+              title="Redact (black cover)"
+            >
+              Black
+            </button>
+          </div>
+        </Row>
+      )}
+
       {ann.type === 'link' && (
         <div className="field">
           <label className="field-label">Target URL</label>

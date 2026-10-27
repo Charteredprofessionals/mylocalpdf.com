@@ -144,7 +144,14 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
     [zoom],
   );
 
-  const creating = ['text', 'shape', 'draw', 'highlight', 'underline', 'strikethrough', 'whiteout', 'link', 'formfield', 'sticky'].includes(activeTool);
+  const creating = ['text', 'shape', 'draw', 'highlight', 'underline', 'strikethrough', 'whiteout', 'redact', 'link', 'formfield', 'sticky'].includes(activeTool);
+
+  // Redact & Whiteout share the whiteout annotation (a fill-colored opaque
+  // cover) — the tool only decides the DEFAULT color. Boxes stay directly
+  // editable (drag = move, handles = resize) even while the cover tool is
+  // active, so users never have to bounce to Select to fix a placement.
+  const coverTool = activeTool === 'whiteout' || activeTool === 'redact';
+  const coverDefaultFill = activeTool === 'redact' ? defaults.redactColor : defaults.whiteoutColor;
 
   // ---------- edit-existing-text helpers (B4) ----------
 
@@ -525,8 +532,8 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
       };
       d.draft = draft;
       setPreview(draft);
-    } else if (activeTool === 'whiteout') {
-      const draft: AnyAnnotation = { id: 'preview', type: 'whiteout', pageIndex: sequenceIndex, x, y, width: w, height: h };
+    } else if (coverTool) {
+      const draft: AnyAnnotation = { id: 'preview', type: 'whiteout', pageIndex: sequenceIndex, x, y, width: w, height: h, fill: coverDefaultFill };
       d.draft = draft;
       setPreview(draft);
     } else if (activeTool === 'underline' || activeTool === 'strikethrough') {
@@ -594,18 +601,24 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
     }
     const { id: _drop2, ...rest2 } = p;
     void _drop2;
-    store.addAnnotation(rest2);
+    const created = store.addAnnotation(rest2);
+    if (p.type === 'whiteout') store.selectSilent(created.id); // handles appear immediately — drag body to move, handles to resize
     if (p.type === 'shape') logAction('add', `shape:${p.shape}`);
   };
 
   // ---------- move / resize ----------
 
   const beginMove = (e: React.PointerEvent, ann: AnyAnnotation) => {
-    if (activeTool !== 'select' || e.button !== 0) return;
+    if (e.button !== 0) return;
+    // Select moves anything; the cover tools move their own boxes in place
+    // (Sejda-style direct manipulation — no tool round-trip needed).
+    const coverAdjust = coverTool && ann.type === 'whiteout';
+    if (activeTool !== 'select' && !coverAdjust) return;
     const target = e.target as HTMLElement;
     if (target.closest('input, textarea, select, [data-no-drag]')) return;
     e.stopPropagation();
-    store.select(ann.id);
+    if (coverAdjust) store.selectSilent(ann.id);
+    else store.select(ann.id);
     const pt = toDisplay(e);
     drag.current = { mode: 'move', startX: pt.x, startY: pt.y, orig: { ...ann } };
     try {
@@ -682,7 +695,8 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
 
   const renderAnnotation = (ann: AnyAnnotation, idx: number) => {
     const selected = ann.id === selectedAnnotationId;
-    const interactive = activeTool === 'select';
+    const coverAdjust = coverTool && ann.type === 'whiteout';
+    const interactive = activeTool === 'select' || coverAdjust;
     const bbox = selBbox(ann);
     const common: React.CSSProperties = {
       left: bbox.x * zoom,
@@ -928,6 +942,7 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
         onDoubleClick={() => {
           if (ann.type === 'text') setEditingId(ann.id);
           if (ann.type === 'sticky') setEditingId(ann.id);
+          if (ann.type === 'whiteout' && coverTool) store.select(ann.id); // open Properties (cover color) on demand
           if (ann.type === 'link') {
             const u = sanitizeLinkUrl(ann.url);
             if (u) window.open(u, '_blank', 'noopener');
@@ -1134,7 +1149,7 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
               zIndex: 999,
             }}
           >
-            {preview.type === 'whiteout' && <div className="ann-whiteout" style={{ opacity: 0.85 }} />}
+            {preview.type === 'whiteout' && <div className="ann-whiteout" style={{ background: preview.fill || '#ffffff', opacity: 0.85 }} />}
             {preview.type === 'shape' && (() => {
               if (preview.shape === 'line' || preview.shape === 'arrow') {
                 const W = Math.abs(preview.width) * zoom;

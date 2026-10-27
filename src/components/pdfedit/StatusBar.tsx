@@ -18,6 +18,7 @@ const TOOL_LABELS: Record<ToolType, string> = {
   underline: 'Underline',
   strikethrough: 'Strikeout',
   whiteout: 'Whiteout',
+  redact: 'Redact',
   crop: 'Crop',
   image: 'Image',
   signature: 'Signature',

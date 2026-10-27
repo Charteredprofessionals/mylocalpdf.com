@@ -373,10 +373,17 @@ export function EditToolbar({ onPickImage }: ToolbarProps) {
         <button
           className={`tool-btn ${activeTool === 'whiteout' ? 'active' : ''}`}
           onClick={() => store.setTool('whiteout')}
-          title="Opaque whiteout — permanently covers content"
+          title="Opaque whiteout — permanently covers content. Draw, then drag to move / handles to resize."
         >
           <Stamp size={15} /> Whiteout
         </button>
+        {activeTool === 'whiteout' && (
+          <ColorPicker
+            value={defaults.whiteoutColor}
+            onChange={(v) => store.setDefaults({ whiteoutColor: v })}
+            title="Whiteout cover color"
+          />
+        )}
         <button
           className={`tool-btn ${activeTool === 'crop' ? 'active' : ''}`}
           onClick={() => store.setTool('crop')}
@@ -502,7 +509,7 @@ export function AnnotateToolbar() {
 /* ------------------------------ Protect ------------------------------ */
 
 export function ProtectToolbar() {
-  const { watermark, bates, headerFooter } = useAppStore();
+  const { watermark, bates, headerFooter, activeTool, defaults } = useAppStore();
   return (
     <div className="toolbar" role="toolbar" aria-label="Protect tools">
       <div className="toolbar-group">
@@ -510,12 +517,19 @@ export function ProtectToolbar() {
           <Signature size={15} /> Sign
         </button>
         <button
-          className="tool-btn"
-          onClick={() => store.setTool('whiteout')}
-          title="Redact sensitive content — covers it with an opaque box"
+          className={`tool-btn ${activeTool === 'redact' ? 'active' : ''}`}
+          onClick={() => store.setTool('redact')}
+          title="Redact — covers content with an opaque BLACK box. Drag a box to place it, drag the box to move it, drag the handles to resize."
         >
           <Stamp size={15} /> Redact
         </button>
+        {activeTool === 'redact' && (
+          <ColorPicker
+            value={defaults.redactColor}
+            onChange={(v) => store.setDefaults({ redactColor: v })}
+            title="Redaction color"
+          />
+        )}
       </div>
       <div className="toolbar-group">
         <button className="tool-btn" onClick={() => store.openModal('protect')} title="AES-256 password encryption">

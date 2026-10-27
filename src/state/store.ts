@@ -79,6 +79,8 @@ export interface ToolDefaults {
   drawingStrokeWidth: number;
   highlightColor: string;
   markupColor: string;
+  whiteoutColor: string; // Whiteout tool cover color
+  redactColor: string; // Redact tool cover color (black by default)
   formFieldType: FormFieldType;
 }
 
@@ -182,6 +184,8 @@ const initialState: AppState = {
     drawingStrokeWidth: 2.5,
     highlightColor: '#fde047',
     markupColor: '#ef4444',
+    whiteoutColor: '#ffffff',
+    redactColor: '#000000',
     formFieldType: 'text',
   },
 
@@ -394,6 +398,14 @@ export const store = {
   select(id: string | null) {
     const ann = id ? state.annotations.find((a) => a.id === id) : null;
     set({ selectedAnnotationId: id, propertiesOpen: !!ann });
+  },
+
+  /** Select WITHOUT toggling the properties sidebar. Used by the cover tools
+   * (whiteout/redact): opening the panel re-centers the page, which yanks the
+   * document sideways under the pointer mid-draw — placement work must not
+   * move the canvas. Handles still appear; double-click opens Properties. */
+  selectSilent(id: string | null) {
+    set({ selectedAnnotationId: id });
   },
 
   // ---- document lifecycle ----

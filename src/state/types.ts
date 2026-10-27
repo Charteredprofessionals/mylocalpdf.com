@@ -31,6 +31,7 @@ export type ToolType =
   | 'underline'
   | 'strikethrough'
   | 'whiteout'
+  | 'redact'
   | 'crop'
   | 'image'
   | 'signature'
