@@ -258,3 +258,23 @@ Work Log:
 
 Stage Summary:
 - AI-maintenance documentation complete: root AGENTS.md + 12 code-derived docs + 8 ADRs, every claim FACT-labeled with file:line cites, 3-phase process followed with self-check fixes applied. Spec-era docs preserved under docs/spec-package/ + docs/adr/.
+
+---
+Task ID: 17
+Agent: main (Z.ai)
+Task: Solve tech debt (user: "solve tech debt") — execute actionable items from docs/tech-debt.md
+
+Work Log:
+- PRUNED 27 unused @radix-ui deps (zero imports grep-verified; tw-animate-css KEPT — used via globals.css @import). package.json 38 → 11 dependencies; npm install + bun install re-synced both lockfiles (bun: "Removed: 27").
+- DELETED VESTIGIAL SCAFFOLDING: src/app/api/ (hello-world route), prisma/, db/, mini-services/, examples/. tsconfig excludes updated. Backend re-introduction now requires ADR-0001 revision (noted in config-and-env.md).
+- STRICTNESS: flipped noImplicitAny to TRUE — exactly 1 error repo-wide: pdfExporter.ts:469 bracket-indexed a Map<number,number> → fixed to .set(). tsc 0 errors under full strictness.
+- RENAMED tests/ → platform-tests/ (tsconfig exclude updated; they were platform runtime scripts, not app tests).
+- CLEANED transient artifacts: scripts/e2e-*.png, b64*.txt, audit_*.{pdf,html}, e2e-export.pdf, export-b64.json deleted; .gitignore gained rules (+ tool-results/).
+- NEW scripts/verify.sh — one-shot gate: tsc(strict) + eslint + debug-hook contract check (10 hook members incl. shorthand-property fix, store methods setTool/select, scanNotice key) + self-hosted asset check + optional main E2E (--quick skips). First run caught its own false positive: `store,` shorthand didn't match `name:` pattern → pattern fixed to [,:].
+- FIXED next.config.ts stale comment: CSP attributed to src/middleware.ts → now src/proxy.ts with do-not-rename warning (tech-debt #6).
+- VERIFICATION: bash scripts/verify.sh --quick → VERIFY: PASS; bash scripts/e2e_task13_ocr_engines.sh → 17/17 PASS (nav A1–A5, fonts B1–B3, OCR C1–C3 @95% conf, DOCX D1, EPUB E1, preflight F1, DOCX→PDF G1, zero page errors H1) — zero regression from all changes. Dev server restarted cleanly on :3000.
+- DOCS SYNCED: AGENTS.md (vestige note → gone; verify.sh in commands; rule 8 now mentions noImplicitAny:true — renumbered 1–10), tech-debt.md (7 resolved w/ evidence, 8 remaining w/ defer rationale), open-questions.md #3 + #10 ANSWERED, testing.md platform-tests note, config-and-env.md (no DB/env vars), system-map.md (api route row removed), data-model.md (prisma note → deleted), change-impact.md (env coupling updated).
+- INTENTIONALLY DEFERRED (documented): #4 god components (needs stepped refactor), #7 pdf-lib fork consolidation (ADR-0002 gate), #10 eng-only OCR, #11 DOCX SmartArt, #12 eslint relaxations, #13 StrictMode, #15 large-doc perf.
+
+Stage Summary:
+- Tech-debt backlog reduced from 15 items to 8 deferred-by-design items: deps 38→11, repo scaffolding honest, full strict tsc, one-command quality gate (verify.sh), zero E2E regressions (17/17). Workspace zip refreshed (29 MB, 407 files).

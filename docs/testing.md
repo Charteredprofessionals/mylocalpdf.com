@@ -28,7 +28,7 @@ bash scripts/e2e_*.sh     # relevant suite(s) below
 | `scripts/e2e_flex_sidebar_convert.sh` | — | Sidebar flex-hide, convert menu |
 | `scripts/e2e_crop_margins.sh`/others (one-off) | — | earlier task suites retained as regression bank |
 
-`scripts/audit-verify-encrypted-export.mjs` — byte-level verification of encrypted exports (protect flow). `tests/*.sh` are platform runtime-build scripts, NOT app tests (misleading name; see tech-debt).
+`scripts/audit-verify-encrypted-export.mjs` — byte-level verification of encrypted exports (protect flow). `platform-tests/*.sh` are platform runtime-build scripts, NOT app tests (renamed from `tests/` 2026-10-27). One-shot gate: `bash scripts/verify.sh [--quick]`.
 
 ## Coverage gaps (what is NOT guarded — INFERRED from suite list)
 

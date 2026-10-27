@@ -7,9 +7,8 @@ Deliberately tiny: the app is client-side with no server config surface. FACT un
 | Name | Where used | Required | What breaks if missing/wrong |
 |---|---|---|---|
 | `NODE_ENV` | `src/proxy.ts:23` (CSP dev relaxations: `'unsafe-eval'` + `ws: wss:` only when ≠ `'production'`); `package.json` start script | set by tooling (`next dev`/`start`) | If prod build ran with dev value: CSP weakened (audit regression). If dev run as prod: HMR breaks (expected) |
-| `DATABASE_URL` | `prisma/schema.prisma` ONLY | **No** — Prisma is an unused template; zero imports in `src/` | Nothing — var is dead. Removing `prisma/`+`db/` is safe (tech-debt) |
 
-No `.env` files are read by app code (grep `process.env` in `src/` → only `NODE_ENV`).
+No other env vars are read by app code (grep `process.env` in `src/` → only `NODE_ENV`). There is no `.env` file, no DB, no `DATABASE_URL` — the former `prisma/` + `db/` template vestiges were deleted 2026-10-27 (tech-debt #3 resolved).
 
 ## Build-time flags / config files
 

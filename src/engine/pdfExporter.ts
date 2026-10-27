@@ -466,7 +466,7 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
         const extra = ((p.rotation - p.baseRotation + 360) % 360) as Rotation;
         copied.setRotation(degrees(extra === 0 ? p.baseRotation : p.baseRotation + extra));
         applyCropBox(copied, p);
-        copiedIndices[p.originalIndex] = target.getPageCount();
+        copiedIndices.set(p.originalIndex, target.getPageCount());
         target.addPage(copied);
       }
       doc = target;

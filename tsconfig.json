@@ -10,7 +10,7 @@
     "skipLibCheck": true,
     "strict": true,
     "noEmit": true,
-    "noImplicitAny": false,
+    "noImplicitAny": true,
     "esModuleInterop": true,
     "module": "esnext",
     "moduleResolution": "bundler",
@@ -38,12 +38,10 @@
   ],
   "exclude": [
     "node_modules",
-    "examples",
     "skills",
     "scripts",
-    "tests",
+    "platform-tests",
     "upload",
-    "mini-services",
     "tool-results",
     "download"
   ]

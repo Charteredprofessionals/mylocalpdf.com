@@ -38,7 +38,7 @@ Cross-cutting couplings first, then per-area table. FACT unless tagged.
 ## Environment/config coupling
 
 - Only runtime env var: `process.env.NODE_ENV` (`src/proxy.ts:23` dev-CSP gate). See `config-and-env.md` — it is short.
-- `DATABASE_URL` appears only in vestigial `prisma/schema.prisma` — **unused by code**; removing prisma is safe (tech-debt).
+- No server-side config exists. The former `prisma/` + `db/` vestiges were deleted 2026-10-27 (tech-debt #3 resolved) — any re-introduction of a backend requires ADR-0001 revision.
 
 ## API contracts coupling
 

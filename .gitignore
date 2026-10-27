@@ -52,3 +52,13 @@ prompt
 server.log
 # Skills directory
 /skills/
+# transient e2e/test artifacts
+scripts/*.png
+scripts/b64*.txt
+scripts/audit_*.pdf
+scripts/audit_*.html
+tool-results/
+
+# generated e2e outputs
+scripts/e2e-export.pdf
+scripts/export-b64.json

@@ -28,7 +28,7 @@
 5. **Display space is top-left origin, y-down, 72 dpi** for annotations/crops; PDF user space is bottom-left, y-up. All conversions go through `src/engine/geometry.ts` helpers.
 6. **pdf-lib vs @cantoo/pdf-lib**: do not mix — encryption MUST use `@cantoo/pdf-lib` (`protect.ts:7`); everything else uses `pdf-lib`. Export path divergence breaks files.
 7. **CSP is nonce-based** (`src/proxy.ts`): any new inline script/style needs review; WASM (`wasm-unsafe-eval`) and `worker-src blob:` allowances are required by pdf.js + Tesseract — don't tighten without testing render+OCR.
-8. **Keep `typescript.ignoreBuildErrors: false`** (`next.config.ts`) and tsc-clean: `npx tsc --noEmit` must pass before any commit.
+8. **Keep `typescript.ignoreBuildErrors: false`** (`next.config.ts`) and tsc-clean — `noImplicitAny: true` is enforced: `npx tsc --noEmit` must pass before any commit.
 9. **Self-hosted assets are contractual**: `/pdfjs/` (worker, cmaps, standard_fonts) and `/ocr/` (worker.min.js, core, lang) — Tesseract is created with `workerPath/corePath/langPath` pointing there (`src/engine/ocrRecognize.ts:52-54`). CDN fallbacks must never be re-enabled (CSP has no external hosts).
 10. **Run E2E before declaring done** (`docs/testing.md`); agent-browser sessions must be `close`d — leaked browser processes have crashed the sandbox (spawn EAGAIN).
 
@@ -44,7 +44,7 @@ bash scripts/e2e_task12_scanned.sh       # scanned notice + locate (20 checks)
 bash scripts/e2e_crop_margins.sh         # crop margins (18 checks)
 ```
 
-There is no migrate/test-runner: no DB, tests are shell-driven E2E (`docs/testing.md`). `tests/` dir is platform runtime scripts, **not** app tests. `prisma/`, `db/`, `mini-services/`, `examples/`, `src/app/api/route.ts` are template vestiges — do not build on them.
+There is no migrate/test-runner: no DB, tests are shell-driven E2E (`docs/testing.md`). One-shot quality gate: `bash scripts/verify.sh [--quick]` (tsc + eslint + debug-hook/asset contract checks + main E2E). `platform-tests/` holds platform runtime scripts, **not** app tests.
 
 ## Workflow
 

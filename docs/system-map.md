@@ -35,7 +35,6 @@ flowchart LR
 | Path | Responsibility | Depends on | Depended on by |
 |---|---|---|---|
 | `src/app/page.tsx` / `layout.tsx` | Mount `PdfEditorApp`; document metadata | layout → globals.css | — |
-| `src/app/api/route.ts` | Vestigial hello-world GET (template) | — | nothing — see tech-debt |
 | `src/proxy.ts` | Per-request nonce CSP (+ security headers set in `next.config.ts`) | `next/server` | every HTML response (Next 16 "middleware") |
 | `src/components/pdfedit/PdfEditorApp.tsx` | Layout shell: sections (home/view/edit/annotate/protect/organize/export), file open, autosave wiring, toasts, debug-hook install | store, Viewport, Toolbars, ThumbnailSidebar, PropertiesPanel, StatusBar, Modals, ScannedNotice, ActivityRail | page.tsx |
 | `src/components/pdfedit/Viewport.tsx` | Scroll/zoom container, single/continuous view, IntersectionObserver page tracking | store, PageCanvas, pdfRenderer | PdfEditorApp |
@@ -70,6 +69,6 @@ flowchart LR
 
 ## Entry points, jobs, external services
 
-- **Entry points (FACT)**: single route `/` (`src/app/page.tsx`). HTTP `GET /api` returns hello-world (vestigial). Static assets under `/pdfjs/`, `/ocr/`, `/fonts/`, fixtures.
+- **Entry points (FACT)**: single route `/` (`src/app/page.tsx`). Static assets under `/pdfjs/`, `/ocr/`, `/fonts/`, fixtures.
 - **Background jobs (FACT)**: none server-side. In-tab async work: OCR (`backgroundTask` state channel in store), conversions, autosave to IndexedDB.
 - **External services (FACT)**: none at runtime — CSP `connect-src 'self'` (`src/proxy.ts:32-36`), no CDN. INFERRED: anything else would be blocked by CSP and violate ADR-0001.

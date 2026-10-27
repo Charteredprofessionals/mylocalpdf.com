@@ -70,4 +70,4 @@ workingState ── {fileBytes, pages, annotations} autosave
 2. Never repurpose `pageIndex`↔`originalIndex`; exporters must keep mapping by `originalIndex`.
 3. New `ToolType`/`ModalId` values are additive unions — update `Toolbars.tsx` / `Modals.tsx` exhaustive switch in the same change.
 4. Versioned browser storage: bump `DB_VERSION` (`storage.ts`) only with a migration path; localStorage keys are unversioned — treat renames as destructive.
-5. No server schema exists — `prisma/schema.prisma` (User model) is an unused template (FACT: zero `@prisma/client` imports in `src/`).
+5. No server schema exists — the former `prisma/` template (User model) was deleted 2026-10-27 after grep-verifying zero `@prisma/client` imports.

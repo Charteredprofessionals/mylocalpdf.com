@@ -9,7 +9,8 @@ const nextConfig: NextConfig = {
   },
   reactStrictMode: false,
   // Baseline hardening headers. Content-Security-Policy is set per-request
-  // with a nonce by src/middleware.ts (R10) — it cannot live here because it
+  // with a nonce by src/proxy.ts (R10 — Next 16 middleware file; do NOT
+  // rename back to middleware.ts) — it cannot live here because it
   // must vary per request and must be present on the request headers so
   // Next.js stamps its bootstrap scripts.
   async headers() {
