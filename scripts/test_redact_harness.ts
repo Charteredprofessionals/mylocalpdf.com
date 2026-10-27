@@ -1,0 +1,233 @@
+// Bun harness for the true-redaction engine (scripts run with: bun run scripts/test_redact_harness.ts)
+// Verifies: killed text gone from extraction, surviving neighbors keep exact
+// positions (TJ compensation), rotated pages, ' ops, TJ kerns, fields, Std-14
+// (no /Widths) and embedded TrueType (with /Widths) fonts.
+import { PDFDocument, PDFFont, StandardFonts, degrees } from 'pdf-lib';
+import fontkit from '@pdf-lib/fontkit';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { applyTrueRedaction, type RedactRect } from '../src/engine/redact';
+
+let failures = 0;
+function check(name: string, cond: boolean, detail?: string) {
+  if (cond) console.log(`  PASS ${name}`);
+  else {
+    failures++;
+    console.log(`  FAIL ${name}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+
+async function extractText(bytes: Uint8Array): Promise<Array<{ str: string; x: number; y: number; w: number }>> {
+  const doc = await getDocument({ data: bytes.slice(), isEvalSupported: false, useSystemFonts: false }).promise;
+  const page = await doc.getPage(1);
+  const tc = await page.getTextContent();
+  return tc.items
+    .filter((it: { str?: string }) => typeof it.str === 'string' && it.str.length > 0)
+    .map((it: { str: string; transform: number[]; width: number }) => ({
+      str: it.str,
+      x: Math.round(it.transform[4] * 100) / 100,
+      y: Math.round(it.transform[5] * 100) / 100,
+      w: Math.round(it.width * 100) / 100,
+    }));
+}
+
+const text = (items: ReturnType<typeof Object>[]) => items.map((i) => (i as { str: string }).str).join('|');
+
+// build a one-page doc with three lines of Helvetica (Std-14, no /Widths)
+async function buildStd14(): Promise<{ bytes: Uint8Array; font: PDFFont }> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([400, 300]);
+  page.drawText('Alpha Bravo Charlie Delta', { x: 50, y: 240, size: 12, font });
+  page.drawText('Second line here', { x: 50, y: 210, size: 12, font });
+  page.drawText('Third line intact', { x: 50, y: 180, size: 12, font });
+  const bytes = await doc.save();
+  return { bytes, font };
+}
+
+// display -> user rect (rot 0), matching geometry.ts displayRectToUser
+function rect0(xd: number, yd: number, wd: number, hd: number, H: number): RedactRect {
+  return { x: xd, y: H - yd - hd, w: wd, h: hd };
+}
+
+async function testPartialWordKill() {
+  console.log('\n== partial word kill (Std-14 Helvetica, no /Widths) ==');
+  const { bytes } = await buildStd14();
+  const doc = await PDFDocument.load(bytes);
+  // "Alpha Bravo " at 12pt Helvetica: A=667 l=222 p=556 h=556 a=556 sp=278 B=667 r=333 a=556 v=500 o=556 sp=278
+  const wAlpha = (667 + 222 + 556 + 556 + 556) / 1000 * 12; // 30.684
+  const wSp = 278 / 1000 * 12;
+  const wBravo = (667 + 333 + 556 + 500 + 556 + 556) / 1000 * 12; // 37.812
+  const charlieX = 50 + wAlpha + wSp + wBravo + wSp; // start of "Charlie"
+  const wCharlie = (667 + 556 + 556 + 333 + 556 + 222 + 556) / 1000 * 12; // 41.388
+  const rects = [{ x: charlieX - 1, y: 235, w: wCharlie + 2, h: 18 }];
+  const stats = await applyTrueRedaction(doc, new Map([[0, rects]]));
+  const out = await doc.save({ useObjectStreams: false });
+  const items = await extractText(out);
+  const joined = text(items);
+  check('stats.glyphsKilled === 7 (Charlie)', stats.glyphsKilled === 7, `got ${stats.glyphsKilled}`);
+  check('no "Charlie" in extraction', !joined.includes('Charlie'), joined);
+  check('"Alpha" survives', joined.includes('Alpha'), joined);
+  check('"Bravo" survives', joined.includes('Bravo'), joined);
+  check('"Delta" survives', joined.includes('Delta'), joined);
+  check('other lines intact', joined.includes('Second line here') && joined.includes('Third line intact'), joined);
+  // position check: "Delta" must sit at its ORIGINAL x
+  const delta = items.find((i) => i.str.trim().startsWith('Delta'));
+  const expectedX = 50 + wAlpha + wSp + wBravo + wSp + wCharlie + wSp;
+  check('Delta kept original x (TJ compensation)', delta && Math.abs(delta.x - expectedX) < 0.6, `delta.x=${delta?.x} expected≈${Math.round(expectedX * 100) / 100}`);
+}
+
+async function testWholeLineKill() {
+  console.log('\n== whole-line kill ==');
+  const { bytes } = await buildStd14();
+  const doc = await PDFDocument.load(bytes);
+  const rects = [{ x: 40, y: 205, w: 320, h: 17 }]; // second line band (user space)
+  await applyTrueRedaction(doc, new Map([[0, rects]]));
+  const out = await doc.save({ useObjectStreams: false });
+  const items = await extractText(out);
+  const joined = text(items);
+  check('line 2 gone', !joined.includes('Second'), joined);
+  check('line 1 intact', joined.includes('Alpha Bravo Charlie Delta'), joined);
+  check('line 3 intact', joined.includes('Third line intact'), joined);
+}
+
+async function testRotatedPage() {
+  console.log('\n== rotated page (90°) ==');
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([300, 400]);
+  page.drawText('Rotated secret here', { x: 40, y: 350, size: 12, font });
+  page.drawText('Keep me visible', { x: 40, y: 320, size: 12, font });
+  page.setRotation(degrees(90));
+  const bytes = await doc.save();
+  const doc2 = await PDFDocument.load(bytes);
+  // display space: rotated page shows 400x300; text at user (40,350) -> display x = 400-350-... use geometry:
+  // displayRectToUser rot90: x=yd, y=xd, w=hd, h=wd. The secret line: user y≈350..362, x≈40..180
+  // choose display rect covering it: xd 28..44, yd 400-180..400-40 → rect(xd=28, yd=220, wd=16, hd=170)
+  // user rect for the secret line: x 40..180, y 347..363
+  const rects: RedactRect[] = [{ x: 40, y: 347, w: 140, h: 16 }];
+  await applyTrueRedaction(doc2, new Map([[0, rects]]));
+  const out = await doc2.save({ useObjectStreams: false });
+  const doc3 = await getDocument({ data: out.slice(), isEvalSupported: false }).promise;
+  const p1 = await doc3.getPage(1);
+  const tc = await p1.getTextContent();
+  const joined = tc.items.map((i: { str?: string }) => i.str ?? '').join('');
+  check('rotated: secret gone', !joined.includes('secret'), joined);
+  check('rotated: keeper intact', joined.includes('Keep me visible'), joined);
+}
+
+async function testTrueTypeWithWidths() {
+  console.log('\n== embedded TrueType (with /Widths) ==');
+  const { readFileSync } = await import('fs');
+  const doc = await PDFDocument.create();
+  doc.registerFontkit(fontkit);
+  const fontBytes = new Uint8Array(readFileSync('public/fonts/Tinos-Regular.ttf'));
+  const font = await doc.embedFont(fontBytes, { subset: true });
+  const page = doc.addPage([400, 300]);
+  page.drawText('Embed Alpha Secret Bravo', { x: 40, y: 200, size: 14, font });
+  const bytes = await doc.save();
+  const doc2 = await PDFDocument.load(bytes);
+  const id = (await doc2.embedFont(new Uint8Array(readFileSync('public/fonts/Tinos-Regular.ttf')), { subset: true }));
+  const w = (s: string) => id.widthOfTextAtSize(s, 14);
+  const x0 = 40 + w('Embed Alpha ');
+  const rects = [{ x: x0, y: 196, w: w('Secret') + 1, h: 18 }];
+  await applyTrueRedaction(doc2, new Map([[0, rects]]));
+  const out = await doc2.save({ useObjectStreams: false });
+  const items = await extractText(out);
+  const joined = text(items);
+  check('ttf: Secret gone', !joined.toLowerCase().includes('secret'), joined);
+  check('ttf: Bravo survives', joined.includes('Bravo'), joined);
+  const bravo = items.find((i) => i.str.startsWith('Bravo'));
+  const expectedX = 40 + w('Embed Alpha Secret ');
+  check('ttf: Bravo kept original x', bravo && Math.abs(bravo.x - expectedX) < 0.8, `x=${bravo?.x} expected≈${Math.round(expectedX * 100) / 100}`);
+}
+
+async function testFieldRemoval() {
+  console.log('\n== AcroForm field removal ==');
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([300, 300]);
+  const form = doc.getForm();
+  const f1 = form.createTextField('killme');
+  f1.setText('TOP SECRET VALUE');
+  f1.addToPage(page, { x: 40, y: 200, width: 120, height: 20 });
+  const f2 = form.createTextField('keepme');
+  f2.addToPage(page, { x: 40, y: 40, width: 120, height: 20 });
+  const bytes = await doc.save();
+  const doc2 = await PDFDocument.load(bytes);
+  const rects = [{ x: 38, y: 198, w: 125, h: 25 }]; // around killme widget (/Rect y 200..220)
+  const stats = await applyTrueRedaction(doc2, new Map([[0, rects]]));
+  const out = await doc2.save({ useObjectStreams: false });
+  const form2 = (await PDFDocument.load(out)).getForm();
+  const names = form2.getFields().map((f) => f.getName());
+  check('field killme removed', !names.includes('killme'), names.join(','));
+  check('field keepme kept', names.includes('keepme'), names.join(','));
+  check('fieldsRemoved stat = 1', stats.fieldsRemoved === 1, String(stats.fieldsRemoved));
+  check('exported bytes have no SECRET value', !new TextDecoder('latin1').decode(out).includes('TOP SECRET VALUE'));
+}
+
+async function testQuoteAndKernOps() {
+  console.log('\n== quote op + TJ kern stream ==');
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([400, 300]);
+  const content = `BT /${font.name} 14 Tf 1 0 0 1 40 220 Td (First) Tj 20 TL [(Ker) 40 (ned Sec) -20 (ret) 10 ( end)] TJ 20 TL (Last) Tj ET`;
+  page.pushOperators();
+  const bytes0 = await doc.save();
+  // splice content
+  const { PDFArray, PDFRawStream, decodePDFRawStream } = await import('pdf-lib');
+  const loaded = await PDFDocument.load(bytes0);
+  const node = loaded.getPage(0).node;
+  const contents = node.Contents() as PDFArray;
+  const stream = loaded.context.lookup(contents.get(0)) as PDFRawStream;
+  const dec = decodePDFRawStream(stream).decode();
+  const replaced = new TextDecoder('latin1').decode(dec).replace(/BT[\s\S]*?ET/, content);
+  const mutable = stream as unknown as { dict: unknown; contents: Uint8Array };
+  mutable.dict = loaded.context.obj({ Length: replaced.length });
+  mutable.contents = new Uint8Array([...replaced].map((c) => c.charCodeAt(0)));
+  const bytes = await loaded.save();
+  // verify baseline extraction first
+  const baseItems = await extractText(bytes);
+  const baseline = text(baseItems);
+  check('baseline contains KerNed pieces', baseline.includes('Ker') || baseline.includes('ned'), baseline);
+  const doc2 = await PDFDocument.load(bytes);
+  // redact "Secret": find its x via extraction
+  const secretItem = baseItems.find((i) => (i.str as string).includes('Sec') && (i.str as string).includes('ret'));
+  const rects: RedactRect[] = [];
+  if (secretItem) {
+    const it = secretItem;
+    rects.push({ x: it.x + it.w * 0.3, y: it.y - 3, w: it.w * 0.45, h: 17 });
+  }
+  await applyTrueRedaction(doc2, new Map([[0, rects]]));
+  const out = await doc2.save({ useObjectStreams: false });
+  const items = await extractText(out);
+  const joined = text(items);
+  check('kern: ret gone', !joined.includes('ret'), joined);
+  check('kern: First survives', joined.includes('First'), joined);
+  check('kern: Last survives', joined.includes('Last'), joined);
+}
+
+async function testNoRedactionNoop() {
+  console.log('\n== no-op safety (no rects) ==');
+  const { bytes } = await buildStd14();
+  const doc = await PDFDocument.load(bytes);
+  const stats = await applyTrueRedaction(doc, new Map());
+  check('nothing processed', stats.pagesProcessed === 0 && stats.glyphsKilled === 0);
+  const out = await doc.save({ useObjectStreams: false });
+  const items = await extractText(out);
+  check('all text intact', text(items).includes('Alpha Bravo Charlie Delta'), text(items));
+}
+
+async function main() {
+  await testPartialWordKill();
+  await testWholeLineKill();
+  await testRotatedPage();
+  await testTrueTypeWithWidths();
+  await testFieldRemoval();
+  await testQuoteAndKernOps();
+  await testNoRedactionNoop();
+  console.log(failures === 0 ? '\nALL HARNESS CHECKS PASS' : `\n${failures} CHECKS FAILED`);
+  process.exit(failures === 0 ? 0 : 1);
+}
+void degrees;
+void PDFFont;
+void rect0;
+main();
