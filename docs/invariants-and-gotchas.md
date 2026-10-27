@@ -1,19 +1,54 @@
-# Invariants & Gotchas
+# Invariants & Gotchas — PdfEditor
 
-## Non-Negotiable Invariants
+Things that must stay true; non-obvious behavior; past bugs with fixes. FACT unless tagged. "Past bug" entries are evidenced in `worklog.md` (Task IDs cited).
 
-1. **Immutable History Snapshots [FACT: `src/engine/historyManager.ts`]:**
-   - Every snapshot pushed into `HistoryManager` or restored via `undo()` / `redo()` must be deep-cloned via `JSON.parse(JSON.stringify(...))` to prevent shared object reference mutations.
-2. **Explicit Error Wrapping [FACT: `src/engine/errors.ts`]:**
-   - All critical engine functions must catch raw errors and convert them into `PdfEditError` instances with precise error codes (`ERROR_CODES` constant dictionary).
-3. **Local-First Processing Guarantee [FACT: `README.md`]:**
-   - No PDF bytes, extracted text, or OCR results may be transmitted over network requests. All operations run in-browser.
+## Must-always-be-true (violations = broken app)
 
-## Fragile Areas & Hidden Coupling
+1. **Client-side only** — no runtime fetch to any server, no DB, no websockets in production. Enforced socially (ADR-0001) and technically by CSP `connect-src 'self'` (`src/proxy.ts:32`). Adding a fetch will silently work in dev (ws:/unsafe-eval relaxations) and fail in prod.
+2. **Coordinate spaces**: annotations/crops live in **display space: top-left origin, y-down, 72 dpi** (`types.ts:8-10`). PDF user space is bottom-left y-up. All conversions via `src/engine/geometry.ts`. Never hand-roll a flip.
+3. **Rotation is composed**: user `rotation` (0/90/180/270) on top of baked `baseRotation` (`types.ts:17-18`). Export and OCR layer both re-derive user-space coords through rotation-aware mapping (`ocrLayer.ts` displayPointToUser). Test with a 90°-rotated page before touching either.
+4. **`pageIndex` mutable vs `originalIndex` immutable** (`types.ts:14-15`): reorganize/delete reindexes `pageIndex`; export and OCR stats always key by `originalIndex`. Blank pages (`isBlank`) exist only in-editor and are skipped by OCR (`ocrLayer.ts` filters `!p.isBlank`).
+5. **One commit = one undo step** (`store.ts:226`). Batch user actions (e.g. odd/even crop margins across pages) must be a single commit. Preview state (`cropMarginsPreview`, crop drafts) never enters history.
+6. **Encryption fork isolation**: `@cantoo/pdf-lib` is imported ONLY in `src/engine/protect.ts:7`. The plain `pdf-lib` cannot do standard security handlers. Don't "deduplicate" these imports.
+7. **Self-hosted asset contract**: pdf.js worker `/pdfjs/pdf.worker.min.mjs` (`pdfRenderer.ts:19`), cMapUrl `/pdfjs/cmaps/`, standardFontDataUrl `/pdfjs/standard_fonts/`; Tesseract `workerPath '/ocr/worker.min.js'`, `corePath '/ocr/core'`, `langPath '/ocr/lang'`, LSTM_ONLY (`ocrRecognize.ts:52-54`). Worker version must match the `pdfjs-dist` npm version. CSP allows no other origins.
+8. **tsc must stay 0-error** (`npx tsc --noEmit`); `next.config.ts typescript.ignoreBuildErrors: false` makes the build enforce it. Note: `tsconfig.json` sets `noImplicitAny: false` — weak spot, see tech-debt.
+9. **E2E depends on `window.__pdfedit`**: top-level members `store` (whose methods include `setTool` at `store.ts:305` and `select` at `store.ts:361`), `audit`, `debugExport`, `debugExportFull`, `debugVerifyExport`, `debugPageText`, `debugAdvancedOcr`, `debugConvertDocx`, `debugConvertEpub`, `debugPreflight`, `debugDocxToPdf` (`debugHook.ts`). Renames break all suites.
+10. **process/sandbox hygiene**: agent-browser sessions must be explicitly closed; leaked debug browsers once exhausted the process table (`spawn EAGAIN`, worklog Task 14).
 
-- **PDF.js Worker Resolution [FACT: `vite.config.ts`, `src/engine/pdfRenderer.ts`]:**
-  - pdfjs-dist requires correct worker asset loading. Modifying Vite build configuration or worker bundling can break document loading in test environments.
-- **Tesseract.js WASM Assets [FACT: `public/tesseract/`]:**
-  - OCR workers rely strictly on local Tesseract core and training data files placed in `public/tesseract/`. Deleting or moving these files causes OCR failure unless CDN fallback is enabled.
-- **Snapshot Field Coverage [FACT: `src/state/types.ts`]:**
-  - `HistorySnapshot` requires exactly five fields (`annotations`, `pages`, `textEdits`, `formValues`, `insertedAssets`). Omitting any field breaks full undo/redo state parity.
+## Non-obvious behavior / ordering requirements
+
+- **pdf.js v6 API drift**: no `paintJpegXObject`; scanned detection checks image-XObject ops via `OPS` (`textEdit.ts`). Upgrading pdf.js majors requires re-verifying `isPageScanned()` and text-geometry detection.
+- **CSP nonce mechanics** (`src/proxy.ts`): the CSP header is set on the REQUEST headers so Next stamps bootstrap scripts with the nonce; `strict-dynamic` lets chunks inherit. `next.config.ts` comment still says "src/middleware.ts" — the file is `src/proxy.ts` (Next 16 rename). Stale comment, working code.
+- **Dev vs prod CSP differ**: dev adds `'unsafe-eval'` + `ws: wss:` (React Refresh/HMR). A CSP regression that only manifests in prod is expected to exist in this gap — always smoke-test `npm run build && npm run start`.
+- **Continuous-view page tracking** uses IntersectionObserver with a scrollend-based suppress guard (1500 ms fallback) so observer callbacks can't bounce `currentPageIndex` mid-scroll (Task 14 nav fix). Don't shorten the guard or re-introduce the 700 ms fixed suppress.
+- **Keyboard nav is focus-guarded**: ArrowLeft/Right, PageUp/Down ignored while focus is in input/textarea/contenteditable (store nav handlers).
+- **Scanned verdicts are per-file** (`PdfEditorApp.tsx` `scannedForRef`): detection is async; a stale verdict from doc A must never fire the notice for doc B (past bug, Task 12).
+- **Scanned dismissal is sticky**: `localStorage['pdfedit.scanNotice.dismissed'] === '1'` permanently silences the notice; Edit Text then toasts honestly instead. E2E asserts persistence across reload.
+- **Toolbars dropdowns are portalized** (can't be clipped by toolbar overflow) and re-anchor via ResizeObserver when panel height changes (e.g. crop-margins schematic). If a dropdown clips/floats wrong, check the portal, not the toolbar overflow.
+- **Export uses object streams**: pdf-lib saves with `useObjectStreams`, so byte-searching the exported file for plain tokens (`/CropBox`) FAILS even when present — verify via pdf.js round-trip (`debugVerifyExport`), not grep (Task 9 gotcha).
+- **debugExportFull must return real base64**: it once returned a raw latin1 binary string in `b64` (Task 9 fix, `debugHook.ts`). Keep `btoa` encoding.
+- **OCR workers are per-language singletons** — create once, `terminateOcrWorker()` on teardown; forgetting leaks WASM workers and RAM in long sessions.
+- **Crop floors**: interactive crop and margin-crop clamp kept area ≥ 12 pt (`geometry.ts cropFromMargins`, PageCanvas min-area). The margins panel additionally warns/degrades at < 24 pt usable.
+- **Text hit-testing threshold**: in-place editor only opens when `fontSize * zoom ≥ 5` px ("too small" toast). Locate-mode outlines cap at 140 lines (`LOCATE_MAX`).
+- **`noValidate`-style trust**: annotations render straight from state — there is no sanitization boundary between store and DOM for coordinates; only text content passes through React escaping. New annotation fields must avoid `dangerouslySetInnerHTML`.
+
+## Fragile areas — do not touch without reading X
+
+| Area | Read first | Why fragile |
+|---|---|---|
+| `PageCanvas.tsx` (1198 lines) | change-impact.md PageCanvas row | 15 tools' interaction state machines + 3 preview systems in one file; z-index ladder (locate 69/hover 70) relied on by tests |
+| `pdfExporter.ts` (692) | invariants 2-4, 6; `geometry.ts` | display→user mapping, rotation composition, crop→/CropBox, font subsetting all intersect here |
+| `store.ts` (909) | change-impact store row | commit/history/ModalId/nav/toasts/backgroundTask; lazy storage imports (lines 274, 493) |
+| `src/proxy.ts` | invariants 7; ADR-0004 | one wrong directive = white screen or audit regression |
+| `office/docxToPdf.ts` (710) | ADR-0006, IMPLEMENTATION_STATUS §7 | hand-rolled OOXML layout engine; SmartArt/charts/OMML intentionally skipped |
+| `public/ocr/` (46 MB) | ADR-0003 | versioned worker+core+lang must stay mutually consistent; never partially update |
+
+## Past bugs & fixes (from worklog; keep fixes intact)
+
+- **IntersectionObserver nav bounce** (Task 14): continuous mode bounced `currentPageIndex` during programmatic scroll; fixed with scrollend-based guard (1500 ms fallback). Don't replace with plain observer.
+- **Stale scanned verdict cross-file** (Task 12): doc A's scan verdict fired doc B's notice; fixed with per-file `scannedForRef` keying.
+- **debugExportFull latin1-as-base64** (Task 9): `atob` consumers crashed; fixed with proper `btoa`.
+- **agent-browser eval no-op**: bare function expressions return `{}` without executing — scripts must use explicit `(() => …)()`. E2E-script bug class, not app bug (Task 9).
+- **Click coordinates vs page-bar**: E2E clicks must avoid the top page-bar strip (use `y = height*0.35`); overlay hit-testing treats that strip specially.
+- **dev-server torn state** after sandbox crash caused phantom "nav doesn't work" reports (Task 14) — verify with a clean dev server before debugging nav.
+- **Unused scaffold broke tsc** (Task 14): deleted `src/components/ui`, `src/hooks`, `src/lib` (deps not installed); if you re-add shadcn-style components, install their deps first.

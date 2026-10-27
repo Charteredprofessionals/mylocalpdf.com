@@ -1,10 +1,39 @@
-# Config & Environment Variables
+# Config & Environment — PdfEditor
 
-PdfEditor runs entirely client-side without required environment variables [FACT: `package.json`, `vite.config.ts`].
+Deliberately tiny: the app is client-side with no server config surface. FACT unless tagged.
 
-## Configuration Files [FACT]
+## Environment variables
 
-- `vite.config.ts`: Vite bundling and test setup configuration.
-- `vitest.config.ts`: Vitest test runner configuration.
-- `tsconfig.json`: TypeScript strict compiler settings.
-- `config.json`: Project metadata (`projectId: "PdfEditor"`, `projectName: "PdfEditor"`).
+| Name | Where used | Required | What breaks if missing/wrong |
+|---|---|---|---|
+| `NODE_ENV` | `src/proxy.ts:23` (CSP dev relaxations: `'unsafe-eval'` + `ws: wss:` only when ≠ `'production'`); `package.json` start script | set by tooling (`next dev`/`start`) | If prod build ran with dev value: CSP weakened (audit regression). If dev run as prod: HMR breaks (expected) |
+| `DATABASE_URL` | `prisma/schema.prisma` ONLY | **No** — Prisma is an unused template; zero imports in `src/` | Nothing — var is dead. Removing `prisma/`+`db/` is safe (tech-debt) |
+
+No `.env` files are read by app code (grep `process.env` in `src/` → only `NODE_ENV`).
+
+## Build-time flags / config files
+
+| File | Knob | Effect |
+|---|---|---|
+| `next.config.ts` | `output: "standalone"` | `npm run build` produces `.next/standalone`; `start` runs it with bun. **Build script also copies `.next/static` + `public` into standalone** (`package.json`) — missing copy = 404 on `/pdfjs/`+`/ocr/`+`/fonts/` in prod |
+| `next.config.ts` | `typescript.ignoreBuildErrors: false` | Type errors fail the build (restored after audit R10 — do not flip) |
+| `next.config.ts` | `headers()` | nosniff, DENY framing, referrer policy, Permissions-Policy (camera/mic/geo/payment denied) |
+| `next.config.ts` | `reactStrictMode: false` | intentional — double-invoked effects complicate canvas/worker lifecycles (INFERRED; see open-questions) |
+| `tsconfig.json` | `strict: true`, `noImplicitAny: false` | strict typing with implicit-any hole (tech-debt) |
+| `tsconfig.json` | `exclude` | `examples`, `skills`, `scripts`, `tests`, `upload`, `mini-services`, `tool-results`, `download` are OUT of tsc |
+| `eslint.config.mjs` | rule overrides | `no-explicit-any`, `no-unused-vars`, `exhaustive-deps`, etc. off — lint is structural, not style |
+| `Caddyfile` | reverse proxy | Platform gateway → `localhost:3000` (query-param port override for previews) |
+| `package.json` scripts | dev on **port 3000 fixed** | port conflicts → stop stale server, don't drift ports |
+
+## Static asset contracts (config-like; see invariants §7)
+
+| Path | Contents | Coupled code |
+|---|---|---|
+| `public/pdfjs/` | `pdf.worker.min.mjs` (must match `pdfjs-dist` npm version ^6.4.299), `cmaps/`, `standard_fonts/` | `pdfRenderer.ts:19,52-54` |
+| `public/ocr/` | `worker.min.js`, `core/`, `lang/eng.traineddata.gz` (~46 MB total) | `ocrRecognize.ts:52-54` |
+| `public/fonts/` | 18 TTF metric clones | `types.ts FONT_FAMILY_TTF`, `pdfExporter.ts fetchTtf` |
+| `public/*.pdf` | fixtures: `test-doc.pdf`, `degraded-scan.pdf`, `vitae.pdf`, `nav-test-12.pdf` | E2E suites |
+
+## Feature flags
+
+None. No flag system exists (FACT). Behavior toggles that exist: themes (runtime UI), `ScannedNotice` dismissal (localStorage). If you need a flag, prefer a localStorage key following the existing `pdfedit.*` naming.

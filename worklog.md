@@ -244,3 +244,17 @@ Work Log:
 
 Stage Summary:
 - Documentation debt cleared: project now has README + docs/ with a clear separation between current implementation docs (IMPLEMENTATION_STATUS/ENGINES/CHANGELOG — all evidence-backed) and the original spec package. Workspaces and repo consumers can onboard from docs/README.md.
+
+---
+Task ID: 16
+Agent: main (Z.ai)
+Task: Document the production app for future AI maintenance (user prompt: AGENTS.md + 11 docs/, 3-phase process)
+
+Work Log:
+- PHASE 1 SCAN (all claims code-verified): Next.js 16.4.3 + React 19, output:standalone; single route /; src/proxy.ts = Next 16 middleware (nonce CSP, R10 audit comments); only runtime env var = NODE_ENV; prisma/db/mini-services/examples/api-route = unused template vestigia (grep: zero imports); ~30 radix deps installed with ZERO src imports; lucide-react in 18 files; pdfjs-dist ^6.4.299 (npm import, worker/cmaps/standard_fonts self-hosted /pdfjs/); tesseract.js ^7 self-hosted /ocr/ 46MB; pdf-lib 5 files vs @cantoo 1 file (protect.ts:7 only); jszip 3 + docx 1 (office engines); IndexedDB pdfedito/workingState + localStorage keys; no CI; tests/ = platform scripts (not app tests); 6 e2e_*.sh suites; store.ts:226 commit, :305 setTool, :361 select; Modals.tsx:29 exhaustive switch.
+- PHASE 2 WROTE: AGENTS.md (root, 55 lines — summary, doc index, 10 hard rules, commands, workflow); docs/system-map.md (mermaid flow + 30-row module table + entry points/jobs/services); docs/change-impact.md (global couplings + 17-row blast-radius table); docs/invariants-and-gotchas.md (10 invariants, 16 gotchas, fragile-areas table, 7 past bugs w/ fixes); docs/troubleshooting.md (log-reading order, 17-row symptom table, error codes, reproduce/rollback); docs/data-model.md (PageInfo/10 annotation types/font tables/store/persistence/ER/change rules); docs/api-contracts.md (HTTP surface incl. vestigial /api, window.__pdfedit contract, storage contract, export byte shapes); docs/config-and-env.md (2 env vars, build knobs, static-asset contracts, no feature flags); docs/testing.md (gates, 6-suite guard map, coverage gaps, safe-change procedure); docs/tech-debt.md (15 items w/ file refs); docs/open-questions.md (10 UNKNOWNs); docs/decisions/ADR-0001..0008 (client-side-only, dual pdf-lib forks, self-hosted OCR, nonce CSP proxy, metric-clone fonts, hand-rolled office engines, debug-hook contract, browser-local persistence — each with Do-not-change-unless + Evidence).
+- Pre-existing spec-era stubs of the same filenames (145 lines total, from docs.rar) archived to docs/spec-package/; docs/README.md index rewritten (current vs historical precedence).
+- PHASE 3 SELF-CHECK (3 modules): (1) ThumbnailSidebar page-op → found vague organize-test cell; fixed to name e2e_flex_sidebar_convert.sh + explicit no-organize-suite gap. (2) OCR confidence/lang → solid (ADR-0003 + troubleshooting rows). (3) New modal → gap: no dedicated impact row; added "New modal (ModalId)" row (store.ts union + openModal :353, Modals.tsx:29 switch, Toolbars, debugHook). Also corrected invariants §9: setTool/select are STORE methods (store.ts:305/361) exposed via hook's store key, not top-level hook members (grep-verified).
+
+Stage Summary:
+- AI-maintenance documentation complete: root AGENTS.md + 12 code-derived docs + 8 ADRs, every claim FACT-labeled with file:line cites, 3-phase process followed with self-check fixes applied. Spec-era docs preserved under docs/spec-package/ + docs/adr/.
