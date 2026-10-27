@@ -22,18 +22,43 @@ PASS=0; FAIL=0
 ok()  { echo "PASS: $1"; PASS=$((PASS+1)); }
 bad() { echo "FAIL: $1"; FAIL=$((FAIL+1)); }
 j() { RAW="$1" EXPR="$2" python3 -c '
-import json, os
-d = json.loads(os.environ["RAW"])
+import json, os, re, ast
+d = os.environ["RAW"]
 if isinstance(d, str):
-    try: d = json.loads(d)
-    except Exception: pass
+    s = d.strip()
+    if len(s) >= 2 and s[0] == s[-1] == chr(34):          # agent-browser string result: "escaped json"
+        try: s = json.loads(s)
+        except Exception: pass
+    try:
+        d = json.loads(s)                                  # plain JSON or JSON.stringify payload
+    except Exception:
+        try:                                               # python-repr fallback (single quotes)
+            d = ast.literal_eval(re.sub(r"\\btrue\\b", "True",
+                re.sub(r"\\bfalse\\b", "False",
+                re.sub(r"\\bnull\\b", "None", s))))
+        except Exception:
+            d = s
 print(eval(os.environ["EXPR"]) if os.environ["EXPR"].strip() else d)
 '; }
 # ^ j <raw-agent-browser-output> <python-expr-over-d> — parses the eval result
-#   (agent-browser prints strings quoted/escaped) and prints the expression
-#   evaluated with `d` bound to the parsed value. $2 must be a FULL expression.
+#   (strings print quoted/escaped; objects print as JSON) and prints the
+#   expression evaluated with `d` bound to the parsed value. $2 must be a FULL
+#   expression. NEVER feed j() output back into j() — parse the raw once.
 ev()  { $AB eval "$1"; }
-evj() { j "$($AB eval "$1")" ""; }
+evj() { $AB eval "$1"; }  # raw passthrough — parse with j() at the call site
+
+flush_ocr_cache() {
+  $AB eval "(() => (async () => {
+    // DELETE the whole db — never open+clear: the tesseract worker's cache
+    // (idb-keyval) creates its 'keyval' store in onupgradeneeded, which only
+    // fires on db CREATION. An open('keyval-store') here would leave an empty
+    // v1 db whose store is never created, breaking every later cache write.
+    await new Promise((res) => { const rq = indexedDB.deleteDatabase('keyval-store'); rq.onsuccess = () => res(null); rq.onerror = () => res(null); rq.onblocked = () => res(null); });
+    return 'flushed';
+  })())()" >/dev/null 2>&1
+}
+# ^ wipe the tesseract.js idb-keyval store so the run always starts from the
+#   claimed 'fresh profile' state regardless of what earlier sessions cached.
 
 cd /home/z/my-project
 $AB close >/dev/null 2>&1
@@ -42,6 +67,7 @@ $AB open http://localhost:3000 >/dev/null 2>&1
 $AB wait --load networkidle >/dev/null 2>&1
 $AB wait --fn "!!window.__pdfedit" >/dev/null 2>&1
 $AB errors --clear >/dev/null 2>&1; $AB console --clear >/dev/null 2>&1
+flush_ocr_cache
 
 open_pdf() {
   $AB eval "(() => (async () => {
@@ -59,13 +85,13 @@ open_pdf '/degraded-scan.pdf' 's.pdf'
 $AB eval "window.__pdfedit.store.openModal('advancedocr')" >/dev/null 2>&1; sleep 0.8
 OPTS=$(evj "document.querySelectorAll('#advocr-lang option').length")
 [ "$OPTS" = "29" ] && ok "A1 language dropdown lists 29 registry languages" || bad "A1 options=$OPTS"
-DEF=$(evj "document.querySelector('#advocr-lang').value")
+DEF=$(j "$($AB eval "document.querySelector('#advocr-lang').value")" "d")
 [ "$DEF" = "eng" ] && ok "A2 default language is English (bundled)" || bad "A2 default=$DEF"
 ENG_LABEL=$(evj "document.querySelector('#advocr-lang option[value=eng]').textContent")
 echo "$ENG_LABEL" | grep -q "bundled, works offline" && ok "A3 eng option labeled 'bundled, works offline'" || bad "A3 label=$ENG_LABEL"
 DEU_LABEL=$(evj "document.querySelector('#advocr-lang option[value=deu]').textContent")
 echo "$DEU_LABEL" | grep -qE "downloads once|one-time" && ok "A4 deu option labeled as one-time download" || bad "A4 label=$DEU_LABEL"
-REG=$(evj "JSON.stringify(window.__pdfedit.debugOcrLangs ? 'member' : 'missing')")
+REG=$(j "$($AB eval "JSON.stringify(window.__pdfedit.debugOcrLangs ? 'member' : 'missing')")" "d")
 [ "$REG" = "member" ] && ok "A5 debugOcrLangs hook member present" || bad "A5 missing debugOcrLangs"
 # First hit on the edited debugHook/ocrLangs chunks can trigger a dev-server
 # compile that eats into the 30s eval budget — probe with retries.
@@ -86,16 +112,24 @@ for i in 1 2 3; do
   [ -n "$W" ] && break; sleep 5
  done
 ENG_OCR=$(evj "(() => (async () => JSON.stringify(await window.__pdfedit.debugAdvancedOcr('all')))())()")
-ENG_ERR=$(j "$ENG_OCR" "d.get('error','')")
+ENG_ERR=$(j "$ENG_OCR" "d.get('error','') if isinstance(d,dict) else 'non-dict:'+str(d)[:80]")
 ENG_WORDS=$(j "$ENG_OCR" "sum(p['words'] for p in d.get('perPage',[]))")
 [ -z "$ENG_ERR" ] && [ "$ENG_WORDS" -gt 0 ] 2>/dev/null && ok "B1 bundled eng OCR works (words=$ENG_WORDS)" || { bad "B1 err=$ENG_ERR words=$ENG_WORDS"; echo "RAW-B1:[$ENG_OCR]" | head -c 400; echo; }
 
 echo "=== C: download-on-first-use (fra, 0.7 MB) ==="
+# Warm-up boot: on a cold profile the very first fra boot compiles dev chunks
+# + downloads + inits LSTM, which can eat into the 30s eval cap. debugOcrBoot
+# retries cheaply and leaves the language cached; the measured C1 call then
+# proves recognition with the downloaded language.
+for i in 1 2 3; do
+  W=$(evj "(() => (async () => JSON.stringify(await window.__pdfedit.debugOcrBoot('fra')))())()" )
+  echo "$W" | tr -d '\\' | grep -q '"ok":true' && break; sleep 5
+ done
 FRA_OCR=""; for i in 1 2; do
   FRA_OCR=$(evj "(() => (async () => JSON.stringify(await window.__pdfedit.debugAdvancedOcr('all','fra')))())()")
   [ -n "$FRA_OCR" ] && break; sleep 5
  done
-FRA_ERR=$(j "$FRA_OCR" "d.get('error','')")
+FRA_ERR=$(j "$FRA_OCR" "d.get('error','') if isinstance(d,dict) else 'non-dict:'+str(d)[:80]")
 FRA_WORDS=$(j "$FRA_OCR" "sum(p['words'] for p in d.get('perPage',[]))")
 FRA_LANG=$(j "$FRA_OCR" "d.get('lang','')")
 [ -z "$FRA_ERR" ] && [ "$FRA_WORDS" -gt 0 ] && [ "$FRA_LANG" = "fra" ] && ok "C1 first-use download + recognize (words=$FRA_WORDS)" || { bad "C1 err=$FRA_ERR words=$FRA_WORDS"; echo "RAW-C1:[$FRA_OCR]" | head -c 400; echo; }
@@ -106,11 +140,20 @@ $AB eval "window.__pdfedit.store.closeModal()" >/dev/null 2>&1
 
 echo "=== D: offline reuse — CDN severed, fresh worker boot ==="
 $AB network route "https://cdn.jsdelivr.net/**" --abort >/dev/null 2>&1
+# Recycle the worker C kept alive (engine caches workers per language; the
+# modal terminates in `finally` but the debug hook does not) — debugOcrBoot
+# boots via getOcrWorker and terminates, so the D1 call below starts a
+# genuinely fresh worker that must read fra from the IndexedDB cache.
+BOOT=""; for i in 1 2; do
+  BOOT=$(evj "(() => (async () => JSON.stringify(await window.__pdfedit.debugOcrBoot('fra')))())()")
+  [ -n "$BOOT" ] && break; sleep 5
+ done
+echo "$BOOT" | tr -d '\\' | grep -q '"ok":true' && ok "D0 stale worker from C recycled+terminated" || bad "D0 worker recycle failed: $BOOT"
 FRA_OFF=""; for i in 1 2; do
   FRA_OFF=$(evj "(() => (async () => JSON.stringify(await window.__pdfedit.debugAdvancedOcr('all','fra')))())()")
   [ -n "$FRA_OFF" ] && break; sleep 5
  done
-FRA_OFF_ERR=$(j "$FRA_OFF" "d.get('error','')")
+FRA_OFF_ERR=$(j "$FRA_OFF" "d.get('error','') if isinstance(d,dict) else 'non-dict:'+str(d)[:80]")
 FRA_OFF_WORDS=$(j "$FRA_OFF" "sum(p['words'] for p in d.get('perPage',[]))")
 [ -z "$FRA_OFF_ERR" ] && [ "$FRA_OFF_WORDS" -gt 0 ] && ok "D1 fra OCR succeeds with CDN unreachable — IDB cache hit (words=$FRA_OFF_WORDS)" || { bad "D1 err=$FRA_OFF_ERR words=$FRA_OFF_WORDS"; echo "RAW-D1:[$FRA_OFF]" | head -c 400; echo; }
 

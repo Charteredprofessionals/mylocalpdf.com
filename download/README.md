@@ -16,5 +16,7 @@ bun run dev                       # http://localhost:3000
 ```
 
 OCR works fully offline once `public/ocr/core/` is restored (`eng.traineddata.gz` ships inside the zip).
+Other OCR languages (28 more in the Advanced-OCR dropdown) are downloaded ONCE from the jsDelivr CDN
+only when the user explicitly picks them, then cached in the browser's IndexedDB and work offline forever.
 
 Screenshots referenced by `worklog.md` (e.g. `download/task12-scanned-notice.png`) live in `download/screenshots/` (workspace reorganization 2026-10-27).

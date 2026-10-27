@@ -59,10 +59,14 @@ function ocrWorkerOptions(lang: string): Record<string, unknown> {
   if (isBundledOcrLang(lang)) {
     // R8 (audit §9.1): worker core + language data are self-hosted under /ocr/
     // (same files the CDN used to serve) — zero third-party network traffic.
+    // cacheMethod 'none': the language is already inside the app bundle, so
+    // caching a ~3 MB copy in IndexedDB would be pure duplication — and it
+    // keeps the bundled offline path from ever touching the cache db.
     return {
       workerPath: '/ocr/worker.min.js',
       corePath: '/ocr/core',
       langPath: '/ocr/lang',
+      cacheMethod: 'none',
       workerBlobURL: false, // same-origin worker — no blob wrapper needed
     };
   }
@@ -115,28 +119,62 @@ export function getOcrWorker(
         },
       })) as unknown as TesseractWorker;
     })();
-    // UPSTREAM WORKAROUND (tesseract.js v7): when loadLanguage fails, the
-    // boot chain in createWorker.js does `.catch(() => {})` and never settles
-    // the createWorker promise (workerResReject is only wired to the 'load'
-    // action) — a CDN outage would hang the modal forever. Enforce a boot
-    // deadline so callers get a real error and can retry.
-    const deadline = new Promise<never>((_, reject) => {
-      setTimeout(
-        () => reject(new Error(`OCR language "${lang}" failed to load (download timeout or network error). Check your connection and try again — English works offline.`)),
-        60000,
-      );
+    workerCache.set(lang, cached);
+    // The raw cached promise must never surface as an unhandled rejection
+    // (every caller observes it through the per-call race below; when all
+    // callers have timed out the boot may still reject later).
+    cached.catch(() => {
+      /* handled by callers / watchdog */
     });
-    const raced = Promise.race([cached, deadline]);
-    raced.catch(() => {
-      workerCache.delete(lang); // failed boots are not reusable
-      cached // if the boot eventually finishes, release the zombie worker
-        ?.then((w) => w.terminate())
-        .catch(() => {});
-    });
-    workerCache.set(lang, raced);
-    return raced;
+    // Watchdog: upstream v7 can leave the createWorker promise unsettled
+    // forever after a failed loadLanguage. If the boot has not settled within
+    // 60s, drop the cache entry and kill the zombie worker so the NEXT call
+    // starts a clean boot instead of racing the same hung promise.
+    const watchdog = setTimeout(() => {
+      if (workerCache.get(lang) === cached) {
+        workerCache.delete(lang);
+        cached
+          ?.then((w) => w.terminate())
+          .catch(() => {});
+      }
+    }, 60000);
+    cached.then(
+      () => clearTimeout(watchdog),
+      () => clearTimeout(watchdog),
+    );
   }
-  return cached;
+  // UPSTREAM WORKAROUND (tesseract.js v7): when loadLanguage fails, the boot
+  // chain in createWorker.js does `.catch(() => {})` and never settles the
+  // createWorker promise (workerResReject is only wired to the 'load' action)
+  // — a CDN outage would hang the caller forever. Every caller gets its OWN
+  // deadline race, so one caller's timeout cannot poison another's, and the
+  // watchdog above reclaims a hung boot for future callers.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `OCR language "${lang}" failed to load (download timeout or network error). Check your connection and try again — English works offline.`,
+          ),
+        ),
+      60000,
+    );
+  });
+  deadline.catch(() => {}); // deadline losing the race must not be unhandled
+  return Promise.race([cached, deadline])
+    .finally(() => clearTimeout(timer))
+    .catch((error) => {
+      // Deadline fired (or boot failed): if this boot is still the cached one,
+      // drop it and terminate the eventual zombie worker.
+      if (workerCache.get(lang) === cached) {
+        workerCache.delete(lang);
+        cached
+          ?.then((w) => w.terminate())
+          .catch(() => {});
+      }
+      throw error;
+    });
 }
 
 /** Release the cached worker(s) — call when a batch finishes or is cancelled. */
@@ -148,8 +186,13 @@ export async function terminateOcrWorker(lang?: string): Promise<void> {
       workerCache.delete(k);
       if (p) {
         try {
-          const w = await p;
-          await w.terminate();
+          // The boot promise may never settle (upstream v7 hang) — cap the
+          // wait so termination cannot hang the caller's `finally` block.
+          const w = await Promise.race([
+            p,
+            new Promise<null>((res) => setTimeout(() => res(null), 5000)),
+          ]);
+          if (w) await w.terminate();
         } catch {
           // already dead — nothing to release
         }

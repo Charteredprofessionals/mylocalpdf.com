@@ -14,7 +14,7 @@ npm run lint --silent || FAIL=1
 echo "== 3/4 debug-hook contract (E2E depends on these names — ADR-0007) =="
 HOOK="src/components/pdfedit/debugHook.ts"
 for member in store debugExport debugExportFull debugVerifyExport debugPageText \
-              debugAdvancedOcr debugOcrLangs debugConvertDocx debugConvertEpub debugPreflight audit \
+              debugAdvancedOcr debugOcrLangs debugOcrBoot debugConvertDocx debugConvertEpub debugPreflight audit \
               debugRedactVerify; do
   # accept both `name:` and shorthand `name,` property forms
   if ! grep -qE "(^|[^a-zA-Z])${member}\s*[,:]" "$HOOK"; then
@@ -39,6 +39,8 @@ echo "  assets OK"
 if [ "${1:-}" != "--quick" ]; then
   echo "== 5/4 E2E: e2e_task13_ocr_engines.sh (17 checks) =="
   bash scripts/e2e_task13_ocr_engines.sh || FAIL=1
+  echo "== 5/5 E2E: e2e_ocr_langs.sh (multi-language: bundled eng + download-on-demand + IDB cache) =="
+  bash scripts/e2e_ocr_langs.sh || FAIL=1
 fi
 
 if [ "$FAIL" -ne 0 ]; then echo "VERIFY: FAIL"; exit 1; fi

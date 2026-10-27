@@ -93,6 +93,32 @@ export function installDebugHook() {
         return { lang, error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
       }
     },
+    /**
+     * Boot the OCR worker for `lang` with full phase tracing and NO recognition
+     * — diagnoses language-download problems (CDN fetch, IndexedDB cache read,
+     * LSTM init) without building a searchable PDF. Returns the logger phase
+     * timeline plus boot elapsed ms, or the error.
+     */
+    debugOcrBoot: async (lang = 'fra') => {
+      const t0 = performance.now();
+      const phases: string[] = [];
+      try {
+        const { getOcrWorker, terminateOcrWorker } = await import('@/engine/ocrRecognize');
+        const w = await getOcrWorker(lang, ({ status, progress }) => {
+          phases.push(`${Math.round(performance.now() - t0)}ms ${status}:${Math.round(progress * 100)}%`);
+        });
+        await terminateOcrWorker(lang);
+        return { lang, ok: true, elapsedMs: Math.round(performance.now() - t0), phases };
+      } catch (error) {
+        return {
+          lang,
+          ok: false,
+          elapsedMs: Math.round(performance.now() - t0),
+          phases,
+          error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        };
+      }
+    },
     /** OCR language registry + readiness (IndexedDB probe) — multi-language OCR E2E. */
     debugOcrLangs: async () => {
       const { getOcrLangsStatus } = await import('@/engine/ocrLangs');

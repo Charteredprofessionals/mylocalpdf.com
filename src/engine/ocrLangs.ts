@@ -87,6 +87,15 @@ export async function getOcrLangStatus(code: string): Promise<OcrLangStatus> {
   if (isBundledOcrLang(c)) return 'bundled';
   try {
     if (typeof indexedDB === 'undefined') return 'unknown';
+    // IMPORTANT: this probe must NEVER create the database. tesseract.js's
+    // idb-keyval cache creates its 'keyval' object store in onupgradeneeded —
+    // which only fires when the db is CREATED. An unconditional
+    // indexedDB.open('keyval-store') here would leave an empty version-1 db on
+    // fresh profiles and the worker's cache writes would fail forever after
+    // (silently — download works, nothing is persisted). Enumerate existing
+    // dbs instead; only open one that already exists.
+    const existing = await (indexedDB as IDBFactory & { databases?: () => Promise<Array<{ name?: string }>> }).databases?.();
+    if (existing && !existing.some((d) => d.name === 'keyval-store')) return 'not-downloaded';
     const has = await new Promise<boolean>((resolve, reject) => {
       const req = indexedDB.open('keyval-store');
       req.onsuccess = () => {
@@ -94,7 +103,16 @@ export async function getOcrLangStatus(code: string): Promise<OcrLangStatus> {
         try {
           if (!db.objectStoreNames.contains('keyval')) {
             db.close();
-            return resolve(false);
+            // Self-heal a poisoned db (e.g. created empty by an older probe
+            // build): deleting it lets the worker's next write recreate the
+            // store correctly. The download itself is unaffected either way.
+            try {
+              const del = indexedDB.deleteDatabase('keyval-store');
+              del.onsuccess = del.onerror = del.onblocked = () => resolve(false);
+            } catch {
+              resolve(false);
+            }
+            return;
           }
           const get = db.transaction('keyval').objectStore('keyval').get(`${OCR_LANG_CACHE_PATH}/${c}.traineddata`);
           get.onsuccess = () => {
