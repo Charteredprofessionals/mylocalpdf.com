@@ -11,9 +11,11 @@ Things that must stay true; non-obvious behavior; past bugs with fixes. FACT unl
 5. **One commit = one undo step** (`store.ts:226`). Batch user actions (e.g. odd/even crop margins across pages) must be a single commit. Preview state (`cropMarginsPreview`, crop drafts) never enters history.
 6. **Encryption fork isolation**: `@cantoo/pdf-lib` is imported ONLY in `src/engine/protect.ts:7`. The plain `pdf-lib` cannot do standard security handlers. Don't "deduplicate" these imports.
 7. **Self-hosted asset contract**: pdf.js worker `/pdfjs/pdf.worker.min.mjs` (`pdfRenderer.ts:19`), cMapUrl `/pdfjs/cmaps/`, standardFontDataUrl `/pdfjs/standard_fonts/`; Tesseract `workerPath '/ocr/worker.min.js'`, `corePath '/ocr/core'`, `langPath '/ocr/lang'`, LSTM_ONLY (`ocrRecognize.ts:52-54`). Worker version must match the `pdfjs-dist` npm version. CSP allows no other origins.
-8. **tsc must stay 0-error** (`npx tsc --noEmit`); `next.config.ts typescript.ignoreBuildErrors: false` makes the build enforce it. Note: `tsconfig.json` sets `noImplicitAny: false` — weak spot, see tech-debt.
+8. **tsc must stay 0-error** (`npx tsc --noEmit`); `next.config.ts typescript.ignoreBuildErrors: false` makes the build enforce it. `noImplicitAny: true` since 2026-10-27 (tech-debt #1 resolved) — keep it on.
 9. **E2E depends on `window.__pdfedit`**: top-level members `store` (whose methods include `setTool` at `store.ts:305` and `select` at `store.ts:361`), `audit`, `debugExport`, `debugExportFull`, `debugVerifyExport`, `debugPageText`, `debugAdvancedOcr`, `debugConvertDocx`, `debugConvertEpub`, `debugPreflight`, `debugDocxToPdf` (`debugHook.ts`). Renames break all suites.
 10. **process/sandbox hygiene**: agent-browser sessions must be explicitly closed; leaked debug browsers once exhausted the process table (`spawn EAGAIN`, worklog Task 14).
+11. **Raster-cache invalidation**: the page-raster LRU (`pdfRenderer.ts`) is keyed by `docEpoch|page|zoom|dpr|rotation|size`. Any code that swaps the backing `pdfDoc` outside `loadDocument`/`setPdfDoc`/`replaceDocument` MUST call `clearRenderCache()` — otherwise pages render stale pixels. Annotation edits must NOT clear it.
+12. **Annotations flow through `set()`/`commit()` only**: `state.annotationsByPage` (perf slice) is regrouped inside `set()`. Direct `state.annotations = …` mutations break per-page re-render isolation silently (no crash — stale overlays).
 
 ## Non-obvious behavior / ordering requirements
 

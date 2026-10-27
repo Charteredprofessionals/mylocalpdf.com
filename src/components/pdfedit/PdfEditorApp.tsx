@@ -20,6 +20,7 @@ import {
 } from './Toolbars';
 import { ThumbnailSidebar } from './ThumbnailSidebar';
 import { Viewport } from './Viewport';
+import { ErrorBoundary } from './ErrorBoundary';
 import { PropertiesPanel } from './PropertiesPanel';
 import { StatusBar, Toast } from './StatusBar';
 import { Modals } from './Modals';
@@ -384,9 +385,15 @@ export function PdfEditorApp() {
             <SectionToolbar onPickImage={pickImage} />
 
             <div className="workspace-body">
-              <ThumbnailSidebar />
-              <Viewport />
-              <PropertiesPanel />
+              <ErrorBoundary area="Pages sidebar">
+                <ThumbnailSidebar />
+              </ErrorBoundary>
+              <ErrorBoundary area="Viewport">
+                <Viewport />
+              </ErrorBoundary>
+              <ErrorBoundary area="Properties">
+                <PropertiesPanel />
+              </ErrorBoundary>
             </div>
 
             <StatusBar />

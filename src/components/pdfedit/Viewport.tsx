@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
 import { PageCanvas } from './PageCanvas';
+import { ErrorBoundary } from './ErrorBoundary';
 
 function PageBar() {
   const { currentPageIndex, pages, zoom } = useAppStore();
@@ -125,7 +126,9 @@ function ContinuousScroller() {
   return (
     <div ref={containerRef} style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
       {pages.map((page, i) => (
-        <PageCanvas key={`${i}-${page.originalIndex}-${page.isBlank}`} page={page} sequenceIndex={i} pdfDoc={pdfDoc} />
+        <ErrorBoundary key={`eb-${i}-${page.originalIndex}-${page.isBlank}`} area={`Page ${i + 1}`}>
+          <PageCanvas key={`${i}-${page.originalIndex}-${page.isBlank}`} page={page} sequenceIndex={i} pdfDoc={pdfDoc} />
+        </ErrorBoundary>
       ))}
       <div style={{ height: 40 }} />
     </div>
@@ -172,12 +175,14 @@ export function Viewport() {
       {viewMode === 'continuous' ? (
         <ContinuousScroller />
       ) : pages[currentPageIndex] && pdfDoc ? (
-        <PageCanvas
-          key={`${currentPageIndex}-${pages[currentPageIndex].originalIndex}-${pages[currentPageIndex].isBlank}`}
-          page={pages[currentPageIndex]}
-          sequenceIndex={currentPageIndex}
-          pdfDoc={pdfDoc}
-        />
+        <ErrorBoundary key={`eb-${currentPageIndex}-${pages[currentPageIndex].originalIndex}-${pages[currentPageIndex].isBlank}`} area={`Page ${currentPageIndex + 1}`}>
+          <PageCanvas
+            key={`${currentPageIndex}-${pages[currentPageIndex].originalIndex}-${pages[currentPageIndex].isBlank}`}
+            page={pages[currentPageIndex]}
+            sequenceIndex={currentPageIndex}
+            pdfDoc={pdfDoc}
+          />
+        </ErrorBoundary>
       ) : (
         <div className="viewport-empty">No page to display</div>
       )}

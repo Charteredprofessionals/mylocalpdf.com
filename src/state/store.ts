@@ -3,7 +3,7 @@
 // useSyncExternalStore. Single source of truth for document state, UI/theme
 // state, undo/redo history and background tasks.
 
-import { useSyncExternalStore } from 'react';
+import { useRef, useSyncExternalStore } from 'react';
 import { HistoryManager } from '@/engine/historyManager';
 import { logAction, logCrash } from '@/engine/audit';
 import {
@@ -17,7 +17,7 @@ import {
   saveSession,
   type EditorPrefs,
 } from '@/engine/storage';
-import { loadDocument, type PdfDocumentProxy } from '@/engine/pdfRenderer';
+import { clearRenderCache, loadDocument, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import { cropFromMargins, effectiveDims } from '@/engine/geometry';
 import { convertFileToPdfBytes, routeForFileName } from '@/engine/convert';
 import type {
@@ -108,6 +108,12 @@ export interface AppState {
   saving: boolean;
   lastSavedAt: number | null;
 
+  // Per-page annotation slices, recomputed ONLY when `annotations` changes.
+  // PageCanvas selects its own slice so editing page 1 never re-renders page 2
+  // (perf: keystroke cost is independent of total annotation count). Page
+  // arrays keep referential identity while their contents are unchanged.
+  annotationsByPage: Map<number, AnyAnnotation[]>;
+
   // tool defaults
   defaults: ToolDefaults;
 
@@ -140,6 +146,7 @@ const initialState: AppState = {
   pdfDoc: null,
   pages: [],
   annotations: [],
+  annotationsByPage: new Map(),
   currentPageIndex: 0,
   zoom: 1.0,
   viewMode: 'single',
@@ -214,8 +221,34 @@ function emit() {
 }
 
 function set(patch: Partial<AppState>) {
+  if (patch.annotations && patch.annotations !== state.annotations) {
+    patch = { ...patch, annotationsByPage: regroupAnnotations(state.annotationsByPage, patch.annotations) };
+  }
   state = { ...state, ...patch };
   emit();
+}
+
+/**
+ * Group annotations by pageIndex, reusing the previous per-page array when its
+ * contents (by reference) are unchanged. Cheap O(n) diff per commit keeps
+ * useAppSelector consumers stable unless THEIR page actually changed.
+ */
+function regroupAnnotations(
+  prev: Map<number, AnyAnnotation[]> | undefined,
+  annotations: AnyAnnotation[],
+): Map<number, AnyAnnotation[]> {
+  const grouped = new Map<number, AnyAnnotation[]>();
+  for (const a of annotations) {
+    const arr = grouped.get(a.pageIndex);
+    if (arr) arr.push(a);
+    else grouped.set(a.pageIndex, [a]);
+  }
+  const next = new Map<number, AnyAnnotation[]>();
+  for (const [k, arr] of grouped) {
+    const p = prev?.get(k);
+    next.set(k, p && p.length === arr.length && p.every((x, i) => x === arr[i]) ? p : arr);
+  }
+  return next;
 }
 
 function uid(): string {
@@ -736,6 +769,7 @@ export const store = {
   },
 
   setPdfDoc(pdfDoc: PdfDocumentProxy) {
+    clearRenderCache(); // backing document object changed — rasters are stale
     set({ pdfDoc });
   },
 
@@ -743,6 +777,7 @@ export const store = {
   replaceDocument(bytes: Uint8Array, pdfDoc: PdfDocumentProxy, pages: PageInfo[], fileName?: string) {
     history = new HistoryManager({ annotations: state.annotations, pages });
     markDirty();
+    clearRenderCache(); // new backing document — rasters are stale
     set({
       fileBytes: bytes,
       pdfDoc,
@@ -906,4 +941,31 @@ export const store = {
 
 export function useAppStore(): AppState {
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+}
+
+/**
+ * Subscribe to ONE derived slice of state. Re-renders only when the selected
+ * value changes (equality-checked, Object.is by default — pass a custom
+ * `isEqual` for structural comparison). Selectors must return stable refs or
+ * primitives: Map.get of `annotationsByPage`, arrays from state, numbers,
+ * strings. Never return freshly-built objects/arrays from the selector.
+ */
+export function useAppSelector<T>(
+  selector: (s: AppState) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const lastRef = useRef<{ snap: AppState; value: T } | null>(null);
+  const getSelection = (): T => {
+    const snap = store.getSnapshot();
+    const last = lastRef.current;
+    if (last && last.snap === snap) return last.value;
+    const value = selector(snap);
+    if (last && isEqual(last.value, value)) {
+      lastRef.current = { snap, value: last.value };
+      return last.value;
+    }
+    lastRef.current = { snap, value };
+    return value;
+  };
+  return useSyncExternalStore(store.subscribe, getSelection, getSelection);
 }

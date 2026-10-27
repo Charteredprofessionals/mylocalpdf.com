@@ -10,15 +10,17 @@
 // every pointer crossing. sidebarOpen is the "pinned open" escape hatch
 // (trigger click, Pages toolbar button, P shortcut, in-panel pin/close).
 
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Pin, PinOff, Plus, RotateCcw, RotateCw, Trash2, X } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
-import { renderPageToDataUrl } from '@/engine/pdfRenderer';
+import { renderPageToDataUrl, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import type { PageInfo } from '@/state/types';
 
 const thumbCache = new Map<string, string>();
 
-function Thumb({ pdfDoc, page }: { pdfDoc: NonNullable<ReturnType<typeof useAppStore>['pdfDoc']>; page: PageInfo }) {
+// memo: thumbnails re-render only when their own page/pdfDoc changes — sidebar
+// state churn (current page, pin state) must not touch every thumbnail (perf).
+const Thumb = memo(function Thumb({ pdfDoc, page }: { pdfDoc: PdfDocumentProxy; page: PageInfo }) {
   // Document-scoped cache key: pdf.js exposes per-document fingerprints.
   // Without it, page 1 of every 612×792 rot-0 document collided (stale
   // thumbnails shown after opening a different file).
@@ -75,7 +77,7 @@ function Thumb({ pdfDoc, page }: { pdfDoc: NonNullable<ReturnType<typeof useAppS
       )}
     </div>
   );
-}
+});
 
 export function ThumbnailSidebar() {
   const { pages, currentPageIndex, pdfDoc, sidebarOpen, prefs } = useAppStore();

@@ -83,6 +83,8 @@ export async function loadDocument(
         isBlank: false,
       });
     }
+    docEpoch++; // new document → old rasters must never be reused
+    clearRenderCache();
     logAction('open', 'document', `${pdfDoc.numPages} pages`);
     return { pdfDoc, pages };
   } catch (error) {
@@ -117,6 +119,21 @@ function clampScale(w: number, h: number): number {
   );
 }
 
+// ---- page raster cache (see renderPageToCanvas) ----
+// ~96 MP budget (≈ 24 pages at 1100×850@2x). LRU eviction by insertion order.
+const RASTER_CACHE_MAX_PIXELS = 96_000_000;
+const rasterCache = new Map<string, { canvas: HTMLCanvasElement; pixels: number }>();
+let rasterCachePixels = 0;
+// Bumped on every loadDocument — guarantees a NEW document can never satisfy a
+// hit from the OLD document's rasters even at identical index/zoom/rotation.
+let docEpoch = 0;
+
+/** Drop every cached page raster. Called when the backing document changes. */
+export function clearRenderCache(): void {
+  rasterCache.clear();
+  rasterCachePixels = 0;
+}
+
 export async function renderPageToCanvas(
   pdfDoc: PdfDocumentProxy,
   { canvas, pageIndex, zoom, rotation }: RenderTarget,
@@ -130,13 +147,44 @@ export async function renderPageToCanvas(
     }
     const k = clampScale(base.width, base.height);
     const viewport = page.getViewport({ scale: zoom * dpr * k, rotation });
+    const w = Math.max(1, Math.floor(viewport.width));
+    const h = Math.max(1, Math.floor(viewport.height));
     const context = canvas.getContext('2d', { alpha: false });
     if (!context) throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, '2D context unavailable');
-    canvas.width = Math.max(1, Math.floor(viewport.width));
-    canvas.height = Math.max(1, Math.floor(viewport.height));
+    canvas.width = w;
+    canvas.height = h;
     canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
     canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
-    await page.render({ canvas, canvasContext: context, viewport }).promise;
+
+    // ---- raster cache: annotation edits / page revisits must not re-raster ----
+    // Key covers every input that changes pixels (doc epoch, page, zoom, dpr,
+    // rotation, size). Cache holds offscreen canvases; painting one onto the
+    // visible canvas via drawImage is ~100× cheaper than a pdf.js raster pass.
+    const key = `${docEpoch}|${pageIndex}|${zoom}|${dpr}|${rotation}|${w}x${h}`;
+    const hit = rasterCache.get(key);
+    if (hit) {
+      // LRU touch
+      rasterCache.delete(key);
+      rasterCache.set(key, hit);
+      context.drawImage(hit.canvas, 0, 0, w, h);
+      return;
+    }
+    const off = document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    const offCtx = off.getContext('2d', { alpha: false });
+    if (!offCtx) throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, '2D context unavailable');
+    await page.render({ canvas: off, canvasContext: offCtx, viewport }).promise;
+    rasterCache.set(key, { canvas: off, pixels: w * h });
+    rasterCachePixels += w * h;
+    while (rasterCache.size > 1 && rasterCachePixels > RASTER_CACHE_MAX_PIXELS) {
+      const oldest = rasterCache.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      const evicted = rasterCache.get(oldest);
+      rasterCache.delete(oldest);
+      if (evicted) rasterCachePixels -= evicted.pixels;
+    }
+    context.drawImage(off, 0, 0, w, h);
   } catch (error) {
     if (error instanceof PdfEditError) throw error;
     throw wrapError(ERROR_CODES.PAGE_RENDER_FAILED, error, `render page ${pageIndex + 1}`);

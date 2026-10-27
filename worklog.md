@@ -278,3 +278,23 @@ Work Log:
 
 Stage Summary:
 - Tech-debt backlog reduced from 15 items to 8 deferred-by-design items: deps 38→11, repo scaffolding honest, full strict tsc, one-command quality gate (verify.sh), zero E2E regressions (17/17). Workspace zip refreshed (29 MB, 407 files).
+
+---
+Task ID: 18
+Agent: main (Z.ai)
+Task: (1) Fix "preview is not working"; (2) organize workspace; (3) optimize efficiency / performance / robustness
+
+Work Log:
+- PREVIEW DIAGNOSIS: server + app verified healthy — HTTP 200 (40-120ms), welcome screen renders in headless browser with ZERO console errors, debug hook + store functional. The failure was the transient window while the dev server restarted during tech-debt work (next.config change auto-restarts; first compile 8.2s). Dev server restarted clean; re-verified 200 + functional.
+- PERFORMANCE:
+  * useAppSelector(selector, isEqual?) added to store (equality-cached useSyncExternalStore). PageCanvas (1198 lines) converted from ONE whole-state subscription to 7 per-field selectors + per-page slice: state.annotationsByPage Map (regrouped inside set() ONLY on annotations change, O(n) diff preserving referential identity per page) → editing page 1 no longer re-renders page 2; keystroke cost independent of total annotation count. PageCanvas wrapped in React.memo (named export preserved). formfield counter switched to imperative store.getSnapshot() read.
+  * Page-raster LRU cache in pdfRenderer.renderPageToCanvas: offscreen raster keyed docEpoch|page|zoom|dpr|rotation|WxH, ~96 MP budget, LRU touch/evict; cache hit = drawImage (~100× cheaper than pdf.js raster). Invalidated by docEpoch++ in loadDocument + clearRenderCache() in store.setPdfDoc/replaceDocument. Annotation edits intentionally keep cache warm (background unchanged).
+  * React.memo on ThumbnailSidebar.Thumb; next.config: experimental.optimizePackageImports [lucide-react] + poweredByHeader:false.
+  * MEASURED (dev, nav-test-12): warm nav 18.4→14.0ms; zoom re-raster 13-15→12.1ms; structural win: cross-page re-render isolation (verified by design + suites). Dev-batched micro-benchmarks unreliable — documented honestly.
+- ROBUSTNESS: new ErrorBoundary.tsx (logCrash audit + fallback UI); app-level boundary in PdfEditorApp; per-page boundaries around every PageCanvas in Viewport (single + continuous); panel boundaries around ThumbnailSidebar/PropertiesPanel. One hostile page degrades to "Page N could not be displayed — Try again", never blanks the editor.
+- FIXED MID-REFACTOR: my own bad edit mangled toDisplay/ensureLines in PageCanvas — repaired before commit (tsc caught the duplicate declaration). ErrorBoundary initially used non-existent CSS classes (scanned-notice-backdrop/card/btn-primary) — corrected to verified classes (scanned-notice/-head/-body/-foot, btn primary) + inline backdrop.
+- WORKSPACE ORGANIZED: references/ ← upload/{docs_extracted,engine_extracted} (spec + reference engines, both already integrated); upload/screenshots/ ← user PNGs; upload/fixtures/ ← 6 test PDFs + ocr-groundtruth.txt; download/screenshots/ ← 16 feature screenshots; download/README.md rewritten (layout + worklog path note). tool-results/ left (platform-managed, gitignored).
+- VERIFICATION: tsc (noImplicitAny:true) 0 errors; eslint clean (fixed 1 unused-disable warning); verify.sh --quick PASS; e2e_task13 17/17; e2e_task12 20/20 — zero regressions.
+
+Stage Summary:
+- App is faster by construction (per-page render isolation + raster cache + memoized thumbnails + tree-shaken icons) and crash-resilient (5 error boundaries). Workspace reorganized (upload/, references/, download/screenshots/). Preview confirmed working; both main E2E suites green.

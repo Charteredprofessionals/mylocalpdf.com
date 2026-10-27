@@ -5,10 +5,10 @@
 //   Layer 2: annotation overlay (HTML/SVG, positioned in display space)
 //   Layer 3: selection gizmos (move/resize handles) + creation previews
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Link2 } from 'lucide-react';
-import { store, useAppStore } from '@/state/store';
-import { renderPageToCanvas } from '@/engine/pdfRenderer';
+import { store, useAppSelector } from '@/state/store';
+import { renderPageToCanvas, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import { sanitizeLinkUrl } from '@/engine/sanitize';
 import { getPageTextLines, hitTestLine, sampleLineColors, type TextLine } from '@/engine/textEdit';
 import { logAction } from '@/engine/audit';
@@ -20,10 +20,13 @@ type ToolType = import('@/state/types').ToolType;
 /** Locate-mode cap: pages denser than this render hover-only (perf guard). */
 const LOCATE_MAX = 140;
 
+/** Stable empty slice for pages without annotations (referential identity). */
+const EMPTY_ANNOTATIONS: AnyAnnotation[] = [];
+
 interface Props {
   page: PageInfo;
   sequenceIndex: number;
-  pdfDoc: NonNullable<ReturnType<typeof useAppStore>['pdfDoc']>;
+  pdfDoc: PdfDocumentProxy;
 }
 
 const MIN_SIZE = 4;
@@ -40,10 +43,21 @@ function selBbox(a: AnyAnnotation) {
   };
 }
 
-export function PageCanvas({ page, sequenceIndex, pdfDoc }: Props) {
-  const {
-    zoom, annotations, activeTool, selectedAnnotationId, defaults, propertiesOpen, cropMarginsPreview,
-  } = useAppStore();
+// memo: re-renders ONLY when its own props (page/sequenceIndex/pdfDoc) or its
+// SELECTED state slices change — not on unrelated store updates (perf: editing
+// page 1 must not re-render page 2; keystroke cost is independent of the
+// total annotation count). See useAppSelector in src/state/store.ts.
+export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc }: Props) {
+  const zoom = useAppSelector((s) => s.zoom);
+  const activeTool = useAppSelector((s) => s.activeTool);
+  const selectedAnnotationId = useAppSelector((s) => s.selectedAnnotationId);
+  const defaults = useAppSelector((s) => s.defaults);
+  const propertiesOpen = useAppSelector((s) => s.propertiesOpen);
+  const cropMarginsPreview = useAppSelector((s) => s.cropMarginsPreview);
+  // Per-page slice: stable array ref unless THIS page's annotations changed.
+  const pageAnnotations = useAppSelector(
+    (s) => s.annotationsByPage.get(sequenceIndex) ?? EMPTY_ANNOTATIONS,
+  );
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const holderRef = useRef<HTMLDivElement>(null);
@@ -130,7 +144,6 @@ export function PageCanvas({ page, sequenceIndex, pdfDoc }: Props) {
     [zoom],
   );
 
-  const pageAnnotations = annotations.filter((a) => a.pageIndex === sequenceIndex);
   const creating = ['text', 'shape', 'draw', 'highlight', 'underline', 'strikethrough', 'whiteout', 'link', 'formfield', 'sticky'].includes(activeTool);
 
   // ---------- edit-existing-text helpers (B4) ----------
@@ -383,7 +396,7 @@ export function PageCanvas({ page, sequenceIndex, pdfDoc }: Props) {
       return;
     }
     if (activeTool === 'formfield') {
-      const n = annotations.filter((a) => a.type === 'formfield').length + 1;
+      const n = store.getSnapshot().annotations.filter((a) => a.type === 'formfield').length + 1;
       const isCheck = defaults.formFieldType === 'checkbox';
       store.addAnnotation({
         type: 'formfield',
@@ -1186,7 +1199,7 @@ export function PageCanvas({ page, sequenceIndex, pdfDoc }: Props) {
       )}
     </div>
   );
-}
+});
 
 function placeCaretEnd(el: HTMLElement) {
   const range = document.createRange();
