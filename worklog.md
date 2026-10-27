@@ -224,3 +224,23 @@ Work Log:
 
 Stage Summary:
 - All four requests delivered: font list configured with true TTF export embedding; Advanced OCR now REAL in editing (searchable-PDF text layer + reopen-to-edit, Sejda/Acrobat Recognize-Text parity, offline) and in conversion (scanned pages OCR'd inside DOCX/EPUB converters); page navigation hardened (race fix + keyboard); all 4 reference engines from engine.rar live behind Export→Convert + Protect menus. App serving on :3000.
+
+---
+Task ID: 15
+Agent: main (Z.ai)
+Task: Documentation update — user asked "did you updated documentation"
+
+Work Log:
+- Audited docs state: only worklog.md existed (internal log); NO README.md, NO docs/ folder — although src/state/types.ts references docs/data-model.md and docs/specs/schema.md from the original spec.
+- Discovered the uploaded reference doc package (upload/docs.rar → upload/docs_extracted/docs/, 25 files: PRD, ARCHITECTURE, data-model, api-contracts, 8 ADRs, specs, workflows, governance) was the pre-implementation spec and sat untouched.
+- Copied the full spec package into the canonical docs/ location (preserved as historical reference).
+- WROTE CURRENT IMPLEMENTATION DOCS:
+  * docs/README.md — documentation map: current docs (authoritative) vs original spec package (historical), quick facts.
+  * docs/IMPLEMENTATION_STATUS.md — PRD feature-by-feature status matrix with E2E evidence per claim; honest Known Limits section (Garamond fallback, DOCX SmartArt/charts skipped, eng-only traineddata, raster-edit path via OCR, progressive large-doc behavior).
+  * docs/ENGINES.md — real-engine internals: OCR pipeline diagram (preprocess chain → Tesseract LSTM worker → invisible-layer burn), SearchableOcrOptions table, measured E2E numbers (756 words @ 95% conf), all 4 office engines (pdfToDocx/pdfToEpub/docxToPdf/preflight) with API signatures, font embedding table, debug entry points.
+  * docs/CHANGELOG.md — v3.1.0 entry (fonts/OCR/engines/navigation) + earlier-task summary.
+  * README.md (project root) — entry point: features table, architecture tour, doc links, testing commands, privacy note.
+- Verified before writing: tsc --noEmit 0 errors; dev server 200 on :3000; engine files + 18 TTFs present (Task 14 artifacts survived the crash).
+
+Stage Summary:
+- Documentation debt cleared: project now has README + docs/ with a clear separation between current implementation docs (IMPLEMENTATION_STATUS/ENGINES/CHANGELOG — all evidence-backed) and the original spec package. Workspaces and repo consumers can onboard from docs/README.md.
