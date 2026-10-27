@@ -1,0 +1,188 @@
+     1→# Worklog
+     2→
+     3→---
+     4→Task ID: 1
+     5→Agent: main (Z.ai)
+     6→Task: Read docs.rar specification package and initialize build environment for PdfEditor
+     7→
+     8→Work Log:
+     9→- Extracted docs.rar (44 spec files) to /home/z/my-project/upload/docs_extracted/docs/
+    10→- Read PRD.md, ARCHITECTURE.md, WORKFLOW.md, AGENTS.md, system-map.md, data-model.md, specs/schema.md, specs/sprint.md, invariants-and-gotchas.md, api-contracts.md, config-and-env.md, APP_TSX_STRUCTURE.md (core sections), IMPLEMENTATION_ROADMAP.md
+    11→- Ran fullstack init script; Next.js 16 + TS scaffold present at /home/z/my-project
+    12→- Installed: pdf-lib@1.17.1, pdfjs-dist@6.4.299, tesseract.js@7.0.0, jszip@3.10.2
+    13→- Copied pdf.worker.min.mjs, cmaps/, standard_fonts/ to public/pdfjs/
+    14→
+    15→Stage Summary:
+    16→- Product: 100% client-side offline-first PDF editor (Adobe-style workflow). No server, no DB, no network for document data (invariant).
+    17→- Original spec targets Vite+React19; build target here is Next.js 16 App Router, fully client-side ('use client'), same engine architecture: custom useSyncExternalStore store, HistoryManager deep-clone 5-field snapshots, PdfEditError wrapping, pdf.js rendering, pdf-lib lossless export.
+    18→- Key decisions: annotation coords stored in per-page DISPLAY space (top-left origin, effective rotation applied); export converts display->user space via rotation mapping; OCR via tesseract.js is strictly opt-in CDN (ADR-008); password encryption omitted (pdf-lib cannot encrypt - not faked per sprint honesty rules).
+    19→
+    20→---
+    21→Task ID: 2
+    22→Agent: main (Z.ai)
+    23→Task: Build the full PdfEditor application per the docs spec
+    24→
+    25→Work Log:
+    26→- Engine layer (src/engine/): errors.ts (PdfEditError + ERROR_CODES), audit.ts (ring logger, 250 entries, JSON export), historyManager.ts (deep-clone snapshots, 5-field HistorySnapshot contract), storage.ts (IndexedDB pdfedito/workingState autosave+recovery, localStorage guarded LRU recents, prefs, theme, triggerAutoDownload store-level download helper), geometry.ts (display->user rotation mapping for /Rotate 0/90/180/270, verified by corner tracing), pdfRenderer.ts (pdf.js wrapper: loadDocument with base rotation capture, renderPageToCanvas w/ devicePixelRatio, thumbnails, extractPageText), pdfExporter.ts (lossless pipeline: page rebuild w/ reorder/delete/blank, rotation via setRotation(rotation-base), whiteout/shapes/pen/highlight/markup/images/text/sticky drawing, real AcroForm widgets (text/checkbox/dropdown) + widget /Rotate for rotated pages, /Link URI annots via context.obj, Bates w/ effective rotated dims (fix B9), watermark, mergePdfBytes, extractPagesBytes, imagesToPdfBytes, createBlankPdf; standard-14 font mapping; WinAnsi sanitizer)
+    27→- State (src/state/): store.ts (useSyncExternalStore external store, all mutations via commit() -> HistoryManager; page ops w/ annotation remap; backgroundTask registry; watermark/bates configs; replaceDocument for merge/image2pdf; autosave debounce), types.ts (full annotation union, PageInfo w/ baseRotation, BatesConfig, WatermarkConfig), cursorStore.ts (separate store for status-bar coords to avoid app-tree re-renders)
+    28→- UI shell (src/components/pdfedit/): PdfEditorApp (header w/ undo-redo-open-save, recovery banner on both welcome+editor, drag-drop overlay, keyboard shortcuts Ctrl+O/S/Z/Y/D/=/-/0, arrows nudge, Delete, Escape; wheel zoom w/ invert + sensitivity prefs; autosave; debugHook), ActivityRail (7 sections + settings), WelcomeScreen (dropzone, open/blank/image2pdf, recents), Toolbars.tsx (6 context toolbars incl Shapes/Forms dropdowns, color pickers), ThumbnailSidebar (cached thumbs, rotate/insert/delete, drag reorder), Viewport (PageBar + single/continuous w/ IntersectionObserver current-page tracking + scroll sync), PageCanvas (3-layer viewport: pdf.js canvas / annotation overlay / selection gizmos; creation for text/shapes/line/arrow/pen/highlight/underline/strikethrough/whiteout/link/formfield/sticky; move/resize w/ pointer capture; inline contentEditable text editing; form widgets interactive on-screen; lazy page render), PropertiesPanel (per-type props), StatusBar (cursor coords via cursorStore, bg task progress), Toast
+    29→- Modals (10): base Modal w/ focus trap + ESC; Signature (draw pad w/ smooth strokes, type w/ cursive font, upload; transparent PNG stamp center-page); Settings (4 tabs: 5 theme cards, mouse+keyboard prefs incl wheel-zoom invert/sensitivity/profile, Bug & Crash Capture ring log w/ Export JSON/Clear, shortcut cheat sheet); PageReorganizer (Orig #N badge + Page N current label per ARCH §8, drag reorder); Merge (pdf-lib copyPages append, rotation preserved, doc replace); ExtractPages (range parser 1-3,5); ImageToPdf (multi-image, page sized to image); Watermark (text/size/color/opacity/rotation, applied on export); Bates (prefix/suffix/start/digits/position, live preview, effective-dims placement); Link (URL edit for link annots); TextExtract (embedded text extraction all/current pages + opt-in Tesseract OCR w/ consent gate, background task, store-level auto .txt download)
+    30→- Styles: design-tokens.css (5 full token sets: light/sepia/nordic/dark/oled via body.theme-*), app.css (~1000 lines editor UI)
+    31→- Wired src/app/page.tsx + layout.tsx (metadata, theme-dark default body class) + globals.css imports
+    32→- Fixed during build: union Omit/Partial distribution (distributive helper), pdfjs v6 render() requires canvas param, stale preview closure in pointerup (draft moved to ref), setPointerCapture try/catch for synthetic pointers, recovery banner placement (was editor-only, now also on welcome), Toast/Thumb setState-in-effect lint rules, commit() arg order in rotate actions
+    33→- E2E verified via agent-browser: welcome render, PDF drag-drop open, text tool create+type+commit, empty-text auto-delete, undo/redo chain (2-level transactional), whiteout drag, ellipse drag, pen freehand, highlight multiply-blend, signature draw->insert, Save PDF real download (test-doc-edited.pdf), debugExport %PDF header (2.5KB clean -> 2.9KB with annotation -> 9KB with Bates+watermark), reorder pages w/ annotation remap, insert blank/delete page + undo, rotate 90 with correct annotation remapping in display space, continuous mode, 5 themes (light applied), Settings tabs + diagnostics log, reorganizer badges, extract text (correct text layer), session autosave -> reload -> banner -> restore (annotations + rotation preserved), page ops via thumbnails
+    34→- Lint: 0 errors 0 warnings. tsc: clean (excl. pre-existing examples/skills). dev.log: no runtime errors.
+    35→
+    36→Stage Summary:
+    37→- Deliverable: fully working PdfEditor SPA at / (Next.js 16 App Router, ~7000 LOC across 24 app files), spec-faithful to docs: same store architecture, 5-field history snapshots, lossless pdf-lib export with real AcroForm/links, Bates rotation fix, 5 themes, diagnostics, session recovery, opt-in OCR.
+    38→- Known scope decisions (documented, honest): password encryption omitted (pdf-lib cannot encrypt); radio form fields omitted (text/checkbox/dropdown shipped); redaction is opaque-box visual redaction (text-removal B2 not in v1); OCR language data via CDN is strictly opt-in per ADR-008.
+    39→- Dev server running on port 3000; preview via preview panel.
+    40→
+    41→---
+    42→Task ID: 3
+    43→Agent: main (Z.ai)
+    44→Task: Add Sejda/Acrobat-grade PDF editing capabilities (v3 sprint)
+    45→
+    46→Work Log:
+    47→- Read COMPETITIVE_GAP_ANALYSIS.md + EDITOR_SUBTOOLS_AUDIT.md; mapped gaps to build scope: B4 (edit existing text), B1 (encryption), Split/Compress/Crop/HeaderFooter/ExtractImages/Unlock/Flatten
+    48→- Installed @cantoo/pdf-lib@2.11.1 (encryption-capable pdf-lib fork; AES-256 standard security handler)
+    49→- types.ts: ToolType += edittext|crop; PageInfo.crop? (display-space CropRect); WhiteoutAnnotation.fill?; HeaderFooterConfig
+    50→- store.ts: ModalId += split|compress|protect|headerfooter|extractimages|password; addAnnotations (atomic multi-insert); setPageCrop/setAllPagesCrop/clearAllCrops; setHeaderFooter/setFlattenForms; passwordGate state; openBytes refactor; openFile detects PasswordException -> password gate; openWithPassword
+    51→- NEW engine/textEdit.ts: pdf.js textContent -> display-space line reconstruction (perpendicular-axis grouping, Util.transform math), hit-test, font family/weight/italic detection via commonObjs real font names, canvas pixel sampling for text/background colors
+    52→- NEW engine/protect.ts: encryptPdfBytes (AES-256, permissions incl. printing/copying/modifying/annotating/fillingForms/documentAssembly), isPdfEncrypted
+    53→- pdfRenderer.ts: loadDocument password param + PasswordException rethrow unwrapped; renderPageToDataUrl format/quality params; extractEmbeddedImages (operator-list scan, decode warm-up render, objs+commonObjs stores, bitmap/RGB/gray/RGBA to PNG)
+    54→- pdfExporter.ts: /CropBox application (display->user mapping both build paths); drawHeaderFooter w/ token expansion ({{page}}/{{pages}}/{{date}}/{{file}}), rotation-aware, top/bottom/both bands; flattenForms (form.flatten()); whiteout fill color; rasterizeToPdfBytes (DPI+JPEG rebuild for Compress/Unlock); FIXED latent bug: form fetched from pre-target doc (cross-doc widget refs) — now from final doc
+    55→- PageCanvas.tsx: edittext tool (hover line highlight w/ 80ms throttle+cache, click -> inline contentEditable styled to detected font/size/color/bg, Enter commits, Esc cancels, empty->erase, commit = whiteout(bg-matched fill)+text pair in ONE history entry); crop tool (drag rect w/ pointerup final-position fix, dim-outside overlay, confirm bar This page/All pages/Cancel); whiteout overlay honors fill
+    56→- NEW modals/AdvancedModals.tsx: SplitModal (every N / each page / custom ranges / extract selection; multi-output ZIP via jszip, single output direct PDF), CompressModal (extreme/balanced/high rasterize presets + lossless optimize, before/after size report), ProtectModal (password+confirm+6 permissions, bakes current edits then encrypts, downloads -protected.pdf), HeaderFooterModal (3 slots+tokens, band/size/margin/color/range, Remove), ExtractImagesModal (bg task, per-page PNGs in ZIP), PasswordModal (unlock gate, wrong-password retry)
+    57→- Toolbars: Edit += Edit text/Crop/Header & footer; Organize += Split PDF/Compress/Reset crop; Protect += Protect/Rebuild decrypted/Header-footer; Export += Flatten forms toggle/Extract images/Compress
+    58→- exportActions.ts: savePdfNow passes headerFooter+flattenForms; rebuildDecryptedCopy (rasterize unlock)
+    59→- debugHook.ts: added debugExportFull + debugVerifyExport (export->pdf.js round-trip: page text + cropbox view) for E2E
+    60→- Fixed during build: @cantoo encrypt API verified from node_modules types; PasswordException swallowed by wrapError (rethrow unwrapped); openWithPassword never passed password to loadDocument; extractEmbeddedImages returned [] because pdf.js populates page.objs only when operator list is CONSUMED (added 32px decode warm-up render) and objs.get throws when unresolved (try both stores); pointerup crop rect uses release coords (fast drags outrun move events); JSX fragment typos in 5 modal buttons; React hooks lint (setState-in-effect, unused imports)
+    61→- E2E verified via agent-browser: text edit hover+inline editor+replace+undo (2 annotations committed atomically); crop drag->confirm->applied, CropBox round-trip EXACT ([100,192,512,692]); split every-2 -> "Split into 2 PDFs — downloading zip"; compress balanced w/ honest 2.5KB→77.8KB report; protect AES-256 download; password gate -> wrong pw rejected -> test123 unlocked AES doc rendering "Secret page 1 of 3"; header/footer verified in exported PDF text: "Q3 Report Page 1 of 3 10/26/2026" w/ tokens expanded; extract images "1 image(s) extracted" (text-only doc correctly reports 0); flatten forms toggle wired
+    62→- Lint: 0 errors. tsc: clean (excl. pre-existing examples/skills). dev.log: no runtime errors.
+    63→
+    64→Stage Summary:
+    65→- Deliverable: PdfEditor v3 — Sejda/Acrobat-grade editing capabilities on top of v2, all client-side/offline: edit existing text (B4 closed, whiteout+replace honest approach), real AES-256 password protection (B1 closed), Split ZIP, Compress (rasterize presets + lossless), Crop (true /CropBox), Header & Footer (token-based, lossless), Extract images, Unlock (password open + rasterize rebuild, honestly labeled), Flatten forms on export.
+    66→- Honest scope notes: text edit = background-matched cover + re-draw (not content-stream glyph surgery); Unlock rebuild is rasterize-based (no text layer); redaction remains visual (B2 rasterize-destroy option deferred); signatures remain visual (B3 PAdES deferred).
+    67→- Known quirk: pdf.js getTextContent clips items to page view on cropped pages (verification artifact only — rendering unaffected).
+    68→
+    69→---
+    70→Task ID: 4
+    71→Agent: main (Z.ai)
+    72→Task: Exhaustive project-wide audit — risky execution patterns, dynamic code evaluation, injection vulnerabilities, bug & edge-case inspection
+    73→
+    74→Work Log:
+    75→- Read all 40 app source files in full (~7,900 LOC): engine/, state/, components/pdfedit/ + modals, app shell, next.config, Caddyfile, .env, prisma
+    76→- Ran 12 ripgrep pattern batteries (eval-family, HTML sinks, workers/postMessage, network, navigation, storage, dynamic import, server exec, prototype pollution, ReDoS, ignoreEncryption, blank-target) — every hit manually reviewed
+    77→- Dependency audit: npm audit → 32 advisories (2 critical: next/next-auth); reachability pass showed all criticals except Next.js itself are unused scaffold deps
+    78→- EXPERIMENTAL VERIFICATION of encrypted-source export bug (scripts/audit-verify-encrypted-export.mjs): unlock-then-save silently produced corrupt PDF (flate decode failure, empty pages) — reproduced on upload/test-encrypted.pdf
+    79→- Applied 9 fixes: (1) assertNotEncrypted guard at all 7 ignoreEncryption sites (export/merge/split/protect); (2) NEW src/engine/sanitize.ts isSafeLinkUrl allowlist applied to 2× window.open + LinkModal + PDF /URI export; (3) thumbnail cache keyed by pdf.js fingerprint + 500-entry cap; (4) OCR tesseract worker terminated in finally; (5) password-protected autosave no longer deleted on failed restore; (6) canvas side≤8192px/area≤32MP clamps + degenerate-box detection in pdfRenderer + PageCanvas blank path; (7) loadPrefs per-field schema validation; (8) zero-pixel image stamp guard; (9) security headers in next.config.ts (nosniff, DENY, referrer-policy, permissions-policy)
+    80→- Validation: tsc 0 src errors, eslint clean, dev.log no runtime errors, guard verified on encrypted+control fixtures
+    81→- Generated 15-page audit report PDF (report brief: ReportLab body 14pp + Template 07 Crystal Blue cover via html2poster, pypdf merge): all gates PASS (code.sanitize, poster_validate, cover_validate, meta.brand, pages.clean 0 blank, font.check 0 issues, toc.check + toc_validate clean, pdf_qa PASS)
+    82→
+    83→Stage Summary:
+    84→- Verdict: 0 dynamic-code-evaluation exposure; no classical injection sinks in app code (XSS closed by React + innerText commits); 2 HIGH (encrypted-export corruption, link URI scheme) both FIXED+verified; 5 MEDIUM (3 fixed: thumbnail cross-doc contamination, OCR worker leak, autosave data loss; 2 open: reorder remap ambiguity B9/R2, reorganizer render burst B10/R3); 7 LOW (4 fixed, 3 open: history memory R5, autosave churn R7, debug hook R6)
+    85→- Open recommendations R1-R10 documented in report §9.1 (lazy page enumeration, permutation-based reorder remap, sequential thumbs, MIME/size validation, history memory cap, debug hook dev-only, autosave dirty flag, self-host OCR assets + SRI, dependency prune + Next bump, nonce CSP)
+    86→- Deliverables: download/PdfEditor-Security-Audit-Report.pdf (15pp), download/PdfEditor-Security-Audit-Cover.html; scripts/audit-verify-encrypted-export.mjs + gen_audit_report.py + audit_cover.html + merge_audit_report.py retained for iteration
+    87→
+    88→---
+    89→Task ID: 5
+    90→Agent: main (Z.ai)
+    91→Task: Solve all open audit issues (R1–R10) — post-audit remediation sprint
+    92→
+    93→Work Log:
+    94→- R1 (pdfRenderer.ts): MAX_PAGES=2000 ceiling with explanatory PdfEditError (thrown BEFORE enumeration; PasswordException path untouched), event-loop yield every 32 pages during PageInfo enumeration.
+    95→- R2/B9 (store.ts): reorderPages now maps old→new indices via OBJECT IDENTITY (splice moves the same references) instead of ambiguous (originalIndex, isBlank) matching; added from/to bounds guards. Same identity remap added to applyPages (PageReorganizer path) gated on full-permutation detection.
+    96→- R3/B10 (DocumentModals.tsx): PageReorganizer thumbnails rendered through a concurrency-2 sequential pump with a ref-keyed cache (key includes rotation) — no more Promise.all burst on every drag; failed renders cached as empty to avoid retry loops.
+    97→- R4 (sanitize.ts + 3 call sites): shared validateImageFile (MIME allowlist PNG/JPG, 0-byte check, 25 MB cap) applied to toolbar insertImage, ImageToPdfModal, SignatureModal upload.
+    98→- R5 (historyManager.ts): measured deep-clone (single JSON round-trip returns size), per-snapshot mass accounting, 64 MB combined undo+redo budget — oldest snapshots dropped on overflow (length limit 100 kept); approxBytes getter exposed.
+    99→- R6 (PdfEditorApp.tsx): installDebugHook gated behind process.env.NODE_ENV !== 'production'.
+   100→- R7 (store.ts): dirtySinceAutosave flag — set on commit/undo/redo/replaceDocument, cleared on openBytes/createBlank/restoreSession/autosave; autosave() early-returns when clean. Verified E2E: workingState EMPTY after open, exactly 1 entry after first committed rotate.
+   101→- R8 (public/ocr/ + ProtectModals.tsx): self-hosted Tesseract — worker.min.js (109 KB), ALL core WASM variants (43 MB) from the pinned tesseract.js-core package, eng.traineddata.gz (2.9 MB, 4.0.0_best_int) downloaded from the same CDN path v7 defaults to; createWorker now passes workerPath/corePath/langPath + workerBlobURL:false. SRI note documented honestly: tesseract.js internal fetch/importScripts have no SRI hooks — same-origin + CSP is the integrity mechanism. Consent copy reworded (offline, ~3 MB bundled).
+   102→- R9 (package.json + scaffold prune): removed 33 unused runtime deps (next-auth, sharp, all @radix-ui/*, @dnd-kit/*, recharts, zod, zustand, framer-motion, @mdxeditor/editor, react-syntax-highlighter, @prisma/client, prisma, uuid, z-ai-web-dev-sdk, …); deleted unused scaffold (40 shadcn ui components, hooks/use-toast+use-mobile, lib/utils+db, prisma/, db/, dead v3-style tailwind.config.ts — Tailwind v4 is CSS-first via globals.css @theme). Kept genuinely used: @cantoo/pdf-lib, pdf-lib, pdfjs-dist, jszip, tesseract.js, lucide-react, next, react, react-dom.
+   103→- Next.js bumped 16.1.1 → 16.4.3 (audit: fixed line for the CRITICAL Next advisories incl. "XSS in App Router using CSP nonces" — prerequisite for R10; eslint-config-next matched). npm audit: 32 advisories → 0 vulnerabilities.
+   104→- R10 (src/proxy.ts + next.config.ts + tsconfig): nonce-based CSP middleware (Next 16 proxy.ts convention; mod.proxy||mod.default contract verified in dist) — script-src nonce+strict-dynamic+wasm-unsafe-eval, worker-src self blob:, img-src self data: blob:, connect-src self, object-src none, frame-ancestors none; dev-only unsafe-eval + ws:. KEY FIX: root layout reads nonce from headers() — nonce CSP requires DYNAMIC rendering (static prerender produced nonce-less HTML and strict-dynamic silently blocked all scripts → app never hydrated). ignoreBuildErrors restored to false (build is now a TS gate); tsconfig excludes examples/skills/scripts/tests/upload/mini-services/tool-results. Also migrated middleware.ts → proxy.ts (Next 16 deprecation).
+   105→- BONUS BUG FOUND+FIXED (Modals.tsx): modal switcher had NO case for 'imagetopdf' — the Image → PDF toolbar button set store.modal but rendered nothing; feature was unreachable. Added the case + exhaustive-switch guard (const _exhaustive: never) so any future ModalId without a case is a compile error.
+   106→- BONUS LINT FIX (PageCanvas.tsx): react-hooks v6 (via eslint-config-next 16.4.3) flagged set-state-in-effect; converted tool-change resets to the documented reset-during-render pattern + separate ref-sync effect.
+   107→- VALIDATION: tsc --noEmit clean; eslint 0 problems; next build passes WITH TypeScript gate enabled; production E2E (agent-browser): CSP nonce stamped, app fully interactive under strict-dynamic, PDF open/render/thumbs OK, Save PDF OK ("PDF exported"), reorganizer drag→apply→undo OK, OCR ran 100% self-hosted (zero non-localhost requests; only /ocr/worker.min.js), window.__pdfedit undefined in prod, R4 rejects non-image with toast and accepts PNG→"Images.pdf" conversion, autosave dirty-flag verified via IndexedDB, 0 console CSP violations, dev-mode smoke test clean (npm run dev interactive, __pdfedit present in dev only).
+   108→
+   109→Stage Summary:
+   110→- All 10 audit recommendations (R1–R10) implemented and verified; both open MEDIUM bugs (B9/R2 reorder remap, B10/R3 render burst) fixed; 3 open LOW items (R5 history memory, R6 debug hook, R7 autosave churn) fixed; npm audit now 0 vulnerabilities on Next 16.4.3.
+   111→- Two new bugs discovered during remediation E2E: unreachable Image→PDF modal (fixed + exhaustiveness guard) and static-prerender nonce blindness under strict-dynamic CSP (fixed via headers()-driven dynamic render — required for any nonce CSP on App Router).
+   112→- Honest scope notes: R8 SRI is satisfied via same-origin + CSP (tesseract.js exposes no SRI hooks); R1 is a hard ceiling + yielding enumeration (full lazy per-page hydration deferred — continuous-scroll layout needs all page dims upfront).
+   113→- Deliverable state: PdfEditor v3.1 — audit-clean, CSP-hardened, offline-first (zero third-party requests at runtime), dev server on :3000.
+   114→
+   115→---
+   116→Task ID: 6
+   117→Agent: main (Z.ai)
+   118→Task: Fix UI/UX bug — toolbar dropdowns (Theme/Shapes/Forms) hidden behind workspace
+   119→
+   120→Work Log:
+   121→- Root cause: .toolbar { overflow-x: auto } forces overflow-y to compute to auto (CSS Overflow spec), making the 46px toolbar a two-axis clip container; .tool-dropdown (absolute, top: calc(100%+4px), z-index 80) extending below was clipped — a stacking problem, so z-index could not help.
+   122→- Fix (src/components/pdfedit/Toolbars.tsx): rewrote Dropdown as a portal (createPortal to document.body) with position:fixed anchoring — measures trigger via getBoundingClientRect, flips upward when space below is insufficient, clamps to window edges (8px margins), repositions on scroll (capture) + resize, closes on Escape / outside mousedown (outside-close treats the portalled menu as "inside"), auto-closes if trigger unmounts or becomes zero-size.
+   123→- Fix (src/styles/app.css): added .tool-dropdown.portalized { position: fixed; z-index: 150; max-height: min(60vh, 420px); overflow-y: auto } — above canvas layers (<=90) / below drop overlay (200), modals (300), toast (400).
+   124→- Lint fix: react-hooks v6 set-state-in-effect — removed anchor reset from layout effect (stale anchor is invisible while closed and recomputed pre-paint on reopen).
+   125→- E2E (agent-browser): Theme menu = portal to BODY, fixed, z150, fullyInViewport true, onTopAtCenter true, 5 items; click "Dark" -> body class theme-dark + auto-close; Shapes (4 items) + Forms (3 items) verified in-viewport/on-top; Escape closes; outside mousedown closes; 480px viewport -> right-edge clamp (menuRight 472 <= 472 limit); menu follows window resize while open; 0 page errors, 0 console errors, dev.log clean.
+   126→- Screenshots: download/theme-dropdown-fixed.png, theme-dropdown-narrow.png, theme-dropdown-open.png
+   127→
+   128→Stage Summary:
+   129→- All three toolbar dropdowns (Theme, Shapes, Forms) now render above the workspace regardless of toolbar overflow scrolling; one shared-component fix covers the whole class. tsc + eslint clean.
+   130→
+   131→---
+   132→Task ID: 7
+   133→Agent: main (Z.ai)
+   134→Task: Advanced OCR pre-processing for skewed/low-contrast scans (verify pasted "complete" report → implement for real)
+   135→
+   136→Work Log:
+   137→- VERIFIED PASTED REPORT = FALSE: src/engine/ocrEngine.ts did not exist; preprocessImageForOcr/performDetailedOcr/performPageOcr nowhere in src. Real OCR pipeline was ProtectModals.tsx runOcr feeding renderPageToDataUrl output straight into worker.recognize with ZERO pre-processing (and prior OCR E2E had only verified network isolation, never text quality).
+   138→- NEW src/engine/ocrEngine.ts (self-contained, ~460 LOC): BT.601 grayscale; percentile contrast stretch (1/99.5, skips full-range images); Otsu binarization (plateau-midpoint convention); 3x3 binary speckle denoise; Postl projection-profile DESKEW (block-max downscale to 220px, coarse 1° sweep -12..+12 then 0.25° refinement, shear-profile scoring, corrective rotation = -estimated angle, skipped below 0.4°); canvas glue (area-capped source canvas, bounds-expanding rotate, loadImageFromUrl); stats object (stretch bounds, otsu, denoised count, deskew angle/applied, ms).
+   139→- Integration (ProtectModals.tsx): OCR now renders PNG (was JPEG q0.72 — binarization-friendly edges); optional enhance step (loadImageFromUrl -> preprocessImageForOcr -> PNG); "Enhance scans" checkbox default ON; per-run audit log 'ocr-enhance' with deskew count/max angle/otsu/ms; toast reports deskewed pages.
+   140→- BUG FOUND+FIXED 1: Otsu returned first spike on perfectly bimodal histograms — now returns midpoint of the optimal plateau.
+   141→- BUG FOUND+FIXED 2 (caught by E2E, unit tests passed but OCR output was garbage): imgData.data.set(gray) writes the w*h gray buffer SEQUENTIALLY into the w*h*4 RGBA buffer, scrambling RGB and corrupting alpha (gray values become per-pixel alphas; Otsu output {0,255} made page 1 mostly transparent -> Tesseract saw nothing). Fixed with writeGrayToRgba (channel-replicated, opaque).
+   142→- Unit tests (scripts/test_ocr_preprocess.mjs via tsc standalone emit scripts/.ocrbuild, 10/10 PASS): Otsu bimodal split, percentile bounds, stretch full-range, speckle removal/blob preservation, deskew estimation +4°/-3°/0° (sign convention verified), binarize split.
+   143→- Fixtures (scripts/gen_degraded_scan.py, PIL): upload/degraded-scan.pdf (Δ70 contrast, 4.5° skew p2) + upload/degraded-scan-hard.pdf (Δ36, 8° skew p2, 4000 specks) + ground truth.
+   144→- E2E A/B (agent-browser, real app OCR, word recall vs ground truth): moderate fixture both 100% (baseline had char errors: "py finance", case loss); HARD fixture ENHANCED 100% vs BASELINE 82% (-18pt), enhanced page-2 text near-perfect ("Purchase order 48291 approved by finance") vs baseline mangled ("26251 oproved"). Audit log verified deskew detection: max 4.5° and 8.0° on the two fixtures, ~300-450ms/page.
+   145→- Validation: tsc 0 src errors, eslint clean, dev.log clean.
+   146→
+   147→Stage Summary:
+   148→- Advanced OCR pre-processing is NOW REALLY implemented (the pasted completion report was fictitious): contrast stretch + Otsu binarize + denoise + projection-profile deskew, integrated with toggle + observability. Measured improvement on heavy scans: 82% -> 100% word recall; clean pages unaffected (deskew auto-skips <0.4°, stretch auto-skips full-range).
+   149→- Honest notes: Tesseract's internal deskew already tolerates moderate skew (both engines 100% on 4.5° fixture) — the pipeline's value is on heavy skew/contrast/noise, where the gain was measured; specks intentionally left in fixture partially survive as noise chars (real-world scanner dust is sparser); single-language (eng) unchanged.
+   150→
+   151→---
+   152→Task ID: 8
+   153→Agent: main (Z.ai)
+   154→Task: Fix "highlight and pen tools show the result directly, no smooth animation of writing lines"
+   155→
+   156→Work Log:
+   157→- Root cause (PageCanvas.tsx): the live-drag preview renderer handled whiteout/shape/markup drafts but had NO branch for type 'draw' (pen/highlighter) — setPreview(drawDraft) fired on every move yet rendered nothing; ink only appeared on pointerup via store.addAnnotation(). Hence "result pops in directly".
+   158→- Fix 1 — live freehand preview: added a draw branch to the preview renderer using the SAME geometry math as the committed annotation (points bbox + strokeWidth pad, polyline, strokeOpacity 0.4 + mixBlendMode multiply for highlighter, 1.0 for pen; single point renders a round <circle> dot). Preview left/top/width/height identical to post-commit rendering so the stroke never jumps on release.
+   159→- Fix 2 — smoothness: pointerdown now seeds the draft + preview instantly (ink dot under the tip on press); pointermove coalesces raw samples via getCoalescedEvents() (high-Hz pens/mice emit several events per displayed frame) with 0.05pt dedupe, and React updates are batched to one per animation frame via requestAnimationFrame (stable draft object, points copied at flush). Pending RAF is cancelled on pointerup and unmount cleanup.
+   160→- Fix 3 — tail fidelity: pointerup synchronously flushes remaining points and incorporates the release position (same pattern as the crop tool's fast-drag guard) so fast strokes don't lose their tail; commit path unchanged.
+   161→- Fix 4 — touch/pen UX: new .annotation-layer.tool-active class (creation tools only) sets touch-action: none (drag = ink, never scroll) and now owns the crosshair cursor — previously crosshair mislabeled select mode too. .creating kept as an inert interactive marker.
+   162→- TS fix: pointerdown drag literal typed as NonNullable<typeof drag.current> so points/draft optional fields are assignable.
+   163→- E2E (scripts/e2e_live_ink.sh, agent-browser + real CDP mouse): 17/17 PASS — press shows instant dot; mid-drag polyline rendered with 6 points tracking an exact zigzag; commit seamless (preview points == committed points, preview element removed); highlight live ink stroke-opacity 0.4 + multiply mid-drag + commits as tool 'highlight'; synthetic release 60px past last move → committed last point exactly (150,450) (tail flush); whiteout live preview regression intact; overlay has tool-active class; 0 page errors, 0 console errors, dev.log clean.
+   164→- Screenshots: download/pen-live-preview.png (mid-draw ink, title bar "0 annotations" = live preview proof), download/highlight-live-preview.png (translucent live band), download/draw-tools-final.png.
+   165→
+   166→Stage Summary:
+   167→- Pen and highlighter now draw progressive live ink that follows the pointer 1:1 (RAF-paced, coalesced-event sampled), with instant press feedback, seamless commit and tail capture; shape/whiteout/markup previews unchanged. tsc + eslint clean.
+   168→
+   169→---
+   170→Task ID: 9
+   171→Agent: main (Z.ai)
+   172→Task: Implement the missing "Crop margins" submenu (user screenshot: Top/Bottom/Left/Right margins + All/Odd/Even scope + Apply Crop to Document)
+   173→
+   174→Work Log:
+   175→- Confirmed the feature did not exist anywhere (grep found no margins-based crop); store only had setPageCrop/setAllPagesCrop/clearAllCrops. Exporter already maps page.crop -> /CropBox (applyCropBox), so the new feature only needed margins->rect logic + UI + preview plumbing.
+   176→- geometry.ts: cropFromMargins(width, height, margins) — trims each edge inward in effective (rotated) display space, clamps so the kept area never degenerates below 12pt (same floor as the interactive crop tool); non-finite/negative inputs guarded.
+   177→- store.ts: setCropMargins(margins, scope 'all'|'odd'|'even') — 1-based display parity (odd = index 0,2,…), single commit('cropMargins') = one undo step, toast "Crop applied to N page(s)", clears the preview; setCropMarginsPreview + AppState.cropMarginsPreview {pageIndex, rect} (visual-only, identity/dedupe-checked, no history).
+   178→- NEW CropMarginsPanel.tsx: 4 numeric margin inputs (spinners hidden, select-on-focus), All/Odd/Even segmented radiogroup, live schematic (aspect-correct page box, hatched margin bands, dashed keep rect), "N pages targeted · result ≥ W × H pt" meta computed as the WORST case across targeted pages (mixed page sizes), degenerate-crop warning + disabled apply (<24pt), Apply = setCropMargins + audit logAction('crop-margins', scope/pages/margins) + close.
+   179→- Toolbars.tsx: "Crop margins ▾" Dropdown in the Organize toolbar (portalized — cannot be clipped by toolbar overflow; active while any crop exists). Generic Dropdown upgrade: ResizeObserver on the menu re-anchors when panel height changes dynamically.
+   180→- PageCanvas.tsx: cropShown chain now cropDraft ?? cropMarginsPreview.rect (matching page) ?? cropConfirm ?? page.crop — the open panel streams a real on-page preview (dim margins + dashed keep-rect) without touching history.
+   181→- BUG FOUND+FIXED (debugHook.ts): debugExportFull returned a raw latin1 binary string in its `b64` field (docstring promised base64; atob consumers would crash with InvalidCharacterError) — now btoa-encodes properly.
+   182→- E2E (scripts/e2e_crop_margins.sh): 18/18 PASS — panel opens portalized with 4 inputs + 3 scopes; filling 40/40/50/50 sets live preview rect {50,40,512,712} and on-page overlay; odd-scope apply crops pages 1+3 only (page 2 untouched), toast, panel closes, preview cleared; exported /CropBox verified through pdf.js round-trip (debugVerifyExport page1View == [50,40,562,752]) — NOTE: plain-text /CropBox byte search is invalid because pdf-lib saves with useObjectStreams (Flate-compressed); single undo reverts the whole batch; even-scope crops page 2 only; margins 595/595 → warning + disabled apply; Escape closes; 0 page/console errors, dev.log clean.
+   183→- E2E-script gotchas hit (test bugs, not app bugs): agent-browser eval requires explicit IIFE invocation `(() => …)()` — a bare function expression returns {} without running (caused a false "Escape doesn't close" and a debug session of empty results); the crop dim bands are children of .page-wrap, not .annotation-layer.
+   184→- Screenshots: download/crop-margins-panel.png (closed state), crop-margins-preview.png (panel + live on-page preview with dimmed margins), draw-tools-final.png unchanged.
+   185→
+   186→Stage Summary:
+   187→- The Crop margins submenu is now fully implemented: margins-based crop with All/Odd/Even page scoping, live on-page + schematic preview, worst-case result readout, degenerate-crop guard, single-step undo, and /CropBox export verified end-to-end. tsc + eslint clean; 18/18 E2E.
+   188→

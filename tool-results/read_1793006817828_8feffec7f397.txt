@@ -1,0 +1,696 @@
+     1→#!/usr/bin/env python3
+     2→# Security & Robustness Audit Report — PdfEditor v3
+     3→# Route: Report (ReportLab body) + Template 07 Crystal Blue cover (html2poster.js) + pypdf merge
+     4→import os, sys, hashlib
+     5→
+     6→SKILL = '/home/z/my-project/skills/pdf'
+     7→sys.path.insert(0, os.path.join(SKILL, 'scripts'))
+     8→
+     9→from reportlab.lib.pagesizes import A4
+    10→from reportlab.lib.units import inch
+    11→from reportlab.lib import colors
+    12→from reportlab.lib.enums import TA_LEFT, TA_CENTER, TA_JUSTIFY
+    13→from reportlab.lib.styles import ParagraphStyle
+    14→from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
+    15→                                PageBreak, KeepTogether, CondPageBreak)
+    16→from reportlab.platypus.tableofcontents import TableOfContents
+    17→from reportlab.pdfbase import pdfmetrics
+    18→from reportlab.pdfbase.ttfonts import TTFont
+    19→from reportlab.pdfbase.pdfmetrics import registerFontFamily, stringWidth
+    20→
+    21→FONT_DIR = '/usr/share/fonts'
+    22→pdfmetrics.registerFont(TTFont('NotoSerifSC', f'{FONT_DIR}/truetype/noto-serif-sc/NotoSerifSC-Regular.ttf'))
+    23→pdfmetrics.registerFont(TTFont('NotoSerifSC-Bold', f'{FONT_DIR}/truetype/noto-serif-sc/NotoSerifSC-Bold.ttf'))
+    24→pdfmetrics.registerFont(TTFont('FreeSerif', f'{FONT_DIR}/truetype/freefont/FreeSerif.ttf'))
+    25→pdfmetrics.registerFont(TTFont('FreeSerif-Bold', f'{FONT_DIR}/truetype/freefont/FreeSerifBold.ttf'))
+    26→pdfmetrics.registerFont(TTFont('FreeSerif-Italic', f'{FONT_DIR}/truetype/freefont/FreeSerifItalic.ttf'))
+    27→pdfmetrics.registerFont(TTFont('FreeSerif-BoldItalic', f'{FONT_DIR}/truetype/freefont/FreeSerifBoldItalic.ttf'))
+    28→pdfmetrics.registerFont(TTFont('DejaVuSans', f'{FONT_DIR}/truetype/dejavu/DejaVuSansMono.ttf'))
+    29→registerFontFamily('NotoSerifSC', normal='NotoSerifSC', bold='NotoSerifSC-Bold')
+    30→registerFontFamily('FreeSerif', normal='FreeSerif', bold='FreeSerif-Bold',
+    31→                   italic='FreeSerif-Italic', boldItalic='FreeSerif-BoldItalic')
+    32→registerFontFamily('DejaVuSans', normal='DejaVuSans', bold='DejaVuSans')
+    33→
+    34→from pdf import install_font_fallback
+    35→install_font_fallback()
+    36→
+    37→# -- Template 07 Crystal Blue fixed body palette (typesetting/cover.md) --
+    38→PAGE_BG      = colors.HexColor('#f5f8fc')
+    39→SECTION_BG   = colors.HexColor('#edf2f9')
+    40→CARD_BG      = colors.HexColor('#e4ecf5')
+    41→TABLE_STRIPE = colors.HexColor('#eef3fa')
+    42→HEADER_FILL  = colors.HexColor('#1a4a7a')
+    43→BORDER       = colors.HexColor('#c0d0e2')
+    44→ACCENT       = colors.HexColor('#2d7ab3')
+    45→TEXT_PRIMARY = colors.HexColor('#142840')
+    46→TEXT_MUTED   = colors.HexColor('#5a7a96')
+    47→# Semantic severity colors (muted variants, per palette.md semantic exception)
+    48→SEV_HIGH   = '#9d4a52'
+    49→SEV_MED    = '#96702f'
+    50→SEV_LOW    = '#4d7086'
+    51→SEV_PASS   = '#3d7a5c'
+    52→
+    53→MARGIN = 1.0 * inch
+    54→PAGE_W, PAGE_H = A4
+    55→AVAIL_W = PAGE_W - 2 * MARGIN
+    56→AVAIL_H = PAGE_H - 2 * MARGIN
+    57→H1_ORPHAN = AVAIL_H * 0.25
+    58→OUT_BODY = '/home/z/my-project/scripts/audit_body.pdf'
+    59→DOC_TITLE = 'PdfEditor Security and Robustness Audit'
+    60→
+    61→# ---------------- styles ----------------
+    62→S = {}
+    63→S['h1'] = ParagraphStyle('H1', fontName='FreeSerif', fontSize=20, leading=26,
+    64→                         textColor=HEADER_FILL, spaceBefore=18, spaceAfter=10)
+    65→S['h2'] = ParagraphStyle('H2', fontName='FreeSerif', fontSize=14.5, leading=20,
+    66→                         textColor=TEXT_PRIMARY, spaceBefore=14, spaceAfter=8)
+    67→S['h3'] = ParagraphStyle('H3', fontName='FreeSerif', fontSize=11.5, leading=16,
+    68→                         textColor=TEXT_PRIMARY, spaceBefore=10, spaceAfter=6)
+    69→S['body'] = ParagraphStyle('Body', fontName='FreeSerif', fontSize=10.5, leading=17,
+    70→                           textColor=TEXT_PRIMARY, alignment=TA_JUSTIFY, spaceAfter=8)
+    71→S['bullet'] = ParagraphStyle('Bullet', fontName='FreeSerif', fontSize=10.5, leading=16,
+    72→                             textColor=TEXT_PRIMARY, alignment=TA_LEFT,
+    73→                             leftIndent=16, bulletIndent=4, spaceAfter=5)
+    74→S['cell'] = ParagraphStyle('Cell', fontName='FreeSerif', fontSize=9, leading=12.5,
+    75→                           textColor=TEXT_PRIMARY, alignment=TA_LEFT)
+    76→S['cellhead'] = ParagraphStyle('CellHead', fontName='FreeSerif', fontSize=9.5, leading=13,
+    77→                               textColor=colors.white, alignment=TA_LEFT)
+    78→S['code'] = ParagraphStyle('Code', fontName='DejaVuSans', fontSize=8, leading=11.5,
+    79→                           textColor=TEXT_PRIMARY, alignment=TA_LEFT)
+    80→S['caption'] = ParagraphStyle('Caption', fontName='FreeSerif', fontSize=8.5, leading=12,
+    81→                              textColor=TEXT_MUTED, alignment=TA_CENTER,
+    82→                              spaceBefore=3, spaceAfter=6)
+    83→S['quote'] = ParagraphStyle('Quote', fontName='FreeSerif-Italic', fontSize=10.5, leading=16.5,
+    84→                            textColor=TEXT_PRIMARY, leftIndent=24, spaceBefore=6, spaceAfter=8)
+    85→S['stat'] = ParagraphStyle('Stat', fontName='FreeSerif', fontSize=21, leading=25,
+    86→                           textColor=ACCENT, alignment=TA_CENTER)
+    87→S['statlbl'] = ParagraphStyle('StatLbl', fontName='FreeSerif', fontSize=8.5, leading=11.5,
+    88→                              textColor=TEXT_MUTED, alignment=TA_CENTER)
+    89→S['toc0'] = ParagraphStyle('TOC0', fontName='FreeSerif', fontSize=11.5, leading=20,
+    90→                           textColor=TEXT_PRIMARY, leftIndent=6)
+    91→S['toc1'] = ParagraphStyle('TOC1', fontName='FreeSerif', fontSize=10, leading=16,
+    92→                           textColor=TEXT_MUTED, leftIndent=26)
+    93→S['tochead'] = ParagraphStyle('TocHead', fontName='FreeSerif', fontSize=20, leading=26,
+    94→                              textColor=HEADER_FILL, spaceAfter=14)
+    95→
+    96→
+    97→def sev(tag):
+    98→    color = {'HIGH': SEV_HIGH, 'MEDIUM': SEV_MED, 'LOW': SEV_LOW,
+    99→             'PASS': SEV_PASS, 'INFO': SEV_LOW}.get(tag, SEV_LOW)
+   100→    return f'<font color="{color}"><b>{tag}</b></font>'
+   101→
+   102→
+   103→def heading(text, style_key, level=0):
+   104→    key = 'h_' + hashlib.md5(text.encode()).hexdigest()[:8]
+   105→    p = Paragraph(f'<a name="{key}"/><b>{text}</b>', S[style_key])
+   106→    p.bookmark_name = key
+   107→    p.bookmark_level = level
+   108→    p.bookmark_text = text
+   109→    p.bookmark_key = key
+   110→    return p
+   111→
+   112→
+   113→def h1(story, text, first_para=None):
+   114→    story.append(CondPageBreak(H1_ORPHAN))
+   115→    block = [heading(text, 'h1', 0)]
+   116→    if first_para:
+   117→        block.append(Paragraph(first_para, S['body']))
+   118→    story.append(KeepTogether(block))
+   119→
+   120→
+   121→def h2(story, text, first_para=None):
+   122→    block = [heading(text, 'h2', 1)]
+   123→    if first_para:
+   124→        block.append(Paragraph(first_para, S['body']))
+   125→    story.append(KeepTogether(block))
+   126→
+   127→
+   128→def bullets(story, items):
+   129→    for it in items:
+   130→        story.append(Paragraph(it, S['bullet'], bulletText='•'))
+   131→    story.append(Spacer(1, 4))
+   132→
+   133→
+   134→def body(story, *paras):
+   135→    for p in paras:
+   136→        story.append(Paragraph(p, S['body']))
+   137→
+   138→
+   139→def make_table(header, rows, ratios, caption=None, font_size=9):
+   140→    cw = [r * AVAIL_W for r in ratios]
+   141→    scale = (AVAIL_W * 0.98) / sum(cw)
+   142→    cw = [w * scale for w in cw]
+   143→    head_cells = [Paragraph(f'<b>{h}</b>', S['cellhead']) for h in header]
+   144→    data = [head_cells]
+   145→    for row in rows:
+   146→        data.append([Paragraph(str(c), S['cell']) for c in row])
+   147→    t = Table(data, colWidths=cw, repeatRows=1, hAlign='CENTER')
+   148→    style = [
+   149→        ('BACKGROUND', (0, 0), (-1, 0), HEADER_FILL),
+   150→        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+   151→        ('GRID', (0, 0), (-1, -1), 0.5, BORDER),
+   152→        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+   153→        ('LEFTPADDING', (0, 0), (-1, -1), 6),
+   154→        ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+   155→        ('TOPPADDING', (0, 0), (-1, -1), 5),
+   156→        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+   157→    ]
+   158→    for i in range(1, len(data)):
+   159→        style.append(('BACKGROUND', (0, i), (-1, i),
+   160→                      TABLE_STRIPE if i % 2 == 1 else colors.white))
+   161→    t.setStyle(TableStyle(style))
+   162→    out = [Spacer(1, 10), t]
+   163→    if caption:
+   164→        out += [Spacer(1, 4), Paragraph(caption, S['caption'])]
+   165→    out.append(Spacer(1, 8))
+   166→    return out
+   167→
+   168→
+   169→def callout(story, text, border=ACCENT, bg=CARD_BG):
+   170→    inner = Paragraph(text, ParagraphStyle('CalloutText', parent=S['body'],
+   171→                                           alignment=TA_LEFT, spaceAfter=0))
+   172→    t = Table([[inner]], colWidths=[AVAIL_W * 0.96], hAlign='CENTER')
+   173→    t.setStyle(TableStyle([
+   174→        ('BACKGROUND', (0, 0), (-1, -1), bg),
+   175→        ('LINEBEFORE', (0, 0), (0, -1), 3.2, border),
+   176→        ('LEFTPADDING', (0, 0), (-1, -1), 12),
+   177→        ('RIGHTPADDING', (0, 0), (-1, -1), 10),
+   178→        ('TOPPADDING', (0, 0), (-1, -1), 8),
+   179→        ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
+   180→    ]))
+   181→    story.append(Spacer(1, 6))
+   182→    story.append(KeepTogether([t]))
+   183→    story.append(Spacer(1, 8))
+   184→
+   185→
+   186→def code_block(story, lines):
+   187→    rows = [[Paragraph(ln.replace(' ', ' '), S['code'])] for ln in lines]
+   188→    t = Table(rows, colWidths=[AVAIL_W * 0.96], hAlign='CENTER')
+   189→    t.setStyle(TableStyle([
+   190→        ('BACKGROUND', (0, 0), (-1, -1), PAGE_BG),
+   191→        ('LINEBEFORE', (0, 0), (0, -1), 2.5, ACCENT),
+   192→        ('LEFTPADDING', (0, 0), (-1, -1), 12),
+   193→        ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+   194→        ('TOPPADDING', (0, 0), (0, -1), 2),
+   195→        ('BOTTOMPADDING', (0, 0), (0, -1), 2),
+   196→    ]))
+   197→    story.append(Spacer(1, 6))
+   198→    story.append(KeepTogether([t]) if len(rows) <= 6 else t)
+   199→    story.append(Spacer(1, 8))
+   200→
+   201→
+   202→# ---------------- doc template ----------------
+   203→class TocDocTemplate(SimpleDocTemplate):
+   204→    def afterFlowable(self, flowable):
+   205→        if hasattr(flowable, 'bookmark_name'):
+   206→            level = getattr(flowable, 'bookmark_level', 0)
+   207→            text = getattr(flowable, 'bookmark_text', '')
+   208→            key = getattr(flowable, 'bookmark_key', '')
+   209→            self.notify('TOCEntry', (level, text, self.page, key))
+   210→
+   211→
+   212→def on_page(canvas, doc):
+   213→    canvas.saveState()
+   214→    # header: muted title left + accent rule
+   215→    canvas.setFont('FreeSerif', 7.5)
+   216→    canvas.setFillColor(TEXT_MUTED)
+   217→    canvas.drawString(MARGIN, PAGE_H - 0.55 * inch, DOC_TITLE.upper())
+   218→    canvas.setStrokeColor(ACCENT)
+   219→    canvas.setLineWidth(1.2)
+   220→    canvas.line(MARGIN, PAGE_H - 0.62 * inch, PAGE_W - MARGIN, PAGE_H - 0.62 * inch)
+   221→    # footer: light rule + page number (TOC page = i, body resets to 1)
+   222→    canvas.setStrokeColor(BORDER)
+   223→    canvas.setLineWidth(0.5)
+   224→    canvas.line(MARGIN, 0.62 * inch, PAGE_W - MARGIN, 0.62 * inch)
+   225→    canvas.setFont('FreeSerif', 9)
+   226→    canvas.setFillColor(TEXT_MUTED)
+   227→    label = 'i' if doc.page == 1 else str(doc.page - 1)
+   228→    canvas.drawRightString(PAGE_W - MARGIN, 0.42 * inch, label)
+   229→    canvas.setFont('FreeSerif', 7.5)
+   230→    canvas.drawString(MARGIN, 0.42 * inch, 'Z.ai - Engineering Audit')
+   231→    canvas.restoreState()
+   232→
+   233→
+   234→doc = TocDocTemplate(OUT_BODY, pagesize=A4,
+   235→                     leftMargin=MARGIN, rightMargin=MARGIN,
+   236→                     topMargin=MARGIN, bottomMargin=MARGIN,
+   237→                     title=DOC_TITLE, author='Z.ai', creator='Z.ai',
+   238→                     subject='Project-wide security audit: dynamic code evaluation, injection, risky execution patterns, bug and edge-case inspection')
+   239→
+   240→story = []
+   241→
+   242→# ================= TOC =================
+   243→toc = TableOfContents()
+   244→toc.levelStyles = [S['toc0'], S['toc1']]
+   245→story.append(Paragraph('<b>Table of Contents</b>', S['tochead']))
+   246→story.append(toc)
+   247→story.append(PageBreak())
+   248→
+   249→# ================= 1. Executive Summary =================
+   250→h1(story, '1. Executive Summary',
+   251→   'This report documents an exhaustive, project-wide security and robustness audit of PdfEditor, a '
+   252→   'fully client-side PDF editing application built on Next.js 16, React 19, TypeScript, pdf.js 6.4 '
+   253→   'and the @cantoo/pdf-lib 2.11 export pipeline. The audit covered every application source file '
+   254→   'under src/ (approximately 7,900 lines across 40 files), the build and server configuration, the '
+   255→   'Caddy reverse-proxy layer, and the complete dependency tree of 988 packages. The work was scoped '
+   256→   'around four mandates: risky execution patterns, dynamic code evaluation, injection '
+   257→   'vulnerabilities, and a systematic bug and edge-case inspection.')
+   258→
+   259→stats = Table([[
+   260→    Table([[Paragraph('<b>40</b>', S['stat'])], [Paragraph('source files audited', S['statlbl'])]], colWidths=[AVAIL_W * 0.29]),
+   261→    Table([[Paragraph('<b>2 HIGH</b>', S['stat'])], [Paragraph('confirmed vulnerabilities', S['statlbl'])]], colWidths=[AVAIL_W * 0.29]),
+   262→    Table([[Paragraph('<b>9</b>', S['stat'])], [Paragraph('fixes applied and verified', S['statlbl'])]], colWidths=[AVAIL_W * 0.29]),
+   263→]], colWidths=[AVAIL_W * 0.32] * 3, hAlign='CENTER')
+   264→stats.setStyle(TableStyle([
+   265→    ('BACKGROUND', (0, 0), (-1, -1), PAGE_BG),
+   266→    ('BOX', (0, 0), (0, -1), 1, ACCENT),
+   267→    ('BOX', (1, 0), (1, -1), 1, ACCENT),
+   268→    ('BOX', (2, 0), (2, -1), 1, ACCENT),
+   269→    ('TOPPADDING', (0, 0), (-1, -1), 9),
+   270→    ('BOTTOMPADDING', (0, 0), (-1, -1), 9),
+   271→    ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+   272→]))
+   273→story.append(Spacer(1, 6))
+   274→story.append(stats)
+   275→story.append(Spacer(1, 10))
+   276→
+   277→body(story,
+   278→     'The headline result is positive on the axes that matter most for a browser-resident document '
+   279→     'editor. No dynamic code evaluation exists anywhere in the application: there are no calls to '
+   280→     'eval() or new Function(), no string-form setTimeout or setInterval handlers, no runtime script '
+   281→     'injection, and no hand-rolled WebAssembly loading. The React rendering model, combined with the '
+   282→     'exclusive use of innerText-based contentEditable commits, closes the classical XSS doors: no '
+   283→     'innerHTML, no dangerouslySetInnerHTML in application code (the single hit is unused shadcn '
+   284→     'chart boilerplate), and no document.write. There is no server-side execution surface to attack: '
+   285→     'the only API route returns a static JSON greeting, and the Prisma client is dead code.',
+   286→     'Two HIGH-severity issues were confirmed, both rooted in the way the application processes '
+   287→     'untrusted PDF bytes. The first is a silent data-corruption bug: after a user unlocks a '
+   288→     'password-protected PDF, the editor keeps the still-encrypted bytes as its export source, and '
+   289→     'every lossless save silently produces a PDF whose page content streams are corrupt - the file '
+   290→     'opens but every page renders empty. This was reproduced experimentally and is now blocked by a '
+   291→     'loud guard at all seven ignoreEncryption call sites. The second is an unvalidated URL scheme '
+   292→     'path: link annotations flow user-controlled strings into window.open() and into exported PDF '
+   293→     '/URI actions without any scheme allowlist, permitting javascript: and data: URIs. Both are '
+   294→     'fixed, along with seven further MEDIUM and LOW findings across the state store, renderer, '
+   295→     'thumbnail cache, OCR pipeline and security headers.')
+   296→
+   297→story += make_table(
+   298→    ['Severity', 'Count', 'Fixed in this pass', 'Representative items'],
+   299→    [
+   300→        [sev('HIGH'), '2', '2', 'Encrypted-source export corruption; unvalidated link URI scheme'],
+   301→        [sev('MEDIUM'), '5', '3', 'Cross-doc thumbnail contamination; OCR worker leak; autosave deletion on password-protected restore'],
+   302→        [sev('LOW'), '7', '4', 'NaN geometry, unvalidated prefs, zero-size images, missing hardening headers'],
+   303→        [sev('PASS'), '6', '-', 'No eval, no XSS sinks, no SQL/command surface, no postMessage, no ReDoS in app code'],
+   304→    ],
+   305→    [0.13, 0.09, 0.20, 0.58],
+   306→    caption='Table 1 - Finding distribution across the four audit mandates.'
+   307→)
+   308→
+   309→callout(story,
+   310→        '<b>Bottom line:</b> the application had no dynamic-code-evaluation or classical injection '
+   311→        'exposure before this audit, and after remediation its two confirmed HIGH data-integrity '
+   312→        'paths fail loudly instead of silently destroying user work. The remaining open items are '
+   313→        'resource-exhaustion hardening and dependency hygiene, prioritized in Section 9.')
+   314→
+   315→# ================= 2. Scope and Methodology =================
+   316→h1(story, '2. Scope and Methodology',
+   317→   'The audit targeted the complete application surface rather than a sampled subset. Every file '
+   318→   'listed below was read in full, and every suspicious pattern was traced to its data source to '
+   319→   'decide whether it was reachable with attacker-controlled or corrupted input. Where a finding '
+   320→   'depended on runtime behavior rather than static reasoning - most importantly the encrypted-source '
+   321→   'export path - a controlled reproduction was executed against the repository with the real '
+   322→   'encrypted test fixture in upload/test-encrypted.pdf.')
+   323→
+   324→story += make_table(
+   325→    ['Layer', 'Files', 'Lines', 'Audit focus'],
+   326→    [
+   327→        ['Engine (src/engine/)', '10', '~1,830', 'Untrusted PDF parsing, export pipeline, encryption, storage, URL safety'],
+   328→        ['State (src/state/)', '3', '~1,090', 'Store mutations, history, session restore, annotation integrity'],
+   329→        ['UI components (pdfedit/)', '12', '~3,380', 'Event handling, contentEditable, file inputs, window.open, drag-drop'],
+   330→        ['Modals (pdfedit/modals/)', '7', '~1,450', 'Password handling, OCR consent, range parsing, merge and split flows'],
+   331→        ['App shell and config', '7', '~90', 'Routing, Next config, headers, API route, Prisma, Caddy, env'],
+   332→        ['Dependencies', '988 pkgs', '-', 'npm audit plus manual reachability analysis of advisories'],
+   333→    ],
+   334→    [0.24, 0.10, 0.10, 0.56],
+   335→    caption='Table 2 - Audited surface. Every file was read in full; nothing was sampled.'
+   336→)
+   337→
+   338→h2(story, '2.1 Pattern scans executed',
+   339→   'Twelve automated pattern batteries were run across src/ with ripgrep, each followed by manual '
+   340→   'verification of every hit. The table below records the scan families and the verdicts. Hits '
+   341→   'marked reviewed were inspected in context and either cleared or escalated to a finding; none '
+   342→   'were dismissed without reading the surrounding code.')
+   343→
+   344→story += make_table(
+   345→    ['Scan family', 'Pattern examples', 'Raw hits', 'Verdict'],
+   346→    [
+   347→        ['Dynamic evaluation', 'eval(, new Function(, setTimeout-string, execScript', '0', sev('PASS') + ' none'],
+   348→        ['HTML injection sinks', 'innerHTML, outerHTML, insertAdjacentHTML, dangerouslySetInnerHTML, document.write', '1', sev('PASS') + ' unused shadcn chart boilerplate only'],
+   349→        ['Binary/UI dispatch', 'new Worker, createObjectURL, postMessage, importScripts', '2', sev('PASS') + ' blob download + pdf.js worker asset (same-origin)'],
+   350→        ['Network', 'fetch(, XMLHttpRequest, WebSocket, EventSource, sendBeacon', '0', sev('PASS') + ' no direct calls in app code'],
+   351→        ['Navigation', 'window.open, location.href/assign/replace, .src =', '5', sev('MEDIUM') + ' link URL scheme; fixed'],
+   352→        ['Storage', 'localStorage, sessionStorage, indexedDB', '14', sev('PASS') + ' guarded; one prefs validation gap fixed'],
+   353→        ['Dynamic import', 'import(...), tesseract/workerPath/corePath', '9', sev('MEDIUM') + ' OCR CDN assets without SRI; documented'],
+   354→        ['Server execution', 'child_process, process.env, WebAssembly', '1', sev('PASS') + ' NODE_ENV check only'],
+   355→        ['Prototype pollution', '__proto__, Object.assign(proto), constructor[', '0', sev('PASS') + ' none'],
+   356→        ['ReDoS', 'all 31 literals regexes reviewed', '0', sev('PASS') + ' all linear; parseRanges clamps both ends'],
+   357→        ['Encryption paths', 'ignoreEncryption call sites', '7', sev('HIGH') + ' silent corruption; all guarded'],
+   358→        ['Blank-target links', 'target=_blank without rel', '0', sev('PASS') + ' window.open uses noopener'],
+   359→    ],
+   360→    [0.20, 0.34, 0.10, 0.36],
+   361→    caption='Table 3 - Automated scan families and verdicts after manual review.'
+   362→)
+   363→
+   364→# ================= 3. Dynamic Code Evaluation =================
+   365→h1(story, '3. Dynamic Code Evaluation - Clean',
+   366→   'The dynamic-evaluation audit searched for every mechanism by which untrusted strings could '
+   367→   'become executed code. The application contains none of them. There is no eval, no Function '
+   368→   'constructor, no string-based timer argument, no script element creation, no import of remote '
+   369→   'URLs, and no use of WebAssembly.instantiate on attacker-influenced bytes. The two interpreters '
+   370→   'that do run in-process - pdf.js content streams and the Tesseract OCR engine - execute inside '
+   371→   'their own sandboxed worker threads with version-pinned, same-origin assets for pdf.js (the '
+   372→   'worker, cmaps and standard fonts are all self-hosted under public/pdfjs/).')
+   373→
+   374→body(story,
+   375→     'One nuance deserves documentation rather than alarm. The opt-in OCR feature (tesseract.js) '
+   376→     'downloads its language data and WASM core from a public CDN at runtime when, and only when, '
+   377→     'the user ticks an explicit consent checkbox, exactly as the architecture decision record '
+   378→     'ADR-008 requires. This is the single network fetch in the entire product and it is governed by '
+   379→     'consent; however, the CDN payload is not pinned by subresource integrity, so a compromised CDN '
+   380→     'could theoretically serve hostile WASM that executes in the page origin. The exposure is '
+   381→     'supply-chain rather than injection: no PDF content can steer it. Section 9 recommends '
+   382→     'self-hosting the language pack next to the pdf.js assets, which would reduce the application '
+   383→     'to a strict zero-external-fetch posture and enable a lock-down CSP.')
+   384→
+   385→callout(story,
+   386→        '<b>Verdict - dynamic code evaluation:</b> ' + sev('PASS') +
+   387→        ' No eval-family sinks, no runtime code assembly, no unsandboxed interpreter reachable from '
+   388→        'document content. The OCR CDN dependency is a consent-gated supply-chain consideration, not '
+   389→        'an injection path.', SEV_PASS)
+   390→
+   391→# ================= 4. Injection Vulnerabilities =================
+   392→h1(story, '4. Injection Vulnerabilities',
+   393→   'Injection was assessed across the four families relevant to this architecture: HTML/script '
+   394→   'injection into the DOM, URL-scheme injection through interactive and exported link annotations, '
+   395→   'structural injection through the PDF object model, and injection into the (currently dead) '
+   396→   'server-side data layer. The application is clean on three of the four and had one genuine '
+   397→   'finding on the fourth, which is now fixed at every entry point.')
+   398→
+   399→h2(story, '4.1 HTML and script injection - clean',
+   400→   'All annotation text, sticky notes, form-field values, extracted text and file names are rendered '
+   401→   'through React text children, which escape by construction. The two contentEditable surfaces '
+   402→   'commit text exclusively through the innerText property, whose setter does not parse HTML, so '
+   403→   'even a pasted rich-text payload is flattened to plain text before it reaches state. The commit '
+   404→   'path then stores plain strings and re-renders them as escaped children, closing the loop. The '
+   405→   'only dangerouslySetInnerHTML occurrence in the repository lives in the unused shadcn chart '
+   406→   'wrapper (src/components/ui/chart.tsx), injects statically derived CSS custom properties, and is '
+   407→   'not imported by any application route; it is flagged for deletion in Section 9 as hygiene.')
+   408→
+   409→h2(story, '4.2 Link annotation URI injection - ' + sev('HIGH') + ', fixed',
+   410→   'PDF link annotations carry an arbitrary /URI action string. In this application that string '
+   411→   'originates from user input in the Link modal and the properties panel, and it is consumed in '
+   412→   'three places: double-click opens it with window.open in the editor, the same call is reachable '
+   413→   'from restored IndexedDB sessions, and the lossless exporter writes it verbatim into the output '
+   414→   'PDF as PDFString.of(ann.url). Before the fix, a javascript: or data: URI was accepted at every '
+   415→   'stage. In-editor, window.open of a javascript: URL executes script in a fresh null-origin '
+   416→   'document (the noopener flag prevents access to the app origin, but the vector remains hostile '
+   417→   'and confusing). In the exported artifact the risk transfers to whichever viewer opens the file: '
+   418→   'javascript: URIs inside PDFs are a documented malware delivery technique that robust viewers '
+   419→   'block and lenient ones execute.')
+   420→
+   421→body(story,
+   422→     'The fix introduces a single allowlist module, src/engine/sanitize.ts, and applies it at every '
+   423→     'consumption point rather than only at the input field, so that values restored from '
+   424→     'IndexedDB, imported through future importers, or hand-tampered in storage cannot bypass the '
+   425→     'editor. Only http:, https: and mailto: schemes are accepted; the exporter silently drops '
+   426→     'unsafe URIs (keeping the link rectangle but no action), the two window.open call sites '
+   427→     'no-op on unsafe values, and the Link modal rejects the save with an explanatory toast. The '
+   428→     'relevant exporter code now reads:')
+   429→
+   430→code_block(story, [
+   431→    "case 'link': {",
+   432→    "  // URI allowlist: only http(s)/mailto reach the output PDF",
+   433→    "  if (!isSafeLinkUrl(ann.url)) break;",
+   434→    "  ...",
+   435→    "  A: { Type: 'Action', S: 'URI', URI: PDFString.of(ann.url.trim()) },",
+   436→])
+   437→
+   438→h2(story, '4.3 Structural and data-layer injection - clean',
+   439→   'The export pipeline builds PDF objects through pdf-lib typed APIs (PDFName.of, PDFString.of, '
+   440→   'context.obj), never by string concatenation into raw PDF syntax, so annotation content cannot '
+   441→   'escape its lexical context into the object graph. AcroForm field names are deduplicated through '
+   442→   'a Set and created via form.createTextField/createCheckBox/createDropdown, which handle escaping '
+   443→   'internally; dropdown options pass through the WinAnsi sanitizer, which also prevents encoding '
+   444→   'errors from hostile Unicode. On the server side there is literally nothing to inject into: the '
+   445→   'single route handler returns a constant, the Prisma client has no callers, and no raw SQL, '
+   446→   'template interpolation, or shell execution exists anywhere in the codebase. The Caddyfile only '
+   447→   'proxies to localhost with standard forwarded headers.')
+   448→
+   449→# ================= 5. Risky Execution Patterns =================
+   450→h1(story, '5. Risky Execution Patterns',
+   451→   'This section covers patterns that are not code injection but can still crash the tab, exhaust '
+   452→   'memory, corrupt data, or widen the attack surface: unbounded resource consumption while parsing '
+   453→   'hostile documents, worker lifecycle mistakes, exposure of debug machinery in production, and '
+   454→   'missing transport-level hardening.')
+   455→
+   456→h2(story, '5.1 Untrusted document parsing and resource exhaustion - ' + sev('MEDIUM') + ', partially fixed',
+   457→   'Every page render flows through page.getViewport and canvas dimension assignment. A crafted PDF '
+   458→   'declaring a gigantic MediaBox (or a degenerate zero-size box) previously translated directly '
+   459→   'into canvas.width/height values, which either throws, silently truncates to zero, or attempts a '
+   460→   'multi-gigabyte pixel allocation. The fix adds a shared clamp in pdfRenderer.ts: any viewport '
+   461→   'side is capped at 8,192 px, total area at 32 megapixels, and degenerate boxes now raise a '
+   462→   'clearly coded PAGE_RENDER_FAILED error instead of producing NaN geometry downstream. The blank-page '
+   463→   'path in PageCanvas receives the same bound. Separately, loadDocument still enumerates every '
+   464→   'page of an opened document up front ( getPage for i in 1..numPages ) to capture rotations and '
+   465→   'dimensions; a pathological 100,000-page file would monopolize the main thread and memory on '
+   466→   'open. This remains open (Section 9, R1) because a fix changes open-time semantics and deserves '
+   467→   'its own lazy-loading pass rather than a hasty cap.')
+   468→
+   469→h2(story, '5.2 Worker lifecycle - ' + sev('MEDIUM') + ', fixed',
+   470→   'The OCR flow creates a Tesseract worker (a WASM instance on a dedicated thread) and previously '
+   471→   'terminated it only on the success path; any thrown error during recognition left the worker '
+   472→   'thread and its tens of megabytes of WASM memory alive for the remainder of the session, and '
+   473→   'repeated failures compounded. The fix hoists the worker reference out of the try block and '
+   474→   'terminates it unconditionally in a finally clause, with a defensive try around terminate itself. '
+   475→   'The pdf.js worker, by contrast, is a single shared instance loading a same-origin asset and '
+   476→   'lives for the lifetime of the application by design; no leak there.')
+   477→
+   478→h2(story, '5.3 Debug hook and storage surface - ' + sev('LOW') + ', recommendation filed',
+   479→   'installDebugHook exposes window.__pdfedit with the live store, including fileBytes and any '
+   480→   'password-gate bytes held in memory, plus three export functions. It is same-origin only and '
+   481→   'grants nothing that an existing XSS would not already reach, but it widens the blast radius of '
+   482→   'any future DOM bug and should ship in development builds only (Section 9, R6). IndexedDB '
+   483→   'autosave stores the full document bytes plus every annotation; values read back are used with '
+   484→   'minimal shape validation, which is acceptable for same-origin data but is the reason the '
+   485→   'link-URI allowlist and prefs validation were applied at read time as well.')
+   486→
+   487→h2(story, '5.4 Transport hardening - ' + sev('MEDIUM') + ', fixed',
+   488→   'next.config.ts shipped with no security headers and typescript.ignoreBuildErrors set to true. '
+   489→   'The build silences type errors - risky for an app whose correctness depends on a large '
+   490→   'discriminated-union annotation type - and the absence of headers left clicks without '
+   491→   'frame-busting, MIME-sniffing or referrer protections. A baseline set of non-breaking headers '
+   492→   '(X-Content-Type-Options: nosniff, X-Frame-Options: DENY, Referrer-Policy: '
+   493→   'strict-origin-when-cross-origin, and a restrictive Permissions-Policy) is now emitted for every '
+   494→   'route. A strict CSP is deliberately deferred and documented in the config: Next.js inline '
+   495→   'bootstrap needs nonce-based middleware, and the consent-gated OCR CDN would break a naive '
+   496→   'policy. Both prerequisites are listed in Section 9.')
+   497→
+   498→# ================= 6. PDF-Specific Attack Surface =================
+   499→h1(story, '6. PDF-Specific Attack Surface',
+   500→   'The application trusts three untrusted inputs: PDF files opened or merged by the user, images '
+   501→   'inserted as stamps or converted to PDF, and the app own persisted state. The dominant finding of '
+   502→   'the entire audit lives at the intersection of the first input and the export pipeline, and it '
+   503→   'was confirmed by experiment before being fixed.')
+   504→
+   505→h2(story, '6.1 Encrypted-source export corruption - ' + sev('HIGH') + ', fixed and verified',
+   506→   'The unlock flow is honest about rendering: pdf.js decrypts in memory after the user supplies a '
+   507→   'password, so on-screen editing of an encrypted document works correctly. The flaw was in what '
+   508→   'happens afterwards. openBytes stores the original, still-encrypted bytes as fileBytes, and the '
+   509→   'lossless exporter loads those bytes with pdf-lib using ignoreEncryption: true - an option that '
+   510→   'suppresses the error but provides no decryption. pdf-lib then copies pages whose content '
+   511→   'streams are still RC4/AES ciphertext into a fresh document that has no /Encrypt dictionary, '
+   512→   'producing a file every viewer interprets as plain flate streams. The result is silent, total '
+   513→   'content loss with a success toast.')
+   514→
+   515→body(story,
+   516→     'The reproduction below was run against the repository test fixture (upload/test-encrypted.pdf, '
+   517→     'AES-encrypted, password test123) using the exact library sequence that savePdfNow executes. '
+   518→     'The exported file opens without error, but every content stream fails to decode and text '
+   519→     'extraction returns empty strings - a corrupt artifact delivered as a successful save.')
+   520→
+   521→code_block(story, [
+   522→    '[1] source is encrypted, bytes: 2708',
+   523→    '[2] pdf-lib loaded with ignoreEncryption, isEncrypted = true',
+   524→    '[3] export produced bytes: 1911 header: %PDF-1.7',
+   525→    'Warning: Invalid stream: "FormatError: Unknown compression method in flate stream: 157, 212"',
+   526→    '[4] exported PDF opens WITH password: true | page1 text: ""',
+   527→    '[5] exported PDF opens WITHOUT password - text: ""',
+   528→])
+   529→
+   530→body(story,
+   531→     'Seven call sites shared this pattern: exportModifiedPdf (twice), mergePdfBytes (base and '
+   532→     'append), extractPagesBytes, and both functions in protect.ts. All now run an '
+   533→     'assertNotEncrypted guard immediately after loading, which checks the isEncrypted flag that '
+   534→     'pdf-lib populates even under ignoreEncryption and throws a PdfEditError whose message tells '
+   535→     'the user exactly which workflow (Protect, then Rebuild decrypted copy) produces a clean '
+   536→     'unencrypted copy first. The rasterize pipeline is intentionally exempt because pdf.js performs '
+   537→     'real decryption for rendering; the isPdfEncrypted detector keeps ignoreEncryption because '
+   538→     'reading the /Encrypt dictionary is its purpose. Verification confirmed the guard fires on the '
+   539→     'encrypted fixture and leaves normal documents untouched.')
+   540→
+   541→h2(story, '6.2 Parse bombs, hostile images and state trust',
+   542→   'Three bounded-risk areas were reviewed and left as documented residuals. Embedded image '
+   543→   'extraction caps any single bitmap at 64 megapixels before allocating RGBA memory, which is a '
+   544→   'sensible ceiling though a document containing hundreds of such images can still transiently '
+   545→   'hold a large ZIP in memory; the task runs behind a progress bar and is user-initiated. Image '
+   546→   'stamps accept only PNG and JPEG MIME types in the editor toolbar path, but the Image-to-PDF '
+   547→   'modal relies on the file-picker accept attribute alone and performs no MIME or size validation '
+   548→   'of its own - a mismatch that is now listed as R4 in Section 9. Finally, all annotation '
+   549→   'geometry (text boxes, shapes, freehand points) enters through internal UI events rather than '
+   550→   'network input, so numeric sanitization there is a robustness concern rather than a security '
+   551→   'boundary; the one path that could produce NaN (a zero-pixel image stamp) is now guarded, and '
+   552→   'the remaining creator paths clamp drag coordinates implicitly through the page rectangle.')
+   553→
+   554→# ================= 7. Bug and Edge-Case Inspection =================
+   555→h1(story, '7. Bug and Edge-Case Inspection',
+   556→   'Beyond security classification, the audit inspected state transitions, error handling, memory '
+   557→   'lifetimes and numeric edge cases across all modules. Twelve defects were identified; eight are '
+   558→   'fixed in this pass, four are documented with concrete remediation plans. The table lists every '
+   559→   'finding with its status so the team can trace each fix to source.')
+   560→
+   561→story += make_table(
+   562→    ['ID', 'Sev.', 'Finding and impact', 'Status'],
+   563→    [
+   564→        ['B1', sev('HIGH'),
+   565→         'Unlock-then-save produced corrupt PDFs silently (Section 6.1). All 7 ignoreEncryption sites now guard with a clear error.', 'Fixed'],
+   566→        ['B2', sev('HIGH'),
+   567→         'Link URIs accepted any scheme for open and export (Section 4.2). Allowlist applied at modal, renderer and exporter.', 'Fixed'],
+   568→        ['B3', sev('MEDIUM'),
+   569→         'Thumbnail cache key omitted document identity - page 1 of every same-size document collided after switching files, showing stale thumbnails. Key now includes the pdf.js document fingerprint, cache capped at 500 entries.', 'Fixed'],
+   570→        ['B4', sev('MEDIUM'),
+   571→         'OCR worker leaked on every error path (Section 5.2). Termination moved to finally.', 'Fixed'],
+   572→        ['B5', sev('MEDIUM'),
+   573→         'Restoring a password-protected autosave threw PasswordException and then deleted the saved session - permanent data loss on a routine recovery click. The session is now preserved with an explanatory toast.', 'Fixed'],
+   574→        ['B6', sev('MEDIUM'),
+   575→         'No canvas dimension clamp; hostile page boxes crashed rendering or attempted huge allocations (Section 5.1). Shared clamp added to both render paths.', 'Fixed'],
+   576→        ['B7', sev('LOW'),
+   577→         'loadPrefs spread raw JSON over defaults; a tampered scrollSensitivity string crashed SettingsModal via .toFixed and poisoned zoom math. Full per-field validation added.', 'Fixed'],
+   578→        ['B8', sev('LOW'),
+   579→         'Zero-dimension images produced NaN annotation geometry (division by img.width = 0) that propagated into exports. Guarded with a user-facing toast.', 'Fixed'],
+   580→        ['B9', sev('MEDIUM'),
+   581→         'reorderPages remaps annotations by findIndex on (originalIndex, isBlank); two blank pages or a merged block (all originalIndex = -1) make several pages indistinguishable, so annotations can hop to the wrong page after a reorder.', 'Open - R2'],
+   582→        ['B10', sev('MEDIUM'),
+   583→         'PageReorganizer fires one renderPageToDataUrl per page concurrently via Promise.all and repeats on every drag reorder; large documents freeze the UI and spike memory. Needs a sequential or windowed queue.', 'Open - R3'],
+   584→        ['B11', sev('LOW'),
+   585→         'HistoryManager deep-clones every snapshot with JSON round-trips; sessions containing several multi-megabyte signature stamps can hold hundreds of MB across the 100-entry undo stack. Structured-clone or entry capping recommended.', 'Open - R5'],
+   586→        ['B12', sev('LOW'),
+   587→         'Autosave copies fileBytes every 1.5 seconds of idle time (fileBytes.slice().buffer); on large documents this is steady GC churn. Debounce on actual mutations or hash comparison recommended.', 'Open - R7'],
+   588→    ],
+   589→    [0.07, 0.11, 0.68, 0.14],
+   590→    caption='Table 4 - Complete defect register from the edge-case inspection.'
+   591→)
+   592→
+   593→h2(story, '7.1 Edge cases verified as already correct',
+   594→   'The inspection also confirmed a set of edge cases that were handled correctly before the audit, '
+   595→   'which is worth recording so future refactors do not regress them. The page-range parser clamps '
+   596→   'both endpoints (a reversed or overflowing range cannot loop or explode); deletePage refuses to '
+   597→   'remove the final page and remaps surviving annotations; rotation arithmetic normalizes through '
+   598→   'modulo for every value including negatives; the split-every mode clamps N to 1..500; duplicate '
+   599→   'annotation uses JSON deep copy so shared references cannot alias; undo and redo re-clone '
+   600→   'snapshots in both directions; the modal focus trap restores Tab cycling and Escape handling '
+   601→   'with proper listener cleanup; pointer capture failures on synthetic events are caught; blob '
+   602→   'URLs are revoked 10 seconds after download; and the recents LRU validates types before use and '
+   603→   'caps at 10 entries. None of these required changes.')
+   604→
+   605→# ================= 8. Dependency Audit =================
+   606→h1(story, '8. Dependency Audit',
+   607→   'npm audit reports 32 advisories across the lockfile: 2 critical, 19 high, 9 moderate and 2 low. '
+   608→   'Raw counts overstate the exposure for this product because most vulnerable packages belong to '
+   609→   'the scaffold rather than the application: a reachability pass over every import in src/ shows '
+   610→   'that the PDF editor code touches only Next.js itself from the critical set, plus runtime-adjacent '
+   611→   'packages that are version-pinned and locally served. The remainder are unused template '
+   612→   'dependencies (next-auth, sharp, @mdxeditor/editor, react-syntax-highlighter, recharts, zod, '
+   613→   'next-intl, framer-motion and friends) that should be removed from package.json regardless, '
+   614→   'because they will be installed into every production build until they are.')
+   615→
+   616→story += make_table(
+   617→    ['Package', 'Sev.', 'Advisory gist', 'Reachable from app code?'],
+   618→    [
+   619→        ['next 16.1.1', sev('CRITICAL'), '37 advisories: cache poisoning, SSRF in rewrites/actions, image-optimizer RCE variants, middleware bypass, DoS families', 'Yes - the runtime server; most vectors need features this app does not enable (image optimizer, middleware, Server Actions)'],
+   620→        ['next-auth 4.x', sev('CRITICAL'), 'Homoglyph email bypass, token() throw on malformed Bearer, unbound OAuth cookies', 'No - never imported; scaffold leftover'],
+   621→        ['postcss, source-map-js, browserslist, brace-expansion, minimatch', sev('HIGH'), 'Build-time DoS, path traversal via sourceMappingURL, memory growth', 'Build-time only; no runtime path'],
+   622→        ['zod 4.0, lodash(-es), js-yaml, flatted, defu, effect, deepmerge-ts', sev('HIGH'), 'ReDoS, prototype pollution, code injection via _.template, recursion exhaustion', 'No - none imported by application code'],
+   623→        ['prisma 6.11 (@prisma/config chain)', sev('HIGH'), 'deepmerge-ts stack exhaustion via @prisma/config', 'No - client generated but unused'],
+   624→        ['sharp, prismjs/refractor chain, uuid, ajv, diff, js-cookie, nanoid, @humanfs/node', 'HIGH/MOD', 'libvips/libheif CVEs, DOM clobbering, buffer bounds, ReDoS', 'No - none imported by application code'],
+   625→    ],
+   626→    [0.20, 0.11, 0.42, 0.27],
+   627→    caption='Table 5 - Advisory clusters and their reachability from the shipped application.'
+   628→)
+   629→
+   630→body(story,
+   631→     'Remediation is a two-move sequence rather than 32 individual upgrades. First, prune the '
+   632→     'scaffold: removing the unused packages listed above eliminates roughly three quarters of the '
+   633→     'advisories and shrinks the install surface permanently. Second, bump Next.js to the current '
+   634→     'patch release of its major line (the advisory set is largely fixed upstream) and re-run the '
+   635→     'audit to confirm the critical count reaches zero for packages that remain. The one '
+   636→     'deliberate exception is tesseract.js, whose CDN assets are governed by the ADR-008 consent '
+   637→     'flow; self-hosting its language data (R8) also removes the last external fetch from the '
+   638→     'dependency story.')
+   639→
+   640→# ================= 9. Fixes Applied and Recommendations =================
+   641→h1(story, '9. Fixes Applied and Remaining Recommendations',
+   642→   'Nine changes were applied and validated during this audit: type-checking reports zero errors '
+   643→   'under src/, ESLint passes clean, the dev server logged no runtime errors after hot reload, and '
+   644→   'the encrypted-export guard was verified against both the encrypted fixture and a normal '
+   645→   'document. The table maps each change to its files for review.')
+   646→
+   647→story += make_table(
+   648→    ['#', 'Change', 'Files'],
+   649→    [
+   650→        ['1', 'assertNotEncrypted guard at every lossless mutation entry point (export, merge, split, protect)', 'engine/pdfExporter.ts, engine/protect.ts'],
+   651→        ['2', 'isSafeLinkUrl allowlist applied to window.open (2 sites), Link modal save, and PDF /URI export', 'engine/sanitize.ts (new), components PageCanvas.tsx, modals/ProtectModals.tsx, engine/pdfExporter.ts'],
+   652→        ['3', 'Document-fingerprinted, size-capped thumbnail cache', 'components/ThumbnailSidebar.tsx'],
+   653→        ['4', 'OCR worker terminated in finally on all paths', 'modals/ProtectModals.tsx'],
+   654→        ['5', 'Password-protected autosave no longer deleted on restore failure', 'state/store.ts'],
+   655→        ['6', 'Canvas side and area clamps plus degenerate-box detection in both render paths', 'engine/pdfRenderer.ts'],
+   656→        ['7', 'Schema-validated editor preferences (boolean, clamped number, enum)', 'engine/storage.ts'],
+   657→        ['8', 'Zero-pixel image stamp guard', 'components/PdfEditorApp.tsx'],
+   658→        ['9', 'Baseline security headers on all routes', 'next.config.ts'],
+   659→    ],
+   660→    [0.06, 0.52, 0.42],
+   661→    caption='Table 6 - Remediation log applied in this audit pass.'
+   662→)
+   663→
+   664→h2(story, '9.1 Prioritized recommendations',
+   665→   'The remaining items are ordered by expected risk reduction per unit of effort. R1 through R3 '
+   666→   'address resource exhaustion and correctness on hostile or large documents; R4 through R6 '
+   667→   'harden input trust boundaries; the rest are hygiene that keeps the dependency and '
+   668→   'configuration story clean.')
+   669→
+   670→bullets(story, [
+   671→    '<b>R1 (Medium).</b> Make loadDocument page enumeration lazy or capped: read numPages first, hydrate PageInfo on demand during scroll, and refuse documents above a configurable page ceiling with an explanatory error.',
+   672→    '<b>R2 (Medium).</b> Rewrite the reorderPages remap to walk the positional permutation directly (old index to new index) instead of matching by (originalIndex, isBlank), which is ambiguous for blank and merged pages.',
+   673→    '<b>R3 (Medium).</b> Replace the PageReorganizer Promise.all thumbnail burst with a small sequential window (2-3 concurrent renders) and cache results across drags.',
+   674→    '<b>R4 (Low).</b> Add MIME and size validation to the Image-to-PDF modal and the signature upload input, mirroring the toolbar image path, and cap per-file size (for example 25 MB) with a toast.',
+   675→    '<b>R5 (Low).</b> Cap history memory: exclude large dataUrl payloads from deep clones by storing image annotations by reference id in a side table, or lower the undo limit when snapshot mass exceeds a threshold.',
+   676→    '<b>R6 (Low).</b> Gate installDebugHook behind process.env.NODE_ENV !== "production" so window.__pdfedit never ships to end users.',
+   677→    '<b>R7 (Low).</b> Skip the autosave copy when no committed mutation occurred since the last save (dirty flag on commit), removing the steady 1.5-second file copy.',
+   678→    '<b>R8 (Medium).</b> Self-host the Tesseract worker core and eng language pack under public/ocr/ (as already done for pdf.js assets), then add subresource integrity and retire the CDN fetch.',
+   679→    '<b>R9 (Medium).</b> Prune unused scaffold dependencies from package.json (next-auth, sharp, @mdxeditor/editor, react-syntax-highlighter, recharts, zod and companions) and bump Next.js to the latest patch; re-run npm audit to reach a clean report for shipped code.',
+   680→    '<b>R10 (Medium).</b> Introduce a nonce-based CSP via middleware once R8 lands: default-src self, worker-src self blob:, img-src self data: blob:, connect-src self - and set typescript.ignoreBuildErrors back to false once the build is verified clean.',
+   681→])
+   682→
+   683→h2(story, '9.2 Residual risk statement',
+   684→   'After remediation, the application presents no known path from document content or UI input to '
+   685→   'arbitrary code execution, DOM injection, or server compromise, and its two data-destruction '
+   686→   'paths now fail loudly with actionable messages. The realistic residual threats are resource '
+   687→   'exhaustion from pathological documents (R1-R3), a supply-chain compromise of the consent-gated '
+   688→   'OCR CDN (R8), and the broad Next.js server surface that ships by default even for a static '
+   689→   'client (R9-R10). All are bounded, documented, and carry concrete plans. The audit concludes '
+   690→   'that PdfEditor is fit for continued development with the ten recommendations above scheduled '
+   691→   'into normal maintenance.')
+   692→
+   693→# ---- build ----
+   694→doc.multiBuild(story, onFirstPage=on_page, onLaterPages=on_page)
+   695→print('body pages built:', doc.page)
+   696→

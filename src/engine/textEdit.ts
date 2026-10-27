@@ -1,0 +1,353 @@
+// textEdit engine — powers "Edit existing text" (Sejda/Acrobat-style, B4).
+// pdf.js gives us glyph runs with transforms; we reconstruct display-space
+// LINES (same baseline, adjacent advances), hit-test them, and detect style
+// (size, family, weight, color, background) so replacements visually match.
+//
+// Honest-scope note (docs gap analysis B4): the original glyph stream is
+// covered with a background-matched whiteout and re-drawn — visually
+// identical for solid backgrounds, and fully undoable/redoable.
+
+import type { PdfDocumentProxy } from './pdfRenderer';
+import { getPdfJs } from './pdfRenderer';
+import type { FontFamilyKey, Rotation } from '@/state/types';
+
+/** pdf.js Util.transform equivalent — 3x2 matrix multiply m1 * m2. */
+function mulTransform(m1: number[], m2: number[]): number[] {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
+export interface TextLine {
+  text: string;
+  /** Display-space bbox, top-left origin, PDF user units (zoom-independent). */
+  rect: { x: number; y: number; width: number; height: number };
+  baselineY: number;
+  fontSize: number; // PDF user units
+  fontFamily: FontFamilyKey;
+  bold: boolean;
+  italic: boolean;
+}
+
+interface RawRun {
+  text: string;
+  x: number;
+  baselineY: number;
+  advance: number; // along text direction
+  fontSize: number;
+  dirX: number;
+  dirY: number; // text advance direction (display space, normalized-ish)
+  upX: number;
+  upY: number; // ascent direction
+  fontName: string;
+}
+
+function familyFromName(name: string): FontFamilyKey {
+  const n = name.toLowerCase();
+  // Named families first (order matters: DejaVu Serif must beat the generic
+  // serif bucket; squashed PDF names like 'LiberationSans' / 'ArialMT' handled
+  // with whitespace-tolerant patterns).
+  if (/calibri|carlito/.test(n)) return 'calibri';
+  if (/garamond/.test(n)) return 'garamond';
+  if (/georgia|gelasio|dejavu[\s_-]*serif/.test(n)) return 'georgia';
+  if (/times|tinos|liberation[\s_-]*serif/.test(n)) return 'times';
+  if (/arial|liberation[\s_-]*sans/.test(n)) return 'arial';
+  if (/helvetica/.test(n)) return 'helvetica';
+  if (/verdana|dejavu[\s_-]*sans/.test(n)) return 'verdana';
+  // Generic buckets (legacy)
+  if (/serif|book|roman|minion|cambria/.test(n)) return 'serif';
+  if (/courier|mono|consolas|menlo|roboto.?mono/i.test(n)) return 'mono';
+  if (/script|cursive|hand|signatra|dancing/i.test(n)) return 'cursive';
+  return 'inter';
+}
+
+function styleFromName(name: string): { bold: boolean; italic: boolean } {
+  return {
+    bold: /bold|black|heavy|semibold|demibold/i.test(name),
+    italic: /italic|oblique/i.test(name),
+  };
+}
+
+interface TextItem {
+  str: string;
+  width: number;
+  height: number;
+  transform: number[];
+  fontName: string;
+  hasEOL?: boolean;
+}
+
+/**
+ * Extract editable text lines for one page, in DISPLAY space (top-left
+ * origin, y-down, after effective rotation) — same coordinate system
+ * annotations use.
+ */
+export async function getPageTextLines(
+  pdfDoc: PdfDocumentProxy,
+  originalIndex: number,
+  rotation: Rotation,
+): Promise<TextLine[]> {
+  const page = await pdfDoc.getPage(originalIndex + 1);
+  const viewport = page.getViewport({ scale: 1, rotation });
+  const content = await page.getTextContent();
+
+  const runs: RawRun[] = [];
+  for (const raw of content.items) {
+    const item = raw as unknown as TextItem;
+    if (!item.str || !item.str.trim()) continue;
+    if (!item.transform || item.width === undefined) continue;
+    const tx = mulTransform(viewport.transform as unknown as number[], item.transform);
+    const fontSize = Math.hypot(tx[2], tx[3]);
+    if (fontSize < 1 || fontSize > 400) continue;
+    // advance direction in display space
+    let dx = tx[0];
+    let dy = tx[1];
+    const len = Math.hypot(dx, dy) || 1;
+    dx /= len;
+    dy /= len;
+    // Skip strongly skewed/vertical-glyph text (rare, non-editable reliably)
+    if (Math.abs(dy) > 0.02 && Math.abs(dx) > 0.02) continue;
+    const upX = dy;
+    const upY = -dx;
+    runs.push({
+      text: item.str,
+      x: tx[4],
+      baselineY: tx[5],
+      advance: item.width,
+      fontSize,
+      dirX: dx,
+      dirY: dy,
+      upX,
+      upY,
+      fontName: item.fontName ?? '',
+    });
+  }
+  if (!runs.length) return [];
+
+  // Resolve real font names where possible (populated after first render)
+  const realNames = new Map<string, string>();
+  for (const run of runs) {
+    if (realNames.has(run.fontName)) continue;
+    let real = '';
+    try {
+      const obj = (page as unknown as {
+        commonObjs?: { get?: (k: string) => { name?: string; loadedName?: string } };
+      }).commonObjs?.get?.(run.fontName);
+      real = obj?.name ?? obj?.loadedName ?? '';
+    } catch {
+      // font object not resolved — fall back to the internal id
+    }
+    realNames.set(run.fontName, real);
+  }
+
+  // Group runs into lines: same perpendicular offset (up axis), tolerance
+  // scaled by font size. Iterate runs sorted along the up axis.
+  const groups: Array<{ key: number; runs: RawRun[] }> = [];
+  const upCoord = (r: RawRun) => r.x * r.upX + r.baselineY * r.upY;
+  const sorted = [...runs].sort((a, b) => upCoord(a) - upCoord(b));
+  for (const run of sorted) {
+    const tol = Math.max(1.5, run.fontSize * 0.45);
+    const g = groups.find((grp) => Math.abs(grp.key - upCoord(run)) <= tol);
+    if (g) {
+      g.runs.push(run);
+      g.key = (g.key * (g.runs.length - 1) + upCoord(run)) / g.runs.length;
+    } else {
+      groups.push({ key: upCoord(run), runs: [run] });
+    }
+  }
+
+  const lines: TextLine[] = [];
+  for (const g of groups) {
+    if (!g.runs.length) continue;
+    // Sort along the text direction and merge into a line box
+    const along = (r: RawRun) => r.x * r.dirX + r.baselineY * r.dirY;
+    g.runs.sort((a, b) => along(a) - along(b));
+
+    let text = '';
+    let prevEnd = 0;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    let fontSize = 0;
+    let fontName = '';
+    for (const run of g.runs) {
+      const gap = along(run) - prevEnd;
+      if (prevEnd > 0 && gap > run.fontSize * 0.22 && !/\s$/.test(text) && !/^\s/.test(run.text)) {
+        text += ' ';
+      }
+      text += run.text;
+      prevEnd = along(run) + run.advance;
+      fontSize = Math.max(fontSize, run.fontSize);
+      if (!fontName || realNames.get(run.fontName)) fontName = realNames.get(run.fontName) || run.fontName;
+
+      // corners of this run's box (baseline start/end + ascent/descent)
+      const asc = run.fontSize * 0.92;
+      const desc = run.fontSize * 0.28;
+      const sx = run.x, sy = run.baselineY;
+      const ex = run.x + run.dirX * run.advance, ey = run.baselineY + run.dirY * run.advance;
+      for (const [px, py] of [
+        [sx, sy], [ex, ey],
+        [sx + run.upX * asc, sy + run.upY * asc],
+        [ex + run.upX * asc, ey + run.upY * asc],
+        [sx - run.upX * desc, sy - run.upY * desc],
+        [ex - run.upX * desc, ey - run.upY * desc],
+      ]) {
+        minX = Math.min(minX, px); minY = Math.min(minY, py);
+        maxX = Math.max(maxX, px); maxY = Math.max(maxY, py);
+      }
+    }
+    if (!text.trim()) continue;
+    const style = styleFromName(fontName);
+    lines.push({
+      text,
+      rect: {
+        x: minX,
+        y: minY,
+        width: Math.max(2, maxX - minX),
+        height: Math.max(fontSize, maxY - minY),
+      },
+      baselineY: g.runs[0].baselineY,
+      fontSize,
+      fontFamily: familyFromName(fontName),
+      bold: style.bold,
+      italic: style.italic,
+    });
+  }
+  return lines;
+}
+
+/** Topmost line whose rect contains the point (with small padding). */
+export function hitTestLine(lines: TextLine[], x: number, y: number): TextLine | null {
+  const pad = 2;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const r = lines[i].rect;
+    if (x >= r.x - pad && x <= r.x + r.width + pad && y >= r.y - pad && y <= r.y + r.height + pad) {
+      return lines[i];
+    }
+  }
+  return null;
+}
+
+/**
+ * Sample text + background colors for a line rect from the RENDERED page
+ * canvas. Text color = darkest pixel cluster; background = most common light
+ * color at the rect edges. Returns undefined for blank pages / no canvas.
+ */
+export function sampleLineColors(
+  canvas: HTMLCanvasElement | null,
+  rect: { x: number; y: number; width: number; height: number },
+  zoom: number,
+): { text: string; background: string } | undefined {
+  if (!canvas || !canvas.width || !canvas.height) return undefined;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) return undefined;
+  const px = Math.max(0, Math.floor(rect.x * zoom));
+  const py = Math.max(0, Math.floor(rect.y * zoom));
+  const pw = Math.min(canvas.width - px, Math.max(1, Math.ceil(rect.width * zoom)));
+  const ph = Math.min(canvas.height - py, Math.max(1, Math.ceil(rect.height * zoom)));
+  if (pw <= 0 || ph <= 0) return undefined;
+  let data: Uint8ClampedArray;
+  try {
+    data = ctx.getImageData(px, py, pw, ph).data;
+  } catch {
+    return undefined;
+  }
+  // darkest pixel = text; brightest quartile average = background
+  let darkLum = Infinity;
+  const dark = { r: 17, g: 17, b: 17 };
+  const lights: Array<{ r: number; g: number; b: number }> = [];
+  const step = Math.max(1, Math.floor(Math.sqrt((pw * ph) / 6000)));
+  for (let y = 0; y < ph; y += step) {
+    for (let x = 0; x < pw; x += step) {
+      const i = (y * pw + x) * 4;
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      if (lum < darkLum) {
+        darkLum = lum;
+        dark.r = r; dark.g = g; dark.b = b;
+      }
+      if (lum > 200) lights.push({ r, g, b });
+    }
+  }
+  let background = '#ffffff';
+  if (lights.length > 8) {
+    const avg = lights.reduce((acc, c) => ({ r: acc.r + c.r, g: acc.g + c.g, b: acc.b + c.b }), { r: 0, g: 0, b: 0 });
+    background = `#${[avg.r, avg.g, avg.b].map((v) => Math.round(v / lights.length).toString(16).padStart(2, '0')).join('')}`;
+  }
+  const toHex = (v: number) => v.toString(16).padStart(2, '0');
+  return { text: `#${toHex(dark.r)}${toHex(dark.g)}${toHex(dark.b)}`, background };
+}
+
+// ---------- scanned-page detection (Sejda parity) ----------
+// A page counts as "scanned" when it carries (almost) no text layer but does
+// paint raster images — i.e. the words are pixels, not glyphs. Uses the lazy
+// pdf.js module (getPdfJs) so nothing is pulled into the bundle eagerly.
+
+/** Operator ids that paint an image XObject / inline image / image mask. */
+let IMAGE_OPS: Set<number> | null = null;
+async function imageOps(): Promise<Set<number>> {
+  if (!IMAGE_OPS) {
+    const { OPS } = await getPdfJs();
+    IMAGE_OPS = new Set<number>(
+      [OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject]
+        .filter((v) => v !== undefined),
+    );
+  }
+  return IMAGE_OPS;
+}
+
+/**
+ * A page is "scanned" when it has fewer than {@link SCAN_TEXT_CHARS} non-
+ * whitespace text characters (no usable text layer) AND its operator list
+ * paints at least one raster image. Result is memoized per document+page.
+ */
+const SCAN_TEXT_CHARS = 20;
+const scanCache = new Map<PdfDocumentProxy, Set<number>>();
+
+export async function isPageScanned(pdfDoc: PdfDocumentProxy, originalIndex: number): Promise<boolean> {
+  const cached = scanCache.get(pdfDoc);
+  if (cached?.has(originalIndex)) return true;
+  const page = await pdfDoc.getPage(originalIndex + 1);
+  const content = await page.getTextContent();
+  let chars = 0;
+  for (const raw of content.items as Array<{ str?: string }>) {
+    chars += (raw.str ?? '').replace(/\s/g, '').length;
+    if (chars >= SCAN_TEXT_CHARS) return false; // real text layer — not a scan
+  }
+  try {
+    const ops = await page.getOperatorList();
+    const imgOps = await imageOps();
+    for (const fn of ops.fnArray) {
+      if (imgOps.has(fn)) {
+        if (cached) cached.add(originalIndex);
+        else scanCache.set(pdfDoc, new Set([originalIndex]));
+        return true;
+      }
+    }
+  } catch {
+    // operator list unavailable — text heuristic only
+  }
+  return false;
+}
+
+/**
+ * Sejda-style file-level detection — but robust against designed covers:
+ * a report whose PAGE 1 is a graphic (logo/cover art) with a text body is
+ * NOT a scanned document. Sample up to 5 leading pages (concurrently) and
+ * call the document scanned only when at least half the sample is scanned.
+ */
+export async function isDocumentScanned(pdfDoc: PdfDocumentProxy): Promise<boolean> {
+  try {
+    const sample = Math.min(5, Math.max(1, pdfDoc.numPages));
+    const results = await Promise.all(
+      Array.from({ length: sample }, (_, i) => isPageScanned(pdfDoc, i).catch(() => false)),
+    );
+    const scanned = results.filter(Boolean).length;
+    return scanned * 2 >= sample;
+  } catch {
+    return false;
+  }
+}

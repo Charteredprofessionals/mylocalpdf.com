@@ -1,0 +1,164 @@
+'use client';
+
+// Browser diagnostics hook (window.__pdfedit) — enables E2E verification of the
+// engine pipeline and live state inspection from the Bug & Crash Capture tab.
+
+import { store } from '@/state/store';
+import { exportModifiedPdf } from '@/engine/pdfExporter';
+import { getLogs } from '@/engine/audit';
+
+export function installDebugHook() {
+  if (typeof window === 'undefined') return;
+  (window as unknown as Record<string, unknown>).__pdfedit = {
+    store,
+    debugExport: async () => {
+      const s = store.getSnapshot();
+      const bytes = await exportModifiedPdf({
+        fileName: s.fileName,
+        sourceBytes: s.fileBytes,
+        pages: s.pages,
+        annotations: s.annotations,
+        bates: s.bates ?? undefined,
+        watermark: s.watermark ?? undefined,
+      });
+      const head = String.fromCharCode(...bytes.slice(0, 5));
+      return { size: bytes.length, head, pages: s.pages.length, annotations: s.annotations.length };
+    },
+    /** Full lossless export incl. header/footer + flatten — returns base64 for E2E checks. */
+    debugExportFull: async () => {
+      const s = store.getSnapshot();
+      const bytes = await exportModifiedPdf({
+        fileName: s.fileName,
+        sourceBytes: s.fileBytes,
+        pages: s.pages,
+        annotations: s.annotations,
+        bates: s.bates ?? undefined,
+        watermark: s.watermark ?? undefined,
+        headerFooter: s.headerFooter ?? undefined,
+        flattenForms: s.flattenForms,
+      });
+      let bin = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      // b64 must be REAL base64 (btoa of the latin1 string) — the docstring
+      // promises base64 and E2E consumers feed it straight into atob()
+      return { size: bytes.length, b64: btoa(bin), crop: s.pages.some((p) => p.crop), hf: !!s.headerFooter };
+    },
+    /** Export, then round-trip through pdf.js: page-1 text + cropbox. */
+    debugVerifyExport: async () => {
+      const s = store.getSnapshot();
+      const bytes = await exportModifiedPdf({
+        fileName: s.fileName,
+        sourceBytes: s.fileBytes,
+        pages: s.pages,
+        annotations: s.annotations,
+        bates: s.bates ?? undefined,
+        watermark: s.watermark ?? undefined,
+        headerFooter: s.headerFooter ?? undefined,
+        flattenForms: s.flattenForms,
+      });
+      const { loadDocument, extractPageText } = await import('@/engine/pdfRenderer');
+      const { pdfDoc, pages } = await loadDocument(bytes);
+      const text1 = await extractPageText(pdfDoc, 0);
+      const page1 = await pdfDoc.getPage(1);
+      const view = page1.view; // cropbox-intersected view [x1,y1,x2,y2]
+      void pages;
+      return {
+        size: bytes.length,
+        pageCount: pdfDoc.numPages,
+        page1Text: text1.slice(0, 400),
+        page1View: view.map((v) => Math.round(v * 10) / 10),
+      };
+    },
+    /** Recent audit log (actions, crashes) — E2E diagnostics. */
+    audit: () => getLogs().slice(-30).map((e) => `${e.action} | ${e.target} | ${e.detail ?? ''}`),
+    /** Advanced OCR searchable-layer build — returns stats or the error string. */
+    debugAdvancedOcr: async (scope: 'all' | 'current' = 'all') => {
+      const s = store.getSnapshot();
+      if (!s.pdfDoc || !s.fileBytes) return { error: 'no document' };
+      try {
+        const { buildSearchableOcrPdf } = await import('@/engine/ocrLayer');
+        const targets = scope === 'current' ? [s.pages[s.currentPageIndex]] : s.pages;
+        const out = await buildSearchableOcrPdf(
+          s.fileBytes,
+          s.pdfDoc,
+          targets.map((p) => ({ originalIndex: p.originalIndex, rotation: p.rotation, width: p.width, height: p.height, isBlank: p.isBlank })),
+        );
+        (window as unknown as Record<string, unknown>).__lastSearchableBytes = out.bytes;
+        return { perPage: out.perPage, size: out.bytes.length };
+      } catch (error) {
+        return { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
+      }
+    },
+    /** PDF → DOCX via the office engine — returns byte length + zip magic or error. */
+    debugConvertDocx: async () => {
+      const s = store.getSnapshot();
+      if (!s.pdfDoc) return { error: 'no document' };
+      try {
+        const { convertPdfToDocx } = await import('@/engine/office/pdfToDocx');
+        const bytes = await convertPdfToDocx(
+          s.pdfDoc,
+          s.pages.map((p) => ({ originalIndex: p.originalIndex, rotation: p.rotation, isBlank: p.isBlank })),
+        );
+        return { len: bytes.length, head: String.fromCharCode(bytes[0], bytes[1]) };
+      } catch (error) {
+        return { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
+      }
+    },
+    /** PDF → EPUB via the office engine — returns byte length or error. */
+    debugConvertEpub: async () => {
+      const s = store.getSnapshot();
+      if (!s.pdfDoc) return { error: 'no document' };
+      try {
+        const { convertPdfToEpub } = await import('@/engine/office/pdfToEpub');
+        const bytes = await convertPdfToEpub(
+          s.pdfDoc,
+          s.pages.map((p) => ({ originalIndex: p.originalIndex, rotation: p.rotation, isBlank: p.isBlank })),
+          { bookTitle: 'E2E Book' },
+        );
+        return { len: bytes.length };
+      } catch (error) {
+        return { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
+      }
+    },
+    /** PDF/A-1b preflight — returns the report or error string. */
+    debugPreflight: async () => {
+      const s = store.getSnapshot();
+      if (!s.fileBytes) return { error: 'no document' };
+      try {
+        const { runPdfAPreflight } = await import('@/engine/office/preflight');
+        return await runPdfAPreflight(s.fileBytes);
+      } catch (error) {
+        return { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
+      }
+    },
+    /** DOCX → PDF via the open-path converter — returns page count or error. */
+    debugDocxToPdf: async () => {
+      try {
+        const { convertFileToPdfBytes } = await import('@/engine/convert');
+        const { default: JSZip } = await import('jszip');
+        const zip = new JSZip();
+        zip.file('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+        zip.file('_rels/.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+        zip.file('word/document.xml', '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Report Title</w:t></w:r></w:p><w:p><w:r><w:t>Body paragraph with table below.</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>CellA</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>CellB</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>');
+        const blob = await zip.generateAsync({ type: 'uint8array' });
+        const res = await convertFileToPdfBytes(new File([blob as unknown as BlobPart], 'e2e-doc.docx'));
+        const { PDFDocument } = await import('pdf-lib');
+        const out = await PDFDocument.load(res.bytes);
+        return { pages: out.getPageCount(), note: res.note };
+      } catch (error) {
+        return { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
+      }
+    },
+    /** Extract text layer of page 1 of the CURRENT doc — OCR-layer verification. */
+    debugPageText: async () => {
+      const s = store.getSnapshot();
+      if (!s.pdfDoc) return { error: 'no document' };
+      const { extractPageText } = await import('@/engine/pdfRenderer');
+      const source = s.pages[0].isBlank ? -1 : s.pages[0].originalIndex;
+      return { text: source >= 0 ? await extractPageText(s.pdfDoc, source) : '' };
+    },
+  };
+}

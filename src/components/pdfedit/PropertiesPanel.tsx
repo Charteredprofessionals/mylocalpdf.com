@@ -1,0 +1,251 @@
+'use client';
+
+// PropertiesPanel — context-sensitive properties for the selected annotation.
+// Spec: docs/WORKFLOW.md (right sidebar)
+
+import { ArrowUpToLine, Copy, Trash2, X } from 'lucide-react';
+import { store, useAppStore } from '@/state/store';
+import { FONT_FAMILY_CSS, FONT_FAMILY_LABELS, FONT_GROUPS, type AnyAnnotation } from '@/state/types';
+
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="prop-row">
+      <label>{label}</label>
+      {children}
+    </div>
+  );
+}
+
+export function PropertiesPanel() {
+  const { selectedAnnotationId, annotations, propertiesOpen } = useAppStore();
+  const ann = annotations.find((a) => a.id === selectedAnnotationId);
+  if (!propertiesOpen || !ann) return null;
+
+  const set = (patch: Partial<AnyAnnotation>) => store.updateAnnotation(ann.id, patch);
+
+  return (
+    <aside className="properties-panel pe-scroll" aria-label="Properties panel">
+      <h3>
+        Properties — {ann.type}
+        <button className="mini-btn" onClick={() => store.select(null)} aria-label="Close properties">
+          <X size={13} />
+        </button>
+      </h3>
+
+      <Row label="Position">
+        <span className="hint">
+          {Math.round(ann.x)}, {Math.round(ann.y)}
+        </span>
+      </Row>
+      <Row label="Size">
+        <span className="hint">
+          {Math.round(Math.abs(ann.width))} × {Math.round(Math.abs(ann.height))} pt
+        </span>
+      </Row>
+
+      {ann.type === 'text' && (
+        <>
+          <Row label="Font">
+            <select
+              className="pe-select"
+              value={ann.fontFamily}
+              onChange={(e) => set({ fontFamily: e.target.value as never })}
+              style={{ width: 152 }}
+            >
+              {FONT_GROUPS.map(({ group, families }) => (
+                <optgroup key={group} label={group}>
+                  {families.map((f) => (
+                    <option key={f} value={f}>{FONT_FAMILY_LABELS[f]}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </Row>
+          <Row label="Size">
+            <input
+              type="number"
+              className="pe-input pe-number"
+              min={6}
+              max={96}
+              value={ann.fontSize}
+              onChange={(e) => set({ fontSize: Number(e.target.value) || 12 })}
+            />
+          </Row>
+          <Row label="Color">
+            <input type="color" value={ann.color} onChange={(e) => set({ color: e.target.value })} aria-label="Text color" />
+          </Row>
+          <Row label="Style">
+            <div style={{ display: 'flex', gap: 4 }}>
+              <button className={`btn small ${ann.bold ? 'primary' : ''}`} onClick={() => set({ bold: !ann.bold })}>B</button>
+              <button className={`btn small ${ann.italic ? 'primary' : ''}`} onClick={() => set({ italic: !ann.italic })}><i>I</i></button>
+              {(['left', 'center', 'right'] as const).map((a) => (
+                <button key={a} className={`btn small ${ann.align === a ? 'primary' : ''}`} onClick={() => set({ align: a })}>
+                  {a[0].toUpperCase()}
+                </button>
+              ))}
+            </div>
+          </Row>
+          <div className="field">
+            <label className="field-label">Content</label>
+            <textarea
+              className="pe-input pe-scroll"
+              rows={3}
+              value={ann.text}
+              onChange={(e) => store.updateAnnotationLive(ann.id, { text: e.target.value } as never)}
+              onBlur={() => store.commitAnnotationHistory()}
+            />
+          </div>
+          <div className="hint" style={{ fontFamily: FONT_FAMILY_CSS[ann.fontFamily] }}>
+            {ann.text ? `“${ann.text.slice(0, 40)}”` : 'Empty text box'}
+          </div>
+        </>
+      )}
+
+      {ann.type === 'shape' && (
+        <>
+          <Row label="Stroke">
+            <input type="color" value={ann.strokeColor} onChange={(e) => set({ strokeColor: e.target.value })} aria-label="Stroke color" />
+          </Row>
+          <Row label="Stroke width">
+            <input
+              type="number"
+              className="pe-input pe-number"
+              min={0}
+              max={24}
+              value={ann.strokeWidth}
+              onChange={(e) => set({ strokeWidth: Number(e.target.value) || 1 })}
+            />
+          </Row>
+          <Row label="Fill">
+            <select
+              className="pe-select"
+              value={ann.fillColor}
+              onChange={(e) => set({ fillColor: e.target.value })}
+              style={{ width: 118 }}
+            >
+              <option value="transparent">None</option>
+              {['#fef08a', '#bbf7d0', '#fecaca', '#bfdbfe', '#e9d5ff', '#111111'].map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          </Row>
+          <Row label="Opacity">
+            <input
+              type="range"
+              min={0.1}
+              max={1}
+              step={0.05}
+              value={ann.opacity}
+              onChange={(e) => set({ opacity: Number(e.target.value) })}
+              aria-label="Opacity"
+            />
+          </Row>
+        </>
+      )}
+
+      {ann.type === 'draw' && (
+        <Row label="Color">
+          <input
+            type="color"
+            value={ann.color}
+            onChange={(e) => set({ color: e.target.value } as never)}
+            aria-label="Draw color"
+          />
+        </Row>
+      )}
+
+      {ann.type === 'markup' && (
+        <Row label="Color">
+          <input type="color" value={ann.color} onChange={(e) => set({ color: e.target.value })} aria-label="Markup color" />
+        </Row>
+      )}
+
+      {ann.type === 'link' && (
+        <div className="field">
+          <label className="field-label">Target URL</label>
+          <input
+            className="pe-input"
+            value={ann.url}
+            onChange={(e) => set({ url: e.target.value })}
+            placeholder="https://…"
+          />
+        </div>
+      )}
+
+      {ann.type === 'formfield' && (
+        <>
+          <Row label="Field name">
+            <input
+              className="pe-input"
+              value={ann.name}
+              onChange={(e) => set({ name: e.target.value })}
+              style={{ width: 120 }}
+            />
+          </Row>
+          {ann.fieldType === 'text' && (
+            <div className="field">
+              <label className="field-label">Default value</label>
+              <input
+                className="pe-input"
+                value={String(ann.value ?? '')}
+                onChange={(e) => set({ value: e.target.value } as never)}
+              />
+            </div>
+          )}
+          {ann.fieldType === 'dropdown' && (
+            <div className="field">
+              <label className="field-label">Options (one per line)</label>
+              <textarea
+                className="pe-input pe-scroll"
+                rows={3}
+                defaultValue={(ann.options ?? []).join('\n')}
+                onBlur={(e) =>
+                  set({ options: e.target.value.split('\n').filter(Boolean) } as never)
+                }
+              />
+            </div>
+          )}
+          {ann.fieldType === 'checkbox' && (
+            <Row label="Checked">
+              <input
+                type="checkbox"
+                checked={ann.value === true}
+                onChange={(e) => set({ value: e.target.checked } as never)}
+              />
+            </Row>
+          )}
+        </>
+      )}
+
+      {ann.type === 'sticky' && (
+        <>
+          <div className="field">
+            <label className="field-label">Note text</label>
+            <textarea
+              className="pe-input pe-scroll"
+              rows={3}
+              value={ann.text}
+              onChange={(e) => store.updateAnnotationLive(ann.id, { text: e.target.value } as never)}
+              onBlur={() => store.commitAnnotationHistory()}
+            />
+          </div>
+          <Row label="Color">
+            <input type="color" value={ann.color} onChange={(e) => set({ color: e.target.value })} aria-label="Sticky color" />
+          </Row>
+        </>
+      )}
+
+      <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+        <button className="btn small" onClick={() => store.bringToFront(ann.id)}>
+          <ArrowUpToLine size={12} /> To front
+        </button>
+        <button className="btn small" onClick={() => store.duplicateAnnotation(ann.id)}>
+          <Copy size={12} /> Duplicate
+        </button>
+        <button className="btn small danger" onClick={() => store.deleteAnnotation(ann.id)}>
+          <Trash2 size={12} /> Delete
+        </button>
+      </div>
+    </aside>
+  );
+}

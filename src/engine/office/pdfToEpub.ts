@@ -1,0 +1,234 @@
+// PDF → EPUB 3.0 e-book converter — ported from the reference engine
+// (upload/engine_extracted/epubConverter.ts), wired to the in-house OCR
+// pipeline so scanned books convert as well.
+//
+// Produces a compliant EPUB: mimetype (stored, first entry), container.xml,
+// one XHTML chapter per page, stylesheet, toc.ncx + content.opf spine.
+
+import JSZip from 'jszip';
+import type { PdfDocumentProxy } from '../pdfRenderer';
+import type { Rotation } from '@/state/types';
+import { performPageOcr, terminateOcrWorker } from '@/engine/ocrRecognize';
+import { renderPageToCanvasEl } from './render';
+import { escapeXml } from './winAnsi';
+
+export interface EpubConversionOptions {
+  bookTitle?: string;
+  bookAuthor?: string;
+  bookLanguage?: string;
+  /** Force OCR even on pages with a text layer. */
+  useOcr?: boolean;
+  ocrLanguage?: string;
+  onProgress?: (progress: number, status: string) => void;
+}
+
+interface PageParagraphItem {
+  str: string;
+  y: number;
+}
+
+export async function convertPdfToEpub(
+  pdfDoc: PdfDocumentProxy,
+  pageInfos: Array<{ originalIndex: number; rotation: Rotation; isBlank?: boolean }>,
+  options: EpubConversionOptions = {},
+): Promise<Uint8Array> {
+  const {
+    bookTitle = 'Untitled Book',
+    bookAuthor = 'PdfEditor',
+    bookLanguage = 'en',
+    useOcr = false,
+    ocrLanguage = 'eng',
+    onProgress,
+  } = options;
+
+  const numPages = pageInfos.length;
+  const zip = new JSZip();
+
+  // 1. mimetype — must be the first entry, uncompressed
+  zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+
+  // 2. META-INF/container.xml
+  zip.file(
+    'META-INF/container.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+  );
+
+  const chapters: { id: string; title: string; html: string }[] = [];
+
+  for (let n = 0; n < numPages; n++) {
+    const info = pageInfos[n];
+    const pageNum = n + 1;
+    onProgress?.(0.05 + (n / numPages) * 0.8, `Extracting chapter / page ${pageNum} of ${numPages}…`);
+
+    let pageParagraphs: string[] = [];
+
+    if (!info.isBlank) {
+      const page = await pdfDoc.getPage(info.originalIndex + 1);
+      const textContent = await page.getTextContent();
+      const items = textContent.items as unknown as PageParagraphItem[];
+      const digitalText = items.map((it) => it.str || '').join('').trim();
+
+      if (!digitalText || useOcr) {
+        // Scanned page — OCR the rendered raster.
+        const { canvas, scale } = await renderPageToCanvasEl(pdfDoc, info.originalIndex, info.rotation, 1600);
+        const { words } = await performPageOcr(
+          canvas,
+          info.originalIndex,
+          scale,
+          (p, status) => onProgress?.(
+            0.05 + ((n + p) / numPages) * 0.8,
+            `[Page ${pageNum}] ${status}`,
+          ),
+          ocrLanguage,
+        );
+        // Group words into paragraph-ish lines by vertical proximity.
+        let currentLine = '';
+        let currentY = -999;
+        for (const w of words) {
+          if (Math.abs(w.y - currentY) > w.height * 0.8 && currentLine.trim()) {
+            pageParagraphs.push(currentLine.trim());
+            currentLine = w.str;
+            currentY = w.y;
+          } else {
+            currentLine += (currentLine ? ' ' : '') + w.str;
+            currentY = w.y;
+          }
+        }
+        if (currentLine.trim()) pageParagraphs.push(currentLine.trim());
+      } else {
+        // Digital page — group text items into lines by baseline.
+        let currentLineY = -999;
+        let currentLineText = '';
+        for (const it of items) {
+          const str = it.str;
+          if (!str) continue;
+          const y = Math.round(it.y ?? 0);
+          if (Math.abs(y - currentLineY) > 8 && currentLineText.trim()) {
+            pageParagraphs.push(currentLineText.trim());
+            currentLineText = str;
+            currentLineY = y;
+          } else {
+            currentLineText += (currentLineText ? ' ' : '') + str;
+            currentLineY = y;
+          }
+        }
+        if (currentLineText.trim()) pageParagraphs.push(currentLineText.trim());
+      }
+    }
+
+    const chapterId = `page_${pageNum}`;
+    const chapterTitle = `Page ${pageNum}`;
+    const chapterHtml = `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="${bookLanguage}">
+<head>
+  <title>${chapterTitle}</title>
+  <link rel="stylesheet" type="text/css" href="style.css"/>
+</head>
+<body>
+  <section class="chapter">
+    <h2>${chapterTitle}</h2>
+    ${pageParagraphs.map((p) => `<p>${escapeXml(p)}</p>`).join('\n    ')}
+  </section>
+</body>
+</html>`;
+
+    chapters.push({ id: chapterId, title: chapterTitle, html: chapterHtml });
+    zip.file(`OEBPS/${chapterId}.xhtml`, chapterHtml);
+  }
+
+  // 4. stylesheet
+  zip.file(
+    'OEBPS/style.css',
+    `body {
+  font-family: "Georgia", "Times New Roman", serif;
+  margin: 5%;
+  line-height: 1.6;
+  color: #1a1a1a;
+  background-color: #ffffff;
+}
+h1, h2, h3 {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: #111827;
+  margin-top: 1.5em;
+  margin-bottom: 0.5em;
+}
+h2 {
+  font-size: 1.4em;
+  border-bottom: 1px solid #e5e7eb;
+  padding-bottom: 0.3em;
+}
+p {
+  margin: 0 0 1em 0;
+  text-align: justify;
+}
+`,
+  );
+
+  // 5. toc.ncx
+  const bookUuid = `urn:uuid:${Math.random().toString(36).substring(2, 15)}-${Date.now()}`;
+  zip.file(
+    'OEBPS/toc.ncx',
+    `<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head>
+    <meta name="dtb:uid" content="${bookUuid}"/>
+    <meta name="dtb:depth" content="1"/>
+    <meta name="dtb:totalPageCount" content="0"/>
+    <meta name="dtb:maxPageNumber" content="0"/>
+  </head>
+  <docTitle>
+    <text>${escapeXml(bookTitle)}</text>
+  </docTitle>
+  <navMap>
+    ${chapters
+      .map(
+        (ch, idx) => `
+    <navPoint id="navPoint-${idx + 1}" playOrder="${idx + 1}">
+      <navLabel><text>${escapeXml(ch.title)}</text></navLabel>
+      <content src="${ch.id}.xhtml"/>
+    </navPoint>`,
+      )
+      .join('')}
+  </navMap>
+</ncx>`,
+  );
+
+  // 6. content.opf
+  zip.file(
+    'OEBPS/content.opf',
+    `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="BookId" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="BookId">${bookUuid}</dc:identifier>
+    <dc:title>${escapeXml(bookTitle)}</dc:title>
+    <dc:creator>${escapeXml(bookAuthor)}</dc:creator>
+    <dc:language>${bookLanguage}</dc:language>
+    <dc:date>${new Date().toISOString().split('T')[0]}</dc:date>
+    <meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d+Z$/, 'Z')}</meta>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="style" href="style.css" media-type="text/css"/>
+    ${chapters.map((ch) => `<item id="${ch.id}" href="${ch.id}.xhtml" media-type="application/xhtml+xml"/>`).join('\n    ')}
+  </manifest>
+  <spine toc="ncx">
+    ${chapters.map((ch) => `<itemref idref="${ch.id}"/>`).join('\n    ')}
+  </spine>
+</package>`,
+  );
+
+  onProgress?.(0.95, 'Compressing EPUB archive package…');
+  const outBytes = await zip.generateAsync({
+    type: 'uint8array',
+    mimeType: 'application/epub+zip',
+  });
+  onProgress?.(1, 'EPUB e-book conversion complete');
+  await terminateOcrWorker(ocrLanguage);
+  return outBytes;
+}

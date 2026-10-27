@@ -1,0 +1,443 @@
+'use client';
+
+// PdfEditorApp — main application shell.
+// Structure per docs/APP_TSX_STRUCTURE.md: ActivityRail | main column
+// (header, recovery banner, drag overlay, section toolbar, workspace,
+// status bar) | properties panel | modals | toast.
+
+import { useEffect, useRef, useState } from 'react';
+import { FolderOpen, Redo2, Save, Undo2 } from 'lucide-react';
+import { store, useAppStore } from '@/state/store';
+import { ActivityRail } from './ActivityRail';
+import { WelcomeScreen } from './WelcomeScreen';
+import {
+  AnnotateToolbar,
+  EditToolbar,
+  ExportToolbar,
+  OrganizeToolbar,
+  ProtectToolbar,
+  ViewToolbar,
+} from './Toolbars';
+import { ThumbnailSidebar } from './ThumbnailSidebar';
+import { Viewport } from './Viewport';
+import { PropertiesPanel } from './PropertiesPanel';
+import { StatusBar, Toast } from './StatusBar';
+import { Modals } from './Modals';
+import { savePdfNow } from './exportActions';
+import { logAction } from '@/engine/audit';
+import { getPdfJs } from '@/engine/pdfRenderer';
+import { isDocumentScanned } from '@/engine/textEdit';
+import { isScanNoticeDismissed } from './ScannedNotice';
+import { validateImageFile } from '@/engine/sanitize';
+import { OPEN_ACCEPT } from '@/engine/convert';
+import { installDebugHook } from './debugHook';
+
+function SectionToolbar({ onPickImage }: { onPickImage: () => void }) {
+  const { activeSection } = useAppStore();
+  switch (activeSection) {
+    case 'view':
+      return <ViewToolbar />;
+    case 'edit':
+      return <EditToolbar onPickImage={onPickImage} />;
+    case 'annotate':
+      return <AnnotateToolbar />;
+    case 'protect':
+      return <ProtectToolbar />;
+    case 'organize':
+      return <OrganizeToolbar />;
+    case 'export':
+      return <ExportToolbar />;
+    default:
+      return null;
+  }
+}
+
+export function PdfEditorApp() {
+  const {
+    docLoaded, activeSection, canUndo, canRedo, saving,
+    prefs, selectedAnnotationId, modal, pdfDoc, activeTool, fileName,
+  } = useAppStore();
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const dragDepth = useRef(0);
+  // scanned-document detection (Sejda parity) — file-level, from page 1
+  const [docScanned, setDocScanned] = useState(false);
+  const scanShownForRef = useRef<string | null>(null);
+  // which file the current docScanned verdict belongs to — prevents the stale
+  // verdict of document A from firing the notice for document B while B's
+  // detection is still in flight
+  const scannedForRef = useRef<string | null>(null);
+
+  // init: theme + recents + recovery check + pdf.js worker prewarm
+  useEffect(() => {
+    store.init();
+    // R6 (audit §9.1): the diagnostics hook (window.__pdfedit) exposes the
+    // full store and export pipeline — never ship it to end users.
+    if (process.env.NODE_ENV !== 'production') installDebugHook();
+    void getPdfJs();
+  }, []);
+
+  // global drag & drop (document loaded state)
+  useEffect(() => {
+    if (!docLoaded) return;
+    const onDragOver = (e: DragEvent) => e.preventDefault();
+    const onDragEnter = (e: DragEvent) => {
+      e.preventDefault();
+      dragDepth.current++;
+      if (e.dataTransfer?.types?.includes('Files')) setDragOver(true);
+    };
+    const onDragLeave = (e: DragEvent) => {
+      e.preventDefault();
+      dragDepth.current--;
+      if (dragDepth.current <= 0) setDragOver(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      e.preventDefault();
+      dragDepth.current = 0;
+      setDragOver(false);
+      const file = e.dataTransfer?.files?.[0];
+      // openFile routes: PDF opens natively, supported files convert to PDF,
+      // anything else gets an honest "not supported" toast
+      if (file) void store.openFile(file);
+    };
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [docLoaded]);
+
+  // wheel zoom (Ctrl + wheel)
+  useEffect(() => {
+    if (!docLoaded) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const dir = e.deltaY > 0 ? -1 : 1;
+      store.setZoom(store.getSnapshot().zoom * (dir * (1 + 0.15 * prefs.scrollSensitivity) * (prefs.wheelZoomInverted ? -1 : 1)));
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
+  }, [docLoaded, prefs.wheelZoomInverted, prefs.scrollSensitivity]);
+
+  // keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      const typing =
+        target.isContentEditable ||
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+      const mod = e.ctrlKey || e.metaKey;
+
+      if (e.key === 'Escape') {
+        if (modal) return; // modal handles its own ESC
+        store.select(null);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        fileInputRef.current?.click();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void savePdfNow();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        store.undo();
+        return;
+      }
+      if ((mod && e.key.toLowerCase() === 'y') || (mod && e.shiftKey && e.key.toLowerCase() === 'z')) {
+        e.preventDefault();
+        store.redo();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        if (selectedAnnotationId) store.duplicateAnnotation(selectedAnnotationId);
+        return;
+      }
+      if (mod && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        store.zoomIn();
+        return;
+      }
+      if (mod && e.key === '-') {
+        e.preventDefault();
+        store.zoomOut();
+        return;
+      }
+      if (mod && e.key === '0') {
+        e.preventDefault();
+        store.setZoom(1);
+        return;
+      }
+      if (typing) return;
+      // P — pin/unpin the page sidecar (flex mode peeks on left-edge proximity)
+      if (!mod && e.key.toLowerCase() === 'p') {
+        store.toggleSidebar();
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAnnotationId) {
+        e.preventDefault();
+        store.deleteAnnotation(selectedAnnotationId);
+        return;
+      }
+      if (selectedAnnotationId && e.key.startsWith('Arrow')) {
+        e.preventDefault();
+        const ann = store.getSnapshot().annotations.find((a) => a.id === selectedAnnotationId);
+        if (!ann) return;
+        const step = e.shiftKey ? 10 : 1;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        store.updateAnnotation(ann.id, {
+          x: ann.x + dx,
+          y: ann.y + dy,
+          ...(ann.type === 'draw'
+            ? { points: ann.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) }
+            : {}),
+        } as never);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedAnnotationId, modal]);
+
+  // autosave (debounced) — session recovery support
+  useEffect(() => {
+    if (!docLoaded) return;
+    const t = setTimeout(() => store.autosave(), 1500);
+    return () => clearTimeout(t);
+  });
+
+  // scanned-document detection at load (Sejda shows its scan dialog on open).
+  // Async setState bodies keep the react-hooks v6 set-state-in-effect rule happy.
+  useEffect(() => {
+    let cancelled = false;
+    if (docLoaded && pdfDoc) {
+      void isDocumentScanned(pdfDoc).then((scanned) => {
+        if (!cancelled) {
+          scannedForRef.current = fileName;
+          setDocScanned(scanned);
+        }
+      });
+    } else {
+      void Promise.resolve().then(() => {
+        if (!cancelled) {
+          scannedForRef.current = null;
+          setDocScanned(false);
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [docLoaded, pdfDoc, fileName]);
+
+  useEffect(() => {
+    if (!docLoaded || scannedForRef.current !== fileName) return;
+    if (docScanned && !isScanNoticeDismissed()) {
+      if (scanShownForRef.current !== fileName) {
+        scanShownForRef.current = fileName;
+        store.openModal('scanned');
+        logAction('scan-notice', 'shown at load');
+      }
+    }
+  }, [docLoaded, docScanned, fileName]);
+
+  // activating Edit Text on a scanned document: notice (or, if the user
+  // checked "Don't show anymore", a Sejda-style toast instead)
+  useEffect(() => {
+    if (activeTool !== 'edittext' || !docLoaded || !docScanned) return;
+    if (scannedForRef.current !== fileName) return; // verdict not for this file yet
+    if (!isScanNoticeDismissed()) {
+      if (scanShownForRef.current !== fileName) {
+        scanShownForRef.current = fileName;
+        store.openModal('scanned');
+        logAction('scan-notice', 'shown on edit-text');
+      }
+    } else {
+      store.toast('Editing scanned text is not supported — adding text, images and annotations still works');
+    }
+  }, [activeTool, docLoaded, docScanned, fileName]);
+
+  const pickImage = () => imageInputRef.current?.click();
+
+  const insertImage = (file: File) => {
+    // R4: shared MIME + size gate (same helper as Image→PDF and signature upload).
+    const problem = validateImageFile(file);
+    if (problem) {
+      store.toast(problem);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result);
+      const img = new Image();
+      img.onload = () => {
+        // zero-dimension images would propagate NaN into annotation geometry
+        if (!img.naturalWidth || !img.naturalHeight) {
+          store.toast('Image has no pixels — cannot insert');
+          return;
+        }
+        const s = store.getSnapshot();
+        const page = s.pages[s.currentPageIndex];
+        if (!page) return;
+        const effW = page.rotation === 90 || page.rotation === 270 ? page.height : page.width;
+        const effH = page.rotation === 90 || page.rotation === 270 ? page.width : page.height;
+        const maxW = effW * 0.5;
+        const w = Math.min(maxW, img.width);
+        const h = (img.height / img.width) * w; // aspect ratio preserved (PRD §6)
+        store.addAnnotation({
+          type: 'image',
+          pageIndex: s.currentPageIndex,
+          x: (effW - w) / 2,
+          y: (effH - h) / 2,
+          width: w,
+          height: h,
+          dataUrl,
+          mimeType: file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png',
+        });
+        store.setTool('select');
+        store.toast('Image inserted — drag to position');
+        logAction('insert-image', file.name);
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  return (
+    <div className="app-container">
+      {/* hidden file inputs */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept={OPEN_ACCEPT}
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void store.openFile(file);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) insertImage(file);
+          e.target.value = '';
+        }}
+      />
+
+      <ActivityRail />
+
+      <div className="main-column">
+        <RecoveryBanner />
+        {!docLoaded || activeSection === 'home' ? (
+          <WelcomeScreen onPickFile={() => fileInputRef.current?.click()} />
+        ) : (
+          <>
+            <header className="app-header">
+              <div className="header-brand">PdfEditor</div>
+              <FileNameLabel />
+              <div className="header-actions">
+                <button
+                  className="btn ghost"
+                  onClick={store.undo}
+                  disabled={!canUndo}
+                  title="Undo (Ctrl+Z)"
+                  aria-label="Undo"
+                >
+                  <Undo2 size={15} />
+                </button>
+                <button
+                  className="btn ghost"
+                  onClick={store.redo}
+                  disabled={!canRedo}
+                  title="Redo (Ctrl+Y)"
+                  aria-label="Redo"
+                >
+                  <Redo2 size={15} />
+                </button>
+                <button className="btn" onClick={() => fileInputRef.current?.click()}>
+                  <FolderOpen size={14} /> Open
+                </button>
+                <button className="btn primary" onClick={() => void savePdfNow()} disabled={saving}>
+                  <Save size={14} /> {saving ? 'Saving…' : 'Save PDF'}
+                </button>
+              </div>
+            </header>
+
+            <SectionToolbar onPickImage={pickImage} />
+
+            <div className="workspace-body">
+              <ThumbnailSidebar />
+              <Viewport />
+              <PropertiesPanel />
+            </div>
+
+            <StatusBar />
+          </>
+        )}
+      </div>
+
+      <Modals />
+      <Toast />
+
+      {dragOver && (
+        <div className="drop-zone-overlay">
+          <div className="inner">Drop to open — PDF, image or document (auto-converts to PDF)</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FileNameLabel() {
+  const { fileName, annotations, viewMode } = useAppStore();
+  void viewMode;
+  return (
+    <span className="header-file">
+      {fileName} · {annotations.length} annotation{annotations.length === 1 ? '' : 's'}
+    </span>
+  );
+}
+
+function RecoveryBanner() {
+  const { recovery } = useAppStore();
+  if (!recovery) return null;
+  return (
+    <div className="recovery-banner" role="status">
+      <span>
+        Found an unsaved session — <b>{recovery.fileName}</b> ({recovery.pageCount} pages, saved{' '}
+        {new Date(recovery.updatedAt).toLocaleTimeString()})
+      </span>
+      <span style={{ flex: 1 }} />
+      <button className="btn small primary" onClick={() => void store.restoreSession()}>
+        Restore work
+      </button>
+      <button
+        className="btn small ghost"
+        onClick={() => {
+          void import('@/engine/storage').then(({ clearSession }) => clearSession());
+          store.dismissRecovery();
+        }}
+      >
+        Dismiss
+      </button>
+    </div>
+  );
+}

@@ -1,0 +1,56 @@
+import { NextResponse, type NextRequest } from 'next/server';
+
+// R10 (audit §9.1): nonce-based Content-Security-Policy, replacing the
+// deferred-CSP stance documented in the v3 audit. Preconditions that made
+// this possible:
+//   - R8 self-hosted the Tesseract OCR assets under /ocr/ — no CDN hosts
+//     need to be allow-listed, connect-src can be 'self' only.
+//   - The app is 100% client-side (invariant): no server actions, no API
+//     fetches, no websockets in production.
+// Directives:
+//   - script-src nonce + strict-dynamic: Next.js reads the CSP header from
+//     the request and stamps its bootstrap scripts with the nonce; injected
+//     chunk scripts inherit trust via strict-dynamic.
+//   - wasm-unsafe-eval: pdf.js (openjpeg/jbig2 WASM decoders) and the
+//     Tesseract WASM core compile WebAssembly.
+//   - worker-src 'self' blob:: pdf.js + Tesseract workers are same-origin;
+//     blob: is kept as a safety net for pdf.js fallback paths.
+//   - img-src data: blob:: annotation images and thumbnails are dataURLs.
+//   - style-src 'unsafe-inline': Next.js injects inline styles.
+// Dev-only relaxations: 'unsafe-eval' (React Refresh runtime) and ws: HMR
+// socket. The production build is validated without them.
+export function proxy(request: NextRequest) {
+  const nonce = btoa(crypto.randomUUID());
+  const isDev = process.env.NODE_ENV !== 'production';
+
+  const csp = [
+    "default-src 'self'",
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' 'wasm-unsafe-eval'${isDev ? " 'unsafe-eval'" : ''}`,
+    "worker-src 'self' blob:",
+    "img-src 'self' data: blob:",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
+    `connect-src 'self'${isDev ? ' ws: wss:' : ''}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set('x-nonce', nonce);
+  // Next.js extracts the nonce from this request header to stamp its scripts.
+  requestHeaders.set('Content-Security-Policy', csp);
+
+  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  response.headers.set('Content-Security-Policy', csp);
+  return response;
+}
+
+export const config = {
+  matcher: [
+    // App routes only — skip bundled static assets, self-hosted pdf.js/OCR
+    // assets and misc public files; they never execute as app documents.
+    '/((?!_next/static|_next/image|pdfjs/|ocr/|favicon\\.ico|robots\\.txt|logo\\.svg).*)',
+  ],
+};

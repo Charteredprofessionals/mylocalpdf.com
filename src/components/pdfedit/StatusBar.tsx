@@ -1,0 +1,91 @@
+'use client';
+
+// StatusBar + Toast. Spec: docs/APP_TSX_STRUCTURE.md §3.8, §3.11
+
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { CheckCircle2, Loader2 } from 'lucide-react';
+import { useAppStore } from '@/state/store';
+import { getCursor, subscribeCursor } from '@/state/cursorStore';
+import type { ToolType } from '@/state/types';
+
+const TOOL_LABELS: Record<ToolType, string> = {
+  select: 'Select',
+  text: 'Text',
+  edittext: 'Edit existing text',
+  shape: 'Shape',
+  draw: 'Pen',
+  highlight: 'Highlighter',
+  underline: 'Underline',
+  strikethrough: 'Strikeout',
+  whiteout: 'Whiteout',
+  crop: 'Crop',
+  image: 'Image',
+  signature: 'Signature',
+  link: 'Link',
+  formfield: 'Form field',
+  sticky: 'Sticky note',
+};
+
+export function StatusBar() {
+  const {
+    pages, currentPageIndex, zoom, activeTool, fileName, lastSavedAt, backgroundTask,
+  } = useAppStore();
+  const cursor = useSyncExternalStore(subscribeCursor, getCursor, getCursor);
+  const page = pages[currentPageIndex];
+  const time = lastSavedAt ? new Date(lastSavedAt).toLocaleTimeString() : null;
+
+  return (
+    <footer className="status-bar" role="status">
+      <span className="status-item" title={fileName}>{fileName || 'No document'}</span>
+      <span className="status-item">
+        Page {pages.length ? currentPageIndex + 1 : 0}/{pages.length}
+      </span>
+      {page && (
+        <span className="status-item">
+          {Math.round(page.width)} × {Math.round(page.height)} pt
+        </span>
+      )}
+      <span className="status-item">Zoom {Math.round(zoom * 100)}%</span>
+      <span className="status-item">Tool: {TOOL_LABELS[activeTool]}</span>
+      <span className="status-item">
+        {cursor.active ? `X ${cursor.x.toFixed(0)} · Y ${cursor.y.toFixed(0)} pt` : '—'}
+      </span>
+      <span className="spacer" />
+      {backgroundTask && (
+        <span className="status-task">
+          <Loader2 size={12} className="pe-spinner" />
+          {backgroundTask.label}
+          <span className="task-progress">
+            <div style={{ width: backgroundTask.progress < 0 ? '40%' : `${Math.round(backgroundTask.progress * 100)}%` }} />
+          </span>
+        </span>
+      )}
+      {time && <span className="status-item">Saved {time}</span>}
+    </footer>
+  );
+}
+
+export function Toast() {
+  const { toast } = useAppStore();
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (!toast) return;
+    // start hidden for one frame so the CSS animation re-triggers per toast
+    const raf = requestAnimationFrame(() => setVisible(true));
+    const t = setTimeout(() => setVisible(false), 2600);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(t);
+    };
+  }, [toast]);
+
+  if (!toast) return null;
+  if (!visible) return null;
+  return (
+    <div key={toast.at} className="toast-notification" role="status" aria-live="polite">
+      <CheckCircle2 size={17} style={{ color: 'var(--success)' }} />
+      <span>{toast.message}</span>
+    </div>
+  );
+}

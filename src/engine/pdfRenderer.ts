@@ -1,0 +1,318 @@
+// pdfRenderer — pdf.js wrapper. Spec: docs/system-map.md, docs/ARCHITECTURE.md
+// Worker asset resolution: /pdfjs/pdf.worker.min.mjs copied into public/ (see
+// docs/invariants-and-gotchas.md — fragile area, do not change casually).
+
+import { ERROR_CODES, PdfEditError, wrapError } from './errors';
+import { logAction } from './audit';
+import type { PageInfo, Rotation } from '@/state/types';
+
+export type PdfJsLib = typeof import('pdfjs-dist');
+export type PdfDocumentProxy = Awaited<ReturnType<PdfJsLib['getDocument']>>['promise'] extends Promise<infer T>
+  ? T
+  : never;
+
+let pdfjsCache: PdfJsLib | null = null;
+
+export async function getPdfJs(): Promise<PdfJsLib> {
+  if (pdfjsCache) return pdfjsCache;
+  const lib = await import('pdfjs-dist');
+  lib.GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
+  pdfjsCache = lib;
+  return lib;
+}
+
+export interface LoadedDocument {
+  pdfDoc: PdfDocumentProxy;
+  pages: PageInfo[];
+}
+
+/**
+ * R1 (audit §9.1): hard page ceiling. PageInfo enumeration is O(n) getPage
+ * calls and the editor builds per-page UI state for every entry — a hostile
+ * or merely huge document (10k+ pages) previously froze the tab and ballooned
+ * memory before the first paint. Documents above the ceiling are refused with
+ * an explanatory error instead.
+ */
+export const MAX_PAGES = 2000;
+
+/** Yield to the event loop every N pages while enumerating. */
+const PAGE_ENUM_YIELD = 32;
+
+export async function loadDocument(
+  bytes: Uint8Array,
+  preserveRotations?: Rotation[],
+  password?: string,
+): Promise<LoadedDocument> {
+  try {
+    const pdfjs = await getPdfJs();
+    const copy = new Uint8Array(bytes); // pdf.js transfers the buffer — keep caller's copy safe
+    const pdfDoc = await pdfjs.getDocument({
+      data: copy,
+      password,
+      cMapUrl: '/pdfjs/cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: '/pdfjs/standard_fonts/',
+    }).promise;
+
+    if (pdfDoc.numPages > MAX_PAGES) {
+      throw new PdfEditError(
+        ERROR_CODES.PDF_LOAD_FAILED,
+        `Document has ${pdfDoc.numPages} pages — the editor supports up to ${MAX_PAGES}. ` +
+          'Split the document first (e.g. extract a page range) and open the parts separately.',
+      );
+    }
+
+    const pages: PageInfo[] = [];
+    for (let i = 0; i < pdfDoc.numPages; i++) {
+      // Keep the main thread responsive on large-but-allowed documents:
+      // hand control back to the event loop every PAGE_ENUM_YIELD pages.
+      if (i > 0 && i % PAGE_ENUM_YIELD === 0) await new Promise((r) => setTimeout(r, 0));
+      const page = await pdfDoc.getPage(i + 1);
+      const view = page.view; // [x1, y1, x2, y2]
+      const width = Math.ceil(view[2] - view[0]);
+      const height = Math.ceil(view[3] - view[1]);
+      const baseRotation = ((((page.rotate % 360) + 360) % 360) || 0) as Rotation;
+      const userExtra = preserveRotations?.[i] ?? 0;
+      pages.push({
+        index: i,
+        originalIndex: i,
+        width,
+        height,
+        baseRotation,
+        rotation: (((baseRotation + userExtra) % 360) as Rotation),
+        isBlank: false,
+      });
+    }
+    logAction('open', 'document', `${pdfDoc.numPages} pages`);
+    return { pdfDoc, pages };
+  } catch (error) {
+    // Password-protected source: rethrow UNWRAPPED so the caller can detect
+    // error.name === 'PasswordException' and open the unlock password gate.
+    if (error instanceof Error && error.name === 'PasswordException') throw error;
+    throw wrapError(ERROR_CODES.PDF_LOAD_FAILED, error, 'loadDocument');
+  }
+}
+
+export interface RenderTarget {
+  canvas: HTMLCanvasElement;
+  pageIndex: number; // original index (1-based page number = pageIndex+1)
+  zoom: number;
+  rotation: Rotation; // total effective rotation
+}
+
+// Browser canvas limits: Chrome caps a single side at 16384px and total area
+// well below 2^28px. Malicious documents declare gigantic MediaBoxes (e.g.
+// 1e6×1e6 pt) — unclamped dimensions produce instant failures or multi-GB
+// allocations. Clamp both sides and total area.
+const MAX_CANVAS_SIDE = 8192;
+const MAX_CANVAS_PIXELS = 33_554_432; // 32 MP
+function clampScale(w: number, h: number): number {
+  const W = Math.max(1, w);
+  const H = Math.max(1, h);
+  return Math.min(
+    1,
+    MAX_CANVAS_SIDE / W,
+    MAX_CANVAS_SIDE / H,
+    Math.sqrt(MAX_CANVAS_PIXELS / (W * H)),
+  );
+}
+
+export async function renderPageToCanvas(
+  pdfDoc: PdfDocumentProxy,
+  { canvas, pageIndex, zoom, rotation }: RenderTarget,
+): Promise<void> {
+  try {
+    const page = await pdfDoc.getPage(pageIndex + 1);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const base = page.getViewport({ scale: zoom * dpr, rotation });
+    if (!(base.width > 0) || !(base.height > 0)) {
+      throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, 'degenerate page box');
+    }
+    const k = clampScale(base.width, base.height);
+    const viewport = page.getViewport({ scale: zoom * dpr * k, rotation });
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, '2D context unavailable');
+    canvas.width = Math.max(1, Math.floor(viewport.width));
+    canvas.height = Math.max(1, Math.floor(viewport.height));
+    canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
+    canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
+    await page.render({ canvas, canvasContext: context, viewport }).promise;
+  } catch (error) {
+    if (error instanceof PdfEditError) throw error;
+    throw wrapError(ERROR_CODES.PAGE_RENDER_FAILED, error, `render page ${pageIndex + 1}`);
+  }
+}
+
+export async function renderPageToDataUrl(
+  pdfDoc: PdfDocumentProxy,
+  pageIndex: number,
+  rotation: Rotation,
+  targetWidthPx = 400,
+  format: 'image/jpeg' | 'image/png' = 'image/jpeg',
+  quality = 0.72,
+): Promise<string> {
+  const page = await pdfDoc.getPage(pageIndex + 1);
+  const base = page.getViewport({ scale: 1, rotation });
+  if (!(base.width > 0) || !(base.height > 0)) {
+    throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, 'degenerate page box');
+  }
+  const k = clampScale(base.width * (targetWidthPx / base.width), base.height * (targetWidthPx / base.width));
+  const scale = (targetWidthPx / base.width) * k;
+  const viewport = page.getViewport({ scale, rotation });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.floor(viewport.width));
+  canvas.height = Math.max(1, Math.floor(viewport.height));
+  const context = canvas.getContext('2d');
+  if (!context) throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, '2D context unavailable');
+  await page.render({ canvas, canvasContext: context, viewport }).promise;
+  return canvas.toDataURL(format, quality);
+}
+
+export async function extractPageText(
+  pdfDoc: PdfDocumentProxy,
+  pageIndex: number,
+): Promise<string> {
+  try {
+    const page = await pdfDoc.getPage(pageIndex + 1);
+    const content = await page.getTextContent();
+    let out = '';
+    let lastY: number | null = null;
+    for (const item of content.items) {
+      if ('str' in item) {
+        if (lastY !== null && Math.abs(item.transform[5] - lastY) > 2) out += '\n';
+        out += item.str;
+        if (item.hasEOL) out += '\n';
+        lastY = item.transform[5];
+      }
+    }
+    return out;
+  } catch (error) {
+    throw wrapError(ERROR_CODES.UNKNOWN, error, `extractText page ${pageIndex + 1}`);
+  }
+}
+
+export interface ExtractedImage {
+  dataUrl: string; // PNG data URL
+  width: number;
+  height: number;
+}
+
+interface RawImage {
+  width?: number;
+  height?: number;
+  data?: Uint8ClampedArray | Uint8Array;
+  bitmap?: ImageBitmap;
+  kind?: number;
+}
+
+/**
+ * Extract embedded raster images from a page via the operator list.
+ * Handles XObject paints and inline images; returns PNG data URLs.
+ */
+export async function extractEmbeddedImages(
+  pdfDoc: PdfDocumentProxy,
+  pageIndex: number,
+): Promise<ExtractedImage[]> {
+  const page = await pdfDoc.getPage(pageIndex + 1);
+  const ops = await page.getOperatorList();
+
+  // Force image decode: pdf.js only populates page.objs when the operator
+  // list is CONSUMED (render). A tiny offscreen render guarantees every
+  // painted image is decoded and retrievable below.
+  try {
+    const tiny = page.getViewport({ scale: 32 / Math.max(1, page.getViewport({ scale: 1 }).width) });
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.floor(tiny.width));
+    c.height = Math.max(1, Math.floor(tiny.height));
+    const tc = c.getContext('2d');
+    if (tc) await page.render({ canvas: c, canvasContext: tc, viewport: tiny }).promise;
+  } catch {
+    // decode warm-up best effort
+  }
+
+  const OPS = (await getPdfJs()).OPS;
+  const paint = new Set<number>([
+    OPS.paintImageXObject,
+    OPS.paintImageXObjectRepeat,
+    OPS.paintInlineImageXObject,
+    OPS.paintInlineImageXObjectGroup,
+  ]);
+  const out: ExtractedImage[] = [];
+  const seen = new Set<string>();
+  const stores = [
+    (page as unknown as { objs?: { get?: (id: string) => RawImage } }).objs,
+    (page as unknown as { commonObjs?: { get?: (id: string) => RawImage } }).commonObjs,
+  ];
+  const getImg = (id: string): RawImage | null => {
+    for (const store of stores) {
+      try {
+        if (!store?.get) continue;
+        const img = store.get(id);
+        if (img) return img;
+      } catch {
+        // object not resolved in this store — try the next
+      }
+    }
+    return null;
+  };
+
+  const toPng = async (img: RawImage): Promise<ExtractedImage | null> => {
+    try {
+      const w = img.width ?? 0;
+      const h = img.height ?? 0;
+      if (!w || !h || w * h > 64_000_000) return null;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      if (img.bitmap) {
+        ctx.drawImage(img.bitmap, 0, 0);
+      } else if (img.data) {
+        const rgba = new Uint8ClampedArray(w * h * 4);
+        const src = img.data;
+        const kind = img.kind ?? 3; // 1 gray, 2 rgb, 3 rgba
+        for (let i = 0, j = 0; i < w * h; i++) {
+          if (kind === 1) {
+            const v = src[i];
+            rgba[j] = v; rgba[j + 1] = v; rgba[j + 2] = v; rgba[j + 3] = 255;
+            j += 4;
+          } else if (kind === 2) {
+            rgba[j] = src[i * 3]; rgba[j + 1] = src[i * 3 + 1]; rgba[j + 2] = src[i * 3 + 2]; rgba[j + 3] = 255;
+            j += 4;
+          } else {
+            rgba[j] = src[i * 4]; rgba[j + 1] = src[i * 4 + 1]; rgba[j + 2] = src[i * 4 + 2]; rgba[j + 3] = src[i * 4 + 3] ?? 255;
+            j += 4;
+          }
+        }
+        ctx.putImageData(new ImageData(rgba, w, h), 0, 0);
+      } else {
+        return null;
+      }
+      return { dataUrl: canvas.toDataURL('image/png'), width: w, height: h };
+    } catch {
+      return null;
+    }
+  };
+
+  for (let i = 0; i < ops.fnArray.length; i++) {
+    if (!paint.has(ops.fnArray[i])) continue;
+    const arg = ops.argsArray[i][0];
+    try {
+      if (typeof arg === 'string') {
+        if (seen.has(arg)) continue;
+        seen.add(arg);
+        const img = getImg(arg);
+        if (!img) continue;
+        const png = await toPng(img);
+        if (png) out.push(png);
+      } else if (arg && typeof arg === 'object' && 'data' in (arg as RawImage)) {
+        const png = await toPng(arg as RawImage);
+        if (png) out.push(png);
+      }
+    } catch {
+      // skip unresolvable image
+    }
+  }
+  return out;
+}

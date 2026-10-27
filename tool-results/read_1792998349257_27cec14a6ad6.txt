@@ -1,0 +1,733 @@
+     1→'use client';
+     2→
+     3→// PageCanvas — one page of the multi-layer viewport. Spec: docs/ARCHITECTURE.md §1
+     4→//   Layer 1: rasterized PDF.js background canvas
+     5→//   Layer 2: annotation overlay (HTML/SVG, positioned in display space)
+     6→//   Layer 3: selection gizmos (move/resize handles) + creation previews
+     7→
+     8→import { useCallback, useEffect, useRef, useState } from 'react';
+     9→import { Link2 } from 'lucide-react';
+    10→import { store, useAppStore } from '@/state/store';
+    11→import { renderPageToCanvas } from '@/engine/pdfRenderer';
+    12→import { logAction } from '@/engine/audit';
+    13→import { setCursor } from '@/state/cursorStore';
+    14→import { FONT_FAMILY_CSS, type AnyAnnotation, type PageInfo } from '@/state/types';
+    15→
+    16→type ToolType = import('@/state/types').ToolType;
+    17→
+    18→interface Props {
+    19→  page: PageInfo;
+    20→  sequenceIndex: number;
+    21→  pdfDoc: NonNullable<ReturnType<typeof useAppStore>['pdfDoc']>;
+    22→}
+    23→
+    24→const MIN_SIZE = 4;
+    25→
+    26→function selBbox(a: AnyAnnotation) {
+    27→  // bbox that tolerates negative width/height (line/arrow)
+    28→  const x2 = a.x + a.width;
+    29→  const y2 = a.y + a.height;
+    30→  return {
+    31→    x: Math.min(a.x, x2),
+    32→    y: Math.min(a.y, y2),
+    33→    w: Math.abs(a.width),
+    34→    h: Math.abs(a.height),
+    35→  };
+    36→}
+    37→
+    38→export function PageCanvas({ page, sequenceIndex, pdfDoc }: Props) {
+    39→  const {
+    40→    zoom, annotations, activeTool, selectedAnnotationId, defaults, propertiesOpen,
+    41→  } = useAppStore();
+    42→  const canvasRef = useRef<HTMLCanvasElement>(null);
+    43→  const overlayRef = useRef<HTMLDivElement>(null);
+    44→  const holderRef = useRef<HTMLDivElement>(null);
+    45→  const [visible, setVisible] = useState(sequenceIndex < 2);
+    46→  const [preview, setPreview] = useState<AnyAnnotation | null>(null);
+    47→  const [editingId, setEditingId] = useState<string | null>(null);
+    48→  const drag = useRef<{
+    49→    mode: 'create' | 'move' | 'resize';
+    50→    startX: number;
+    51→    startY: number;
+    52→    orig?: AnyAnnotation;
+    53→    dir?: 'nw' | 'ne' | 'sw' | 'se';
+    54→    points?: Array<{ x: number; y: number }>;
+    55→    draft?: AnyAnnotation | null; // mutable commit source (state mirror may be stale)
+    56→    moved?: boolean;
+    57→  } | null>(null);
+    58→
+    59→  const eff = page.rotation === 90 || page.rotation === 270
+    60→    ? { w: page.height, h: page.width }
+    61→    : { w: page.width, h: page.height };
+    62→  const cssW = Math.round(eff.w * zoom);
+    63→  const cssH = Math.round(eff.h * zoom);
+    64→
+    65→  // lazy visibility
+    66→  useEffect(() => {
+    67→    if (visible || !holderRef.current) return;
+    68→    const io = new IntersectionObserver(
+    69→      (entries) => entries.forEach((e) => e.isIntersecting && setVisible(true)),
+    70→      { root: null, rootMargin: '700px 0px' },
+    71→    );
+    72→    io.observe(holderRef.current);
+    73→    return () => io.disconnect();
+    74→  }, [visible]);
+    75→
+    76→  // Layer 1: PDF render
+    77→  useEffect(() => {
+    78→    if (!visible) return;
+    79→    const canvas = canvasRef.current;
+    80→    if (!canvas) return;
+    81→    if (page.isBlank) {
+    82→      canvas.width = cssW;
+    83→      canvas.height = cssH;
+    84→      canvas.style.width = `${cssW}px`;
+    85→      canvas.style.height = `${cssH}px`;
+    86→      const ctx = canvas.getContext('2d');
+    87→      if (ctx) {
+    88→        ctx.fillStyle = '#ffffff';
+    89→        ctx.fillRect(0, 0, cssW, cssH);
+    90→      }
+    91→      return;
+    92→    }
+    93→    renderPageToCanvas(pdfDoc, {
+    94→      canvas,
+    95→      pageIndex: page.originalIndex,
+    96→      zoom,
+    97→      rotation: page.rotation,
+    98→    }).catch(() => undefined);
+    99→  }, [visible, pdfDoc, page.originalIndex, page.isBlank, page.rotation, zoom, cssW, cssH]);
+   100→
+   101→  const toDisplay = useCallback(
+   102→    (e: { clientX: number; clientY: number }) => {
+   103→      const rect = overlayRef.current!.getBoundingClientRect();
+   104→      return {
+   105→        x: (e.clientX - rect.left) / zoom,
+   106→        y: (e.clientY - rect.top) / zoom,
+   107→      };
+   108→    },
+   109→    [zoom],
+   110→  );
+   111→
+   112→  const pageAnnotations = annotations.filter((a) => a.pageIndex === sequenceIndex);
+   113→  const creating = ['text', 'shape', 'draw', 'highlight', 'underline', 'strikethrough', 'whiteout', 'link', 'formfield', 'sticky'].includes(activeTool);
+   114→
+   115→  // ---------- creation interactions ----------
+   116→
+   117→  const onOverlayPointerDown = (e: React.PointerEvent) => {
+   118→    if (e.button !== 0) return;
+   119→    const pt = toDisplay(e);
+   120→    if (activeTool === 'select') {
+   121→      store.select(null);
+   122→      return;
+   123→    }
+   124→    e.preventDefault();
+   125→    try {
+   126→      (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+   127→    } catch {
+   128→      // synthetic pointers (tests/automation) have no active pointer id
+   129→    }
+   130→    const d = { startX: pt.x, startY: pt.y, mode: 'create' as const, moved: false };
+   131→    drag.current = d;
+   132→
+   133→    if (activeTool === 'draw' || activeTool === 'highlight') {
+   134→      drag.current.points = [pt];
+   135→    }
+   136→    // shape/whiteout preview created on first move; link/formfield/sticky/text on down
+   137→    if (activeTool === 'text') {
+   138→      const ann = store.addAnnotation({
+   139→        type: 'text',
+   140→        pageIndex: sequenceIndex,
+   141→        x: pt.x,
+   142→        y: pt.y,
+   143→        width: Math.max(60, Math.min(220, eff.w - pt.x - 8)),
+   144→        height: defaults.textFontSize * 1.6,
+   145→        text: '',
+   146→        fontSize: defaults.textFontSize,
+   147→        fontFamily: defaults.textFontFamily,
+   148→        color: defaults.textColor,
+   149→        bold: defaults.textBold,
+   150→        italic: defaults.textItalic,
+   151→        align: defaults.textAlign,
+   152→      });
+   153→      setEditingId(ann.id);
+   154→      store.setTool('select', { selectedAnnotationId: ann.id });
+   155→      drag.current = null;
+   156→      return;
+   157→    }
+   158→    if (activeTool === 'link') {
+   159→      const ann = store.addAnnotation({
+   160→        type: 'link',
+   161→        pageIndex: sequenceIndex,
+   162→        x: pt.x,
+   163→        y: pt.y,
+   164→        width: 140,
+   165→        height: 24,
+   166→        url: 'https://',
+   167→      });
+   168→      store.setTool('select');
+   169→      store.openModal('link', ann.id);
+   170→      drag.current = null;
+   171→      return;
+   172→    }
+   173→    if (activeTool === 'formfield') {
+   174→      const n = annotations.filter((a) => a.type === 'formfield').length + 1;
+   175→      const isCheck = defaults.formFieldType === 'checkbox';
+   176→      store.addAnnotation({
+   177→        type: 'formfield',
+   178→        pageIndex: sequenceIndex,
+   179→        x: pt.x,
+   180→        y: pt.y,
+   181→        width: isCheck ? 18 : 150,
+   182→        height: isCheck ? 18 : 24,
+   183→        fieldType: defaults.formFieldType,
+   184→        name: `field_${n}`,
+   185→        value: defaults.formFieldType === 'checkbox' ? false : '',
+   186→        options: defaults.formFieldType === 'dropdown' ? ['Option 1', 'Option 2'] : undefined,
+   187→        fontSize: 12,
+   188→        color: '#111111',
+   189→      });
+   190→      store.setTool('select');
+   191→      drag.current = null;
+   192→      return;
+   193→    }
+   194→    if (activeTool === 'sticky') {
+   195→      const ann = store.addAnnotation({
+   196→        type: 'sticky',
+   197→        pageIndex: sequenceIndex,
+   198→        x: pt.x,
+   199→        y: pt.y,
+   200→        width: 150,
+   201→        height: 100,
+   202→        text: '',
+   203→        color: '#fde68a',
+   204→      });
+   205→      setEditingId(ann.id);
+   206→      store.setTool('select', { selectedAnnotationId: ann.id });
+   207→      drag.current = null;
+   208→      return;
+   209→    }
+   210→    if (activeTool === 'underline' || activeTool === 'strikethrough') {
+   211→      setPreview({
+   212→        id: 'preview',
+   213→        type: 'markup',
+   214→        pageIndex: sequenceIndex,
+   215→        x: pt.x, y: pt.y, width: 0, height: 2,
+   216→        style: activeTool,
+   217→        color: defaults.markupColor,
+   218→        thickness: 2,
+   219→      });
+   220→    }
+   221→  };
+   222→
+   223→  const onOverlayPointerMove = (e: React.PointerEvent) => {
+   224→    const pt = toDisplay(e);
+   225→    setCursor({ x: pt.x, y: pt.y, active: true });
+   226→    const d = drag.current;
+   227→    if (!d) return;
+   228→    if (d.mode !== 'create') return;
+   229→    d.moved = true;
+   230→
+   231→    if (d.points) {
+   232→      // freehand
+   233→      d.points.push(pt);
+   234→      const draft: AnyAnnotation = {
+   235→        id: 'preview',
+   236→        type: 'draw',
+   237→        pageIndex: sequenceIndex,
+   238→        x: 0, y: 0, width: 0, height: 0,
+   239→        tool: activeTool === 'highlight' ? 'highlight' : 'pen',
+   240→        color: activeTool === 'highlight' ? defaults.highlightColor : defaults.drawingColor,
+   241→        strokeWidth: activeTool === 'highlight' ? 14 : defaults.drawingStrokeWidth,
+   242→        points: [...d.points],
+   243→      };
+   244→      d.draft = draft;
+   245→      setPreview(draft);
+   246→      return;
+   247→    }
+   248→
+   249→    const x = Math.min(d.startX, pt.x);
+   250→    const y = Math.min(d.startY, pt.y);
+   251→    const w = Math.abs(pt.x - d.startX);
+   252→    const h = Math.abs(pt.y - d.startY);
+   253→
+   254→    if (activeTool === 'shape') {
+   255→      const draft: AnyAnnotation = {
+   256→        id: 'preview',
+   257→        type: 'shape',
+   258→        pageIndex: sequenceIndex,
+   259→        x: d.startX, y: d.startY,
+   260→        width: pt.x - d.startX,
+   261→        height: pt.y - d.startY,
+   262→        shape: defaults.shapeType,
+   263→        strokeColor: defaults.shapeStrokeColor,
+   264→        strokeWidth: defaults.shapeStrokeWidth,
+   265→        fillColor: defaults.shapeFillColor,
+   266→        opacity: 1,
+   267→      };
+   268→      d.draft = draft;
+   269→      setPreview(draft);
+   270→    } else if (activeTool === 'whiteout') {
+   271→      const draft: AnyAnnotation = { id: 'preview', type: 'whiteout', pageIndex: sequenceIndex, x, y, width: w, height: h };
+   272→      d.draft = draft;
+   273→      setPreview(draft);
+   274→    } else if (activeTool === 'underline' || activeTool === 'strikethrough') {
+   275→      const draft: AnyAnnotation = {
+   276→        id: 'preview',
+   277→        type: 'markup',
+   278→        pageIndex: sequenceIndex,
+   279→        x: d.startX, y: d.startY,
+   280→        width: pt.x - d.startX, height: 2,
+   281→        style: activeTool,
+   282→        color: defaults.markupColor,
+   283→        thickness: 2,
+   284→      };
+   285→      d.draft = draft;
+   286→      setPreview(draft);
+   287→    }
+   288→  };
+   289→
+   290→  const onOverlayPointerUp = () => {
+   291→    const d = drag.current;
+   292→    drag.current = null;
+   293→    setPreview(null);
+   294→    if (!d || d.mode !== 'create' || !d.draft) return;
+   295→    const p = d.draft;
+   296→    if (p.type === 'shape' && (Math.abs(p.width) < MIN_SIZE || Math.abs(p.height) < MIN_SIZE) && p.shape !== 'line' && p.shape !== 'arrow') return;
+   297→    if (p.type === 'whiteout' && (p.width < MIN_SIZE || p.height < MIN_SIZE)) return;
+   298→    if (p.type === 'markup' && Math.abs(p.width) < MIN_SIZE) return;
+   299→    if (p.type === 'draw') {
+   300→      if (p.points!.length < 2) return;
+   301→      const { id: _drop, ...rest } = p;
+   302→      void _drop;
+   303→      store.addAnnotation(rest);
+   304→      return;
+   305→    }
+   306→    const { id: _drop2, ...rest2 } = p;
+   307→    void _drop2;
+   308→    store.addAnnotation(rest2);
+   309→    if (p.type === 'shape') logAction('add', `shape:${p.shape}`);
+   310→  };
+   311→
+   312→  // ---------- move / resize ----------
+   313→
+   314→  const beginMove = (e: React.PointerEvent, ann: AnyAnnotation) => {
+   315→    if (activeTool !== 'select' || e.button !== 0) return;
+   316→    const target = e.target as HTMLElement;
+   317→    if (target.closest('input, textarea, select, [data-no-drag]')) return;
+   318→    e.stopPropagation();
+   319→    store.select(ann.id);
+   320→    const pt = toDisplay(e);
+   321→    drag.current = { mode: 'move', startX: pt.x, startY: pt.y, orig: { ...ann } };
+   322→    try {
+   323→      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+   324→    } catch {
+   325→      // synthetic pointers
+   326→    }
+   327→  };
+   328→
+   329→  const beginResize = (e: React.PointerEvent, ann: AnyAnnotation, dir: 'nw' | 'ne' | 'sw' | 'se') => {
+   330→    e.stopPropagation();
+   331→    const pt = toDisplay(e);
+   332→    drag.current = { mode: 'resize', startX: pt.x, startY: pt.y, orig: { ...ann }, dir };
+   333→    try {
+   334→      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+   335→    } catch {
+   336→      // synthetic pointers
+   337→    }
+   338→  };
+   339→
+   340→  const onMovePointerMove = (e: React.PointerEvent) => {
+   341→    const d = drag.current;
+   342→    if (!d || !d.orig) return;
+   343→    const pt = toDisplay(e);
+   344→    if (d.mode === 'move') {
+   345→      const dx = pt.x - d.startX;
+   346→      const dy = pt.y - d.startY;
+   347→      if (Math.abs(dx) + Math.abs(dy) > 2) d.moved = true;
+   348→      store.updateAnnotationLive(d.orig.id, {
+   349→        x: d.orig.x + dx,
+   350→        y: d.orig.y + dy,
+   351→        ...(d.orig.type === 'draw'
+   352→          ? {
+   353→              points: d.orig.points.map((q) => ({
+   354→                x: q.x + dx,
+   355→                y: q.y + dy,
+   356→              })),
+   357→            }
+   358→          : {}),
+   359→      } as Partial<AnyAnnotation>);
+   360→    } else if (d.mode === 'resize') {
+   361→      const dx = pt.x - d.startX;
+   362→      const dy = pt.y - d.startY;
+   363→      const o = d.orig;
+   364→      let { x, y, width, height } = o;
+   365→      if (d.dir === 'se') {
+   366→        width = o.width + dx;
+   367→        height = o.height + dy;
+   368→      } else if (d.dir === 'sw') {
+   369→        x = o.x + dx;
+   370→        width = o.width - dx;
+   371→        height = o.height + dy;
+   372→      } else if (d.dir === 'ne') {
+   373→        y = o.y + dy;
+   374→        width = o.width + dx;
+   375→        height = o.height - dy;
+   376→      } else {
+   377→        x = o.x + dx;
+   378→        y = o.y + dy;
+   379→        width = o.width - dx;
+   380→        height = o.height - dy;
+   381→      }
+   382→      store.updateAnnotationLive(o.id, { x, y, width, height } as Partial<AnyAnnotation>);
+   383→    }
+   384→  };
+   385→
+   386→  const endMove = () => {
+   387→    const d = drag.current;
+   388→    drag.current = null;
+   389→    if (d && d.moved) store.commitAnnotationHistory();
+   390→  };
+   391→
+   392→  // ---------- annotation element ----------
+   393→
+   394→  const renderAnnotation = (ann: AnyAnnotation, idx: number) => {
+   395→    const selected = ann.id === selectedAnnotationId;
+   396→    const interactive = activeTool === 'select';
+   397→    const bbox = selBbox(ann);
+   398→    const common: React.CSSProperties = {
+   399→      left: bbox.x * zoom,
+   400→      top: bbox.y * zoom,
+   401→      width: Math.max(1, bbox.w * zoom),
+   402→      height: Math.max(1, bbox.h * zoom),
+   403→      zIndex: idx + 1,
+   404→    };
+   405→
+   406→    let inner: React.ReactNode = null;
+   407→
+   408→    if (ann.type === 'text') {
+   409→      const isEditing = editingId === ann.id;
+   410→      inner = (
+   411→        <div
+   412→          className={`ann-text ${isEditing ? 'editing' : ''}`}
+   413→          style={{
+   414→            fontFamily: FONT_FAMILY_CSS[ann.fontFamily],
+   415→            fontSize: ann.fontSize * zoom,
+   416→            color: ann.color,
+   417→            fontWeight: ann.bold ? 700 : 400,
+   418→            fontStyle: ann.italic ? 'italic' : 'normal',
+   419→            textAlign: ann.align,
+   420→            minHeight: ann.fontSize * 1.35 * zoom,
+   421→            lineHeight: 1.25,
+   422→            transform: 'translateY(-15%)',
+   423→          }}
+   424→          contentEditable={isEditing}
+   425→          suppressContentEditableWarning
+   426→          ref={(el) => {
+   427→            if (el && isEditing && !el.dataset.focused) {
+   428→              el.dataset.focused = '1';
+   429→              el.focus();
+   430→              placeCaretEnd(el);
+   431→            }
+   432→            if (el && !isEditing) delete el.dataset.focused;
+   433→          }}
+   434→          onInput={(e) =>
+   435→            store.updateAnnotationLive(ann.id, {
+   436→              text: (e.currentTarget as HTMLDivElement).innerText.replace(/\n$/, ''),
+   437→            } as Partial<AnyAnnotation>)
+   438→          }
+   439→          onBlur={(e) => {
+   440→            const text = (e.currentTarget as HTMLDivElement).innerText.replace(/\n$/, '');
+   441→            setEditingId(null);
+   442→            if (!text.trim()) store.deleteAnnotation(ann.id);
+   443→            else store.commitAnnotationHistory();
+   444→          }}
+   445→          onKeyDown={(e) => {
+   446→            if (e.key === 'Escape') (e.currentTarget as HTMLDivElement).blur();
+   447→            e.stopPropagation();
+   448→          }}
+   449→        >
+   450→          {ann.text}
+   451→        </div>
+   452→      );
+   453→    } else if (ann.type === 'shape') {
+   454→      const W = bbox.w * zoom;
+   455→      const H = bbox.h * zoom;
+   456→      const sw = ann.strokeWidth * zoom;
+   457→      const stroke = ann.strokeColor;
+   458→      const flipX = ann.width < 0;
+   459→      const flipY = ann.height < 0;
+   460→      inner = (
+   461→        <svg className="ann-shape-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+   462→          {ann.shape === 'rectangle' && (
+   463→            <rect
+   464→              x={sw / 2} y={sw / 2}
+   465→              width={Math.max(0, W - sw)} height={Math.max(0, H - sw)}
+   466→              fill={ann.fillColor === 'transparent' ? 'none' : ann.fillColor}
+   467→              fillOpacity={ann.opacity}
+   468→              stroke={sw > 0 ? stroke : 'none'}
+   469→              strokeWidth={sw}
+   470→              rx={2}
+   471→            />
+   472→          )}
+   473→          {ann.shape === 'ellipse' && (
+   474→            <ellipse
+   475→              cx={W / 2} cy={H / 2}
+   476→              rx={Math.max(1, W / 2 - sw / 2)} ry={Math.max(1, H / 2 - sw / 2)}
+   477→              fill={ann.fillColor === 'transparent' ? 'none' : ann.fillColor}
+   478→              fillOpacity={ann.opacity}
+   479→              stroke={sw > 0 ? stroke : 'none'}
+   480→              strokeWidth={sw}
+   481→            />
+   482→          )}
+   483→          {(ann.shape === 'line' || ann.shape === 'arrow') && (() => {
+   484→            const x1 = flipX ? W : 0;
+   485→            const y1 = flipY ? H : 0;
+   486→            const x2 = flipX ? 0 : W;
+   487→            const y2 = flipY ? 0 : H;
+   488→            return (
+   489→              <>
+   490→                <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={stroke} strokeWidth={sw} strokeLinecap="round" />
+   491→                {ann.shape === 'arrow' && (() => {
+   492→                  const ang = Math.atan2(y2 - y1, x2 - x1);
+   493→                  const head = Math.max(10, sw * 4);
+   494→                  const s = Math.PI / 7;
+   495→                  return (
+   496→                    <>
+   497→                      <line x1={x2} y1={y2} x2={x2 + head * Math.cos(ang + Math.PI - s)} y2={y2 + head * Math.sin(ang + Math.PI - s)} stroke={stroke} strokeWidth={sw} strokeLinecap="round" />
+   498→                      <line x1={x2} y1={y2} x2={x2 + head * Math.cos(ang + Math.PI + s)} y2={y2 + head * Math.sin(ang + Math.PI + s)} stroke={stroke} strokeWidth={sw} strokeLinecap="round" />
+   499→                    </>
+   500→                  );
+   501→                })()}
+   502→              </>
+   503→            );
+   504→          })()}
+   505→        </svg>
+   506→      );
+   507→    } else if (ann.type === 'draw') {
+   508→      const xs = ann.points.map((p) => p.x);
+   509→      const ys = ann.points.map((p) => p.y);
+   510→      const minX = Math.min(...xs);
+   511→      const minY = Math.min(...ys);
+   512→      const maxX = Math.max(...xs);
+   513→      const maxY = Math.max(...ys);
+   514→      const isHl = ann.tool === 'highlight';
+   515→      const pad = (ann.strokeWidth * zoom) / 2 + 2;
+   516→      const w = (maxX - minX) * zoom + pad * 2;
+   517→      const h = (maxY - minY) * zoom + pad * 2;
+   518→      Object.assign(common, {
+   519→        left: (minX - pad / zoom) * zoom,
+   520→        top: (minY - pad / zoom) * zoom,
+   521→        width: w,
+   522→        height: h,
+   523→        pointerEvents: 'none' as const,
+   524→      });
+   525→      inner = (
+   526→        <svg
+   527→          className="ann-shape-svg"
+   528→          viewBox={`0 0 ${w} ${h}`}
+   529→          style={{ width: w, height: h, mixBlendMode: isHl ? 'multiply' : undefined }}
+   530→        >
+   531→          <polyline
+   532→            points={ann.points.map((p) => `${(p.x - minX) * zoom + pad},${(p.y - minY) * zoom + pad}`).join(' ')}
+   533→            fill="none"
+   534→            stroke={ann.color}
+   535→            strokeWidth={ann.strokeWidth * zoom}
+   536→            strokeOpacity={isHl ? 0.4 : 1}
+   537→            strokeLinecap="round"
+   538→            strokeLinejoin="round"
+   539→          />
+   540→        </svg>
+   541→      );
+   542→    } else if (ann.type === 'markup') {
+   543→      const y = ann.style === 'underline' ? bbox.h - ann.thickness / 2 : bbox.h / 2;
+   544→      inner = (
+   545→        <svg className="ann-shape-svg" viewBox={`0 0 ${common.width} ${common.height}`} preserveAspectRatio="none" style={{ mixBlendMode: 'multiply' }}>
+   546→          <line x1={0} y1={y * zoom} x2={common.width} y2={y * zoom} stroke={ann.color} strokeWidth={Math.max(1.5, ann.thickness * zoom)} strokeLinecap="round" />
+   547→        </svg>
+   548→      );
+   549→    } else if (ann.type === 'whiteout') {
+   550→      inner = <div className="ann-whiteout" />;
+   551→    } else if (ann.type === 'image' || ann.type === 'signature') {
+   552→      inner = <img className="ann-img" src={ann.dataUrl} alt={ann.type === 'signature' ? 'Signature' : 'Image'} draggable={false} />;
+   553→    } else if (ann.type === 'link') {
+   554→      inner = (
+   555→        <div
+   556→          className="ann-link"
+   557→          onDoubleClick={() => window.open(ann.url, '_blank', 'noopener')}
+   558→          title={`${ann.url} — double-click to open`}
+   559→        >
+   560→          <Link2 size={13} />
+   561→        </div>
+   562→      );
+   563→    } else if (ann.type === 'formfield') {
+   564→      if (ann.fieldType === 'checkbox') {
+   565→        inner = (
+   566→          <input
+   567→            type="checkbox"
+   568→            className="ann-formfield"
+   569→            checked={ann.value === true}
+   570→            onChange={(e) => store.updateAnnotation(ann.id, { value: e.target.checked } as Partial<AnyAnnotation>)}
+   571→            onPointerDown={(e) => e.stopPropagation()}
+   572→            aria-label={ann.name}
+   573→          />
+   574→        );
+   575→      } else if (ann.fieldType === 'dropdown') {
+   576→        inner = (
+   577→          <select
+   578→            className="ann-formfield"
+   579→            value={String(ann.value ?? '')}
+   580→            onChange={(e) => store.updateAnnotation(ann.id, { value: e.target.value } as Partial<AnyAnnotation>)}
+   581→            onPointerDown={(e) => e.stopPropagation()}
+   582→            aria-label={ann.name}
+   583→          >
+   584→            {(ann.options ?? []).map((o) => (
+   585→              <option key={o} value={o}>{o}</option>
+   586→            ))}
+   587→          </select>
+   588→        );
+   589→      } else {
+   590→        inner = (
+   591→          <input
+   592→            type="text"
+   593→            className="ann-formfield"
+   594→            value={String(ann.value ?? '')}
+   595→            placeholder={selected ? 'Field value…' : ann.name}
+   596→            onChange={(e) => store.updateAnnotationLive(ann.id, { value: e.target.value } as Partial<AnyAnnotation>)}
+   597→            onBlur={() => store.commitAnnotationHistory()}
+   598→            onPointerDown={(e) => e.stopPropagation()}
+   599→            onKeyDown={(e) => e.stopPropagation()}
+   600→            aria-label={ann.name}
+   601→          />
+   602→        );
+   603→      }
+   604→    } else if (ann.type === 'sticky') {
+   605→      inner =
+   606→        editingId === ann.id ? (
+   607→          <textarea
+   608→            className="pe-scroll"
+   609→            defaultValue={ann.text}
+   610→            autoFocus
+   611→            onBlur={(e) => {
+   612→              const text = e.currentTarget.value;
+   613→              setEditingId(null);
+   614→              store.updateAnnotation(ann.id, { text } as Partial<AnyAnnotation>);
+   615→            }}
+   616→            onKeyDown={(e) => {
+   617→              if (e.key === 'Escape') (e.currentTarget as HTMLTextAreaElement).blur();
+   618→              e.stopPropagation();
+   619→            }}
+   620→          />
+   621→        ) : (
+   622→          <div style={{ whiteSpace: 'pre-wrap', color: '#43330a', fontFamily: 'inherit' }}>
+   623→            {ann.text || <span style={{ opacity: 0.5 }}>Click to add note…</span>}
+   624→          </div>
+   625→        );
+   626→    }
+   627→
+   628→    return (
+   629→      <div
+   630→        key={ann.id}
+   631→        className={`ann ${interactive ? 'selectable' : ''} ${selected ? 'selected' : ''}`}
+   632→        style={common}
+   633→        onPointerDown={(e) => beginMove(e, ann)}
+   634→        onPointerMove={onMovePointerMove}
+   635→        onPointerUp={endMove}
+   636→        onDoubleClick={() => {
+   637→          if (ann.type === 'text') setEditingId(ann.id);
+   638→          if (ann.type === 'sticky') setEditingId(ann.id);
+   639→          if (ann.type === 'link') window.open(ann.url, '_blank', 'noopener');
+   640→          if (ann.type === 'formfield') store.openModal('link', ann.id);
+   641→        }}
+   642→      >
+   643→        {inner}
+   644→        {selected && interactive && (
+   645→          <>
+   646→            {(['nw', 'ne', 'sw', 'se'] as const).map((dir) => (
+   647→              <div
+   648→                key={dir}
+   649→                className={`handle ${dir}`}
+   650→                onPointerDown={(e) => beginResize(e, ann, dir)}
+   651→                onPointerMove={onMovePointerMove}
+   652→                onPointerUp={endMove}
+   653→              />
+   654→            ))}
+   655→          </>
+   656→        )}
+   657→      </div>
+   658→    );
+   659→  };
+   660→  void propertiesOpen;
+   661→  const creatingTool = creating && activeTool !== 'select';
+   662→
+   663→  return (
+   664→    <div className="page-wrap" ref={holderRef} data-page={sequenceIndex}>
+   665→      <canvas ref={canvasRef} style={{ width: cssW, height: cssH }} />
+   666→      <div
+   667→        ref={overlayRef}
+   668→        className={`annotation-layer ${creatingTool ? 'creating' : ''}`}
+   669→        style={{ width: cssW, height: cssH, pointerEvents: creatingTool || activeTool === 'select' ? 'auto' : 'none' }}
+   670→        onPointerDown={onOverlayPointerDown}
+   671→        onPointerMove={onOverlayPointerMove}
+   672→        onPointerUp={onOverlayPointerUp}
+   673→        onPointerLeave={() => setCursor({ x: 0, y: 0, active: false })}
+   674→      >
+   675→        {pageAnnotations.map(renderAnnotation)}
+   676→        {preview && (
+   677→          <div
+   678→            className="ann"
+   679→            style={{
+   680→              left: Math.min(preview.x, preview.x + preview.width) * zoom,
+   681→              top: Math.min(preview.y, preview.y + preview.height) * zoom,
+   682→              width: Math.abs(preview.width) * zoom,
+   683→              height: Math.max(2, Math.abs(preview.height)) * zoom,
+   684→              pointerEvents: 'none',
+   685→              zIndex: 999,
+   686→            }}
+   687→          >
+   688→            {preview.type === 'whiteout' && <div className="ann-whiteout" style={{ opacity: 0.85 }} />}
+   689→            {preview.type === 'shape' && (() => {
+   690→              if (preview.shape === 'line' || preview.shape === 'arrow') {
+   691→                const W = Math.abs(preview.width) * zoom;
+   692→                const H = Math.max(2, Math.abs(preview.height)) * zoom;
+   693→                const x1 = preview.width < 0 ? W : 0;
+   694→                const y1 = preview.height < 0 ? H : 0;
+   695→                const x2 = preview.width < 0 ? 0 : W;
+   696→                const y2 = preview.height < 0 ? 0 : H;
+   697→                return (
+   698→                  <svg className="ann-shape-svg" viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: '100%' }}>
+   699→                    <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={defaults.shapeStrokeColor} strokeWidth={defaults.shapeStrokeWidth * zoom} strokeLinecap="round" />
+   700→                  </svg>
+   701→                );
+   702→              }
+   703→              return (
+   704→                <div
+   705→                  style={{
+   706→                    width: '100%', height: '100%',
+   707→                    border: `${defaults.shapeStrokeWidth}px solid ${defaults.shapeStrokeColor}`,
+   708→                    background: defaults.shapeFillColor === 'transparent' ? 'transparent' : defaults.shapeFillColor,
+   709→                    borderRadius: defaults.shapeType === 'ellipse' ? '50%' : 2,
+   710→                    pointerEvents: 'none',
+   711→                  }}
+   712→                />
+   713→              );
+   714→            })()}
+   715→            {preview.type === 'markup' && (
+   716→              <div style={{ width: '100%', height: 2, background: defaults.markupColor, marginTop: 0 }} />
+   717→            )}
+   718→          </div>
+   719→        )}
+   720→      </div>
+   721→    </div>
+   722→  );
+   723→}
+   724→
+   725→function placeCaretEnd(el: HTMLElement) {
+   726→  const range = document.createRange();
+   727→  range.selectNodeContents(el);
+   728→  range.collapse(false);
+   729→  const sel = window.getSelection();
+   730→  sel?.removeAllRanges();
+   731→  sel?.addRange(range);
+   732→}
+   733→

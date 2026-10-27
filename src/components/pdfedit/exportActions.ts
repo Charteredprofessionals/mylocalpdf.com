@@ -1,0 +1,277 @@
+'use client';
+
+// Export / save actions shared by toolbar + keyboard shortcuts.
+
+import { store } from '@/state/store';
+import { exportModifiedPdf, rasterizeToPdfBytes } from '@/engine/pdfExporter';
+import { renderPageToDataUrl } from '@/engine/pdfRenderer';
+import { triggerAutoDownload } from '@/engine/storage';
+import { logAction } from '@/engine/audit';
+
+export async function savePdfNow(): Promise<void> {
+  const s = store.getSnapshot();
+  if (!s.docLoaded) return;
+  store.setSaving(true);
+  try {
+    const bytes = await exportModifiedPdf({
+      fileName: s.fileName,
+      sourceBytes: s.fileBytes,
+      pages: s.pages,
+      annotations: s.annotations,
+      bates: s.bates ?? undefined,
+      watermark: s.watermark ?? undefined,
+      headerFooter: s.headerFooter ?? undefined,
+      flattenForms: s.flattenForms,
+    });
+    const base = s.fileName.replace(/\.pdf$/i, '') || 'document';
+    triggerAutoDownload(`${base}-edited.pdf`, bytes as unknown as BlobPart, 'application/pdf');
+    store.toast('PDF exported — check your downloads');
+  } catch (error) {
+    store.toast(`Export failed: ${error instanceof Error ? error.message : 'unknown'}`);
+  } finally {
+    store.setSaving(false);
+  }
+}
+
+export async function exportPagesToImages(format: 'png' | 'jpeg' = 'png'): Promise<void> {
+  const s = store.getSnapshot();
+  if (!s.docLoaded || !s.pdfDoc) return;
+  const task = { id: `img-${Date.now()}`, label: `Exporting ${format.toUpperCase()} images`, progress: 0, startedAt: Date.now() };
+  store.setBackgroundTask(task);
+  try {
+    const { default: JSZip } = await import('jszip');
+    const zip = new JSZip();
+    const base = s.fileName.replace(/\.pdf$/i, '') || 'page';
+    const ext = format === 'png' ? 'png' : 'jpg';
+    for (let i = 0; i < s.pages.length; i++) {
+      const page = s.pages[i];
+      const source = page.isBlank ? -1 : page.originalIndex;
+      const eff = page.rotation === 90 || page.rotation === 270 ? { w: page.height, h: page.width } : { w: page.width, h: page.height };
+      const canvas = document.createElement('canvas');
+      canvas.width = eff.w * 2;
+      canvas.height = eff.h * 2;
+      const ctx = canvas.getContext('2d');
+      // JPEG has no alpha — every page needs an opaque white background
+      if (ctx && format === 'jpeg') {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      if (source < 0) {
+        // blank page stays a white canvas
+      } else {
+        const dataUrl = await renderPageToDataUrl(s.pdfDoc, source, page.rotation, page.width * 2);
+        const img = new Image();
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = reject;
+          img.src = dataUrl;
+        });
+        ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
+      }
+      const out = canvas.toDataURL(format === 'png' ? 'image/png' : 'image/jpeg', 0.9);
+      zip.file(`${base}-page-${String(i + 1).padStart(3, '0')}.${ext}`, out.split(',')[1], { base64: true });
+      store.updateBackgroundTaskProgress(task.id, (i + 1) / s.pages.length);
+    }
+    const blob = await zip.generateAsync({ type: 'blob' });
+    triggerAutoDownload(`${base}-${ext}-images.zip`, blob, 'application/zip');
+    store.toast(`Pages exported as ${format.toUpperCase()} (zip)`);
+    logAction('export-images', base, `${s.pages.length} pages ${ext}`);
+  } catch (error) {
+    store.toast(`Image export failed: ${error instanceof Error ? error.message : 'unknown'}`);
+  } finally {
+    store.setBackgroundTask(null);
+  }
+}
+
+export async function extractAllTextToTxt(): Promise<void> {
+  const s = store.getSnapshot();
+  if (!s.pdfDoc) return;
+  try {
+    const { extractPageText } = await import('@/engine/pdfRenderer');
+    const parts: string[] = [];
+    for (let i = 0; i < s.pages.length; i++) {
+      const source = s.pages[i].isBlank ? -1 : s.pages[i].originalIndex;
+      parts.push(`----- Page ${i + 1} -----\n`);
+      if (source >= 0) parts.push(await extractPageText(s.pdfDoc, source));
+      parts.push('\n\n');
+    }
+    const base = s.fileName.replace(/\.pdf$/i, '') || 'document';
+    triggerAutoDownload(`${base}-text.txt`, parts.join(''), 'text/plain');
+    store.toast('Text extracted');
+    logAction('extract-text', base);
+  } catch {
+    store.toast('Text extraction failed');
+  }
+}
+
+async function collectPageText(): Promise<string[]> {
+  const s = store.getSnapshot();
+  const { extractPageText } = await import('@/engine/pdfRenderer');
+  const out: string[] = [];
+  for (let i = 0; i < s.pages.length; i++) {
+    const source = s.pages[i].isBlank ? -1 : s.pages[i].originalIndex;
+    out.push(source >= 0 ? await extractPageText(s.pdfDoc!, source) : '');
+  }
+  return out;
+}
+
+/** PDF → Markdown: page headings + text layer. Honest simple structure. */
+export async function extractToMarkdown(): Promise<void> {
+  const s = store.getSnapshot();
+  if (!s.pdfDoc) return;
+  try {
+    const texts = await collectPageText();
+    const title = s.fileName.replace(/\.pdf$/i, '') || 'Document';
+    const parts: string[] = [`# ${title}\n`];
+    texts.forEach((t, i) => {
+      parts.push(`\n## Page ${i + 1}\n\n${t.trim() || '*(no text layer on this page)*'}\n`);
+    });
+    const base = title;
+    triggerAutoDownload(`${base}.md`, parts.join(''), 'text/markdown');
+    store.toast('Markdown exported');
+    logAction('export-markdown', base);
+  } catch {
+    store.toast('Markdown export failed');
+  }
+}
+
+/** Escape text for the RTF body (\, {, } and non-ASCII as \uN). */
+function rtfEscape(s: string): string {
+  let out = '';
+  for (const ch of s) {
+    const code = ch.codePointAt(0) ?? 63;
+    if (ch === '\\' || ch === '{' || ch === '}') out += `\\${ch}`;
+    else if (code > 0xff) out += `\\u${code > 32767 ? code - 65536 : code}?`;
+    else out += ch;
+  }
+  return out;
+}
+
+/** PDF → RTF: plain text in a minimal RTF wrapper (no styling reconstruction). */
+export async function extractToRtf(): Promise<void> {
+  const s = store.getSnapshot();
+  if (!s.pdfDoc) return;
+  try {
+    const texts = await collectPageText();
+    const body: string[] = [];
+    texts.forEach((t, i) => {
+      const escaped = rtfEscape(t).replace(/\n/g, '\\par\n');
+      body.push(`\\pard\\f0\\fs22 Page ${i + 1}\\par\\par\n${escaped || '(empty page)'}\\par\\page`);
+    });
+    const rtf = `{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Helvetica;}}\n${body.join('\n')}\n}`;
+    const base = s.fileName.replace(/\.pdf$/i, '') || 'document';
+    triggerAutoDownload(`${base}.rtf`, rtf, 'application/rtf');
+    store.toast('Rich text (RTF) exported');
+    logAction('export-rtf', base);
+  } catch {
+    store.toast('RTF export failed');
+  }
+}
+
+/**
+ * Unlock helper — rebuilds the opened (password-unlocked) document as a NEW
+ * unencrypted PDF and downloads it. Rasterize-based: pdf.js decrypts for
+ * rendering, so the rebuilt copy has no password but no text layer either.
+ * Honest labeling in the toolbar hint.
+ */
+export async function rebuildDecryptedCopy(): Promise<void> {
+  const s = store.getSnapshot();
+  if (!s.pdfDoc || !s.docLoaded) return;
+  const task = { id: `unlock-${Date.now()}`, label: 'Rebuilding decrypted copy', progress: 0, startedAt: Date.now() };
+  store.setBackgroundTask(task);
+  try {
+    const bytes = await rasterizeToPdfBytes(s.pdfDoc, s.pages, { dpi: 150, jpegQuality: 0.85 });
+    const base = s.fileName.replace(/\.pdf$/i, '') || 'document';
+    triggerAutoDownload(`${base}-unlocked.pdf`, bytes as unknown as BlobPart, 'application/pdf');
+    store.toast('Decrypted copy downloading (rasterized — text not selectable)');
+    logAction('unlock-rebuild', s.fileName, `${s.pages.length} pages`);
+  } catch (error) {
+    store.toast(`Rebuild failed: ${error instanceof Error ? error.message : 'unknown'}`);
+  } finally {
+    store.setBackgroundTask(null);
+  }
+}
+
+export const EXPORT_TOOLBAR_IDS = ['save', 'images', 'text'] as const;
+
+/* ------------------- office conversion (reference engines) ------------------- */
+
+function pageInfosOf(s: ReturnType<typeof store.getSnapshot>) {
+  return s.pages.map((p) => ({
+    originalIndex: p.originalIndex,
+    rotation: p.rotation,
+    isBlank: p.isBlank,
+  }));
+}
+
+/** PDF → Word (.docx). Scanned pages are OCR-recognized automatically. */
+export async function convertToDocx(): Promise<void> {
+  const s = store.getSnapshot();
+  if (!s.pdfDoc || !s.docLoaded) return;
+  const task = { id: `docx-${Date.now()}`, label: 'Converting to Word (.docx)', progress: 0, startedAt: Date.now() };
+  store.setBackgroundTask(task);
+  try {
+    const { convertPdfToDocx } = await import('@/engine/office/pdfToDocx');
+    const bytes = await convertPdfToDocx(s.pdfDoc, pageInfosOf(s), {
+      onProgress: (p, status) => {
+        store.updateBackgroundTaskProgress(task.id, p);
+        store.setBackgroundTask({ ...task, progress: p, label: `Word: ${status}` });
+      },
+    });
+    const base = s.fileName.replace(/\.pdf$/i, '') || 'document';
+    triggerAutoDownload(`${base}.docx`, bytes as unknown as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    store.toast('Word document exported (.docx)');
+    logAction('convert-docx', s.fileName, `${s.pages.length} pages`);
+  } catch (error) {
+    store.toast(`Word conversion failed: ${error instanceof Error ? error.message : 'unknown'}`);
+    logAction('convert-docx-error', s.fileName, error instanceof Error ? error.message : String(error));
+  } finally {
+    store.setBackgroundTask(null);
+  }
+}
+
+/** PDF → EPUB 3.0 e-book. Scanned pages are OCR-recognized automatically. */
+export async function convertToEpub(): Promise<void> {
+  const s = store.getSnapshot();
+  if (!s.pdfDoc || !s.docLoaded) return;
+  const task = { id: `epub-${Date.now()}`, label: 'Converting to EPUB', progress: 0, startedAt: Date.now() };
+  store.setBackgroundTask(task);
+  try {
+    const { convertPdfToEpub } = await import('@/engine/office/pdfToEpub');
+    const bytes = await convertPdfToEpub(s.pdfDoc, pageInfosOf(s), {
+      bookTitle: s.fileName.replace(/\.pdf$/i, '') || 'Untitled Book',
+      onProgress: (p, status) => {
+        store.setBackgroundTask({ ...task, progress: p, label: `EPUB: ${status}` });
+      },
+    });
+    const base = s.fileName.replace(/\.pdf$/i, '') || 'book';
+    triggerAutoDownload(`${base}.epub`, bytes as unknown as BlobPart, 'application/epub+zip');
+    store.toast('EPUB e-book exported');
+    logAction('convert-epub', s.fileName, `${s.pages.length} pages`);
+  } catch (error) {
+    store.toast(`EPUB conversion failed: ${error instanceof Error ? error.message : 'unknown'}`);
+    logAction('convert-epub-error', s.fileName, error instanceof Error ? error.message : String(error));
+  } finally {
+    store.setBackgroundTask(null);
+  }
+}
+
+/** PDF/A-1b archival preflight — runs in-place, reports via toast. */
+export async function checkPdfACompliance(): Promise<void> {
+  const s = store.getSnapshot();
+  if (!s.fileBytes || !s.docLoaded) return;
+  const task = { id: `preflight-${Date.now()}`, label: 'Running PDF/A preflight', progress: -1, startedAt: Date.now() };
+  store.setBackgroundTask(task);
+  try {
+    const { runPdfAPreflight } = await import('@/engine/office/preflight');
+    const report = await runPdfAPreflight(s.fileBytes);
+    store.setBackgroundTask(null);
+    store.openModal('preflight');
+    // report handed to the modal via store.linkTargetId-free channel:
+    (window as unknown as Record<string, unknown>).__pdfeditPreflight = report;
+    logAction('preflight-pdfa', s.fileName, report.isPdfA1bCompliant ? 'compliant' : `issues: ${report.issues.length}`);
+  } catch (error) {
+    store.setBackgroundTask(null);
+    store.toast(`Preflight failed: ${error instanceof Error ? error.message : 'unknown'}`);
+  }
+}

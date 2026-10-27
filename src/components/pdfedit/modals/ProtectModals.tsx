@@ -1,0 +1,591 @@
+'use client';
+
+// Protect & output modals: Watermark, Bates numbering, Link URL, Extract text (+ opt-in OCR).
+
+import { useRef, useState } from 'react';
+import { Download, Sparkles } from 'lucide-react';
+import type { Worker as OcrWorker } from 'tesseract.js';
+import { store } from '@/state/store';
+import { Modal } from './Modal';
+import { isSafeLinkUrl } from '@/engine/sanitize';
+import { extractPageText, renderPageToDataUrl } from '@/engine/pdfRenderer';
+import { triggerAutoDownload } from '@/engine/storage';
+import { logAction } from '@/engine/audit';
+import { loadImageFromUrl, preprocessImageForOcr, type OcrPreprocessStats } from '@/engine/ocrEngine';
+
+/* --------------------------- Watermark --------------------------- */
+
+export function WatermarkModal() {
+  const { watermark } = store.getSnapshot();
+  const [text, setText] = useState(watermark?.text ?? 'CONFIDENTIAL');
+  const [fontSize, setFontSize] = useState(watermark?.fontSize ?? 56);
+  const [color, setColor] = useState(watermark?.color ?? '#ef4444');
+  const [opacity, setOpacity] = useState(watermark?.opacity ?? 0.18);
+  const [rotation, setRotation] = useState(watermark?.rotation ?? -45);
+
+  return (
+    <Modal
+      title="Watermark (applied on export)"
+      onClose={() => store.closeModal()}
+      footer={
+        <>
+          {watermark && (
+            <button
+              className="btn danger"
+              onClick={() => {
+                store.setWatermark(null);
+                store.closeModal();
+                store.toast('Watermark removed');
+              }}
+            >
+              Remove
+            </button>
+          )}
+          <button className="btn" onClick={() => store.closeModal()}>Cancel</button>
+          <button
+            className="btn primary"
+            disabled={!text.trim()}
+            onClick={() => {
+              store.setWatermark({ text, fontSize, color, opacity, rotation });
+              store.closeModal();
+              store.toast('Watermark configured — applied when you Save PDF');
+            }}
+          >
+            Apply watermark
+          </button>
+        </>
+      }
+    >
+      <div className="field">
+        <label className="field-label">Text</label>
+        <input className="pe-input" value={text} onChange={(e) => setText(e.target.value)} aria-label="Watermark text" />
+      </div>
+      <div className="prop-row">
+        <label>Font size</label>
+        <input type="number" className="pe-input pe-number" min={10} max={140} value={fontSize} onChange={(e) => setFontSize(Number(e.target.value) || 48)} />
+      </div>
+      <div className="prop-row">
+        <label>Color</label>
+        <input type="color" value={color} onChange={(e) => setColor(e.target.value)} aria-label="Watermark color" />
+      </div>
+      <div className="field">
+        <label className="field-label">Opacity — {Math.round(opacity * 100)}%</label>
+        <input type="range" min={0.05} max={0.6} step={0.01} value={opacity} onChange={(e) => setOpacity(Number(e.target.value))} />
+      </div>
+      <div className="field">
+        <label className="field-label">Rotation — {rotation}°</label>
+        <input type="range" min={-90} max={90} step={5} value={rotation} onChange={(e) => setRotation(Number(e.target.value))} />
+      </div>
+      <p className="hint">
+        The watermark is drawn as real vector text on every page during lossless export — it is not
+        baked into the preview until you save.
+      </p>
+    </Modal>
+  );
+}
+
+/* ----------------------------- Bates ----------------------------- */
+
+export function BatesModal() {
+  const { bates, pages } = store.getSnapshot();
+  const [prefix, setPrefix] = useState(bates?.prefix ?? 'EX-');
+  const [suffix, setSuffix] = useState(bates?.suffix ?? '');
+  const [startNumber, setStartNumber] = useState(bates?.startNumber ?? 1);
+  const [minDigits, setMinDigits] = useState(bates?.minDigits ?? 4);
+  const [fontSize, setFontSize] = useState(bates?.fontSize ?? 10);
+  const [color, setColor] = useState(bates?.color ?? '#111111');
+  const [position, setPosition] = useState<NonNullable<typeof bates>['position']>(bates?.position ?? 'bottom-right');
+
+  const preview = `${prefix}${String(startNumber).padStart(Math.max(1, minDigits), '0')}${suffix}`;
+
+  return (
+    <Modal
+      title="Bates numbering (applied on export)"
+      onClose={() => store.closeModal()}
+      footer={
+        <>
+          {bates && (
+            <button
+              className="btn danger"
+              onClick={() => {
+                store.setBates(null);
+                store.closeModal();
+                store.toast('Bates numbering removed');
+              }}
+            >
+              Remove
+            </button>
+          )}
+          <button className="btn" onClick={() => store.closeModal()}>Cancel</button>
+          <button
+            className="btn primary"
+            onClick={() => {
+              store.setBates({
+                enabled: true, prefix, suffix, startNumber, minDigits, fontSize, color, position,
+              });
+              store.closeModal();
+              store.toast('Bates configured — stamped across all pages on Save PDF');
+            }}
+          >
+            Apply Bates
+          </button>
+        </>
+      }
+    >
+      <div className="prop-row">
+        <label>Prefix</label>
+        <input className="pe-input" value={prefix} onChange={(e) => setPrefix(e.target.value)} style={{ width: 90 }} aria-label="Bates prefix" />
+        <label>Start</label>
+        <input type="number" className="pe-input pe-number" min={0} value={startNumber} onChange={(e) => setStartNumber(Number(e.target.value) || 1)} aria-label="Start number" />
+      </div>
+      <div className="prop-row">
+        <label>Suffix</label>
+        <input className="pe-input" value={suffix} onChange={(e) => setSuffix(e.target.value)} style={{ width: 90 }} aria-label="Bates suffix" />
+        <label>Digits</label>
+        <input type="number" className="pe-input pe-number" min={1} max={10} value={minDigits} onChange={(e) => setMinDigits(Number(e.target.value) || 4)} aria-label="Minimum digits" />
+      </div>
+      <div className="prop-row">
+        <label>Font size</label>
+        <input type="number" className="pe-input pe-number" min={6} max={28} value={fontSize} onChange={(e) => setFontSize(Number(e.target.value) || 10)} />
+        <label>Color</label>
+        <input type="color" value={color} onChange={(e) => setColor(e.target.value)} aria-label="Bates color" />
+      </div>
+      <div className="field">
+        <label className="field-label">Position</label>
+        <select className="pe-select" value={position} onChange={(e) => setPosition(e.target.value as never)} aria-label="Bates position">
+          {[
+            'top-left', 'top-center', 'top-right',
+            'bottom-left', 'bottom-center', 'bottom-right',
+          ].map((p) => (
+            <option key={p} value={p}>{p.replace('-', ' ')[0].toUpperCase() + p.slice(1).replace('-', ' ')}</option>
+          ))}
+        </select>
+      </div>
+      <div className="sig-preview" style={{ minHeight: 54 }}>
+        <b style={{ fontFamily: 'monospace' }}>{preview}</b>
+        <span className="hint">— first of {pages.length} pages</span>
+      </div>
+      <p className="hint">
+        Numbering uses the effective (rotated) page dimensions for placement — correct on rotated
+        pages (spec B9).
+      </p>
+    </Modal>
+  );
+}
+
+/* ------------------------------ Link ------------------------------ */
+
+export function LinkModal() {
+  const { linkTargetId, annotations } = store.getSnapshot();
+  const ann = annotations.find((a) => a.id === linkTargetId);
+  const [url, setUrl] = useState(ann && ann.type === 'link' ? ann.url : 'https://');
+
+  return (
+    <Modal
+      title="Link target"
+      onClose={() => store.closeModal()}
+      footer={
+        <>
+          <button
+            className="btn danger"
+            onClick={() => {
+              if (linkTargetId) store.deleteAnnotation(linkTargetId);
+              store.closeModal();
+            }}
+          >
+            Delete link
+          </button>
+          <button className="btn" onClick={() => store.closeModal()}>Cancel</button>
+          <button
+            className="btn primary"
+            onClick={() => {
+              if (!isSafeLinkUrl(url)) {
+                store.toast('Only http(s) and mailto links are supported');
+                return;
+              }
+              if (linkTargetId) store.updateAnnotation(linkTargetId, { url: url.trim() } as never);
+              store.closeModal();
+              store.toast('Link saved');
+            }}
+          >
+            Save link
+          </button>
+        </>
+      }
+    >
+      <div className="field">
+        <label className="field-label">URL</label>
+        <input
+          className="pe-input"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          placeholder="https://example.com"
+          aria-label="Link URL"
+        />
+        <span className="hint">
+          Exported as a real PDF /Link annotation with a /URI action — http(s) and mailto only.
+        </span>
+      </div>
+    </Modal>
+  );
+}
+
+/* -------------------------- Extract text -------------------------- */
+
+export function TextExtractModal() {
+  const { pages, currentPageIndex, pdfDoc, fileName } = store.getSnapshot();
+  const [scope, setScope] = useState<'current' | 'all'>('all');
+  const [text, setText] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [ocrConsent, setOcrConsent] = useState(false);
+  const [ocrRunning, setOcrRunning] = useState(false);
+  const [enhance, setEnhance] = useState(true);
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+
+  const extractEmbedded = async () => {
+    if (!pdfDoc) return;
+    setBusy(true);
+    try {
+      const idx = scope === 'current'
+        ? [currentPageIndex]
+        : pages.map((_, i) => i);
+      const parts: string[] = [];
+      for (const i of idx) {
+        const p = pages[i];
+        parts.push(`----- Page ${i + 1} -----\n`);
+        if (!p.isBlank) parts.push(await extractPageText(pdfDoc, p.originalIndex));
+        parts.push('\n\n');
+      }
+      setText(parts.join(''));
+      logAction('extract-text-preview', fileName, `${idx.length} pages`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runOcr = async () => {
+    if (!pdfDoc || !ocrConsent) return;
+    setOcrRunning(true);
+    const taskId = `ocr-${Date.now()}`;
+    store.setBackgroundTask({ id: taskId, label: 'OCR running (background)', progress: 0, startedAt: Date.now() });
+    let worker: OcrWorker | null = null;
+    try {
+      const { createWorker } = await import('tesseract.js');
+      // R8 (audit §9.1): worker core + English language data are self-hosted
+      // under /ocr/ (copied from the pinned tesseract.js packages, same files
+      // the CDN used to serve). Zero third-party network traffic — the CDN
+      // supply-chain dependency is gone. Subresource integrity is not
+      // supported by tesseract.js's internal fetch/importScripts calls;
+      // same-origin delivery + the CSP (src/proxy.ts) is the integrity
+      // mechanism instead.
+      worker = await createWorker('eng', 1, {
+        workerPath: '/ocr/worker.min.js',
+        corePath: '/ocr/core',
+        langPath: '/ocr/lang',
+        workerBlobURL: false, // same-origin worker — no blob wrapper needed
+        logger: (m: { status: string; progress: number }) => {
+          if (m.status === 'recognizing text') store.updateBackgroundTaskProgress(taskId, m.progress);
+        },
+      });
+      const scope_ = scope === 'current' ? [currentPageIndex] : pages.map((_, i) => i);
+      const parts: string[] = [];
+      const preStats: OcrPreprocessStats[] = [];
+      for (let n = 0; n < scope_.length; n++) {
+        const i = scope_[n];
+        const p = pages[i];
+        parts.push(`----- Page ${i + 1} -----\n`);
+        if (!p.isBlank) {
+          // PNG (not JPEG) — binarization-friendly edges, no chroma artifacts.
+          const dataUrl = await renderPageToDataUrl(pdfDoc, p.originalIndex, p.rotation, 1700, 'image/png');
+          let ocrInput: string = dataUrl;
+          if (enhance) {
+            // Advanced pre-processing: contrast stretch -> deskew -> Otsu
+            // binarize -> denoise (src/engine/ocrEngine.ts).
+            const img = await loadImageFromUrl(dataUrl);
+            const pre = preprocessImageForOcr(img);
+            preStats.push(pre.stats);
+            ocrInput = pre.canvas.toDataURL('image/png');
+          }
+          const { data } = await worker.recognize(ocrInput);
+          parts.push(data.text);
+        }
+        parts.push('\n\n');
+        store.updateBackgroundTaskProgress(taskId, (n + 1) / scope_.length);
+      }
+      const result = parts.join('');
+      setText(result);
+      // store-level auto download — survives navigating away (docs/ARCHITECTURE.md §9)
+      const base = fileName.replace(/\.pdf$/i, '') || 'document';
+      triggerAutoDownload(`${base}-ocr.txt`, result, 'text/plain');
+      store.setBackgroundTask(null);
+      if (preStats.length) {
+        const deskewed = preStats.filter((s) => s.deskewApplied).length;
+        const maxSkew = Math.max(...preStats.map((s) => Math.abs(s.deskewAngleDeg)));
+        const avgMs = Math.round(preStats.reduce((a, s) => a + s.durationMs, 0) / preStats.length);
+        logAction(
+          'ocr-enhance',
+          fileName,
+          `${preStats.length} page(s): ${deskewed} deskewed (max ${maxSkew.toFixed(1)}°), ` +
+            `otsu ${preStats[0].otsuThreshold}, ~${avgMs}ms/page`,
+        );
+        store.toast(`OCR complete — .txt downloaded (enhanced: ${deskewed}/${preStats.length} deskewed)`);
+      } else {
+        store.toast('OCR complete — .txt downloaded');
+      }
+    } catch (error) {
+      store.setBackgroundTask(null);
+      logAction('ocr-error', fileName, error instanceof Error ? error.message : String(error));
+      store.toast('OCR failed — see Settings → Bug & Crash Capture');
+    } finally {
+      // Always release the WASM worker thread — previously leaked on error paths.
+      if (worker) {
+        try {
+          await worker.terminate();
+        } catch {
+          // terminate best-effort
+        }
+      }
+      setOcrRunning(false);
+    }
+  };
+
+  const hasTextLayer = pages.some((p) => !p.isBlank);
+
+  return (
+    <Modal
+      title="Extract text"
+      onClose={() => store.closeModal()}
+      wide
+      footer={
+        <>
+          <button className="btn" onClick={() => store.closeModal()}>Close</button>
+          <button
+            className="btn primary"
+            disabled={!text}
+            onClick={() => {
+              const base = fileName.replace(/\.pdf$/i, '') || 'document';
+              triggerAutoDownload(`${base}-text.txt`, text ?? '', 'text/plain');
+              store.toast('Text downloaded');
+            }}
+          >
+            <Download size={14} /> Download .txt
+          </button>
+        </>
+      }
+    >
+      <div className="prop-row">
+        <label className="check-row" style={{ marginRight: 12 }}>
+          <input type="radio" name="extract-scope" checked={scope === 'all'} onChange={() => setScope('all')} />
+          <span>All pages ({pages.length})</span>
+        </label>
+        <label className="check-row">
+          <input type="radio" name="extract-scope" checked={scope === 'current'} onChange={() => setScope('current')} />
+          <span>Current page ({currentPageIndex + 1})</span>
+        </label>
+        <button className="btn small" onClick={() => void extractEmbedded()} disabled={busy || !hasTextLayer}>
+          {busy ? <span className="pe-spinner" /> : <><Sparkles size={13} /> Extract embedded text</>}
+        </button>
+      </div>
+      {!hasTextLayer && <p className="hint">No pages available.</p>}
+
+      <p className="hint">
+        Embedded extraction is instant and 100% offline. For scanned documents without a text layer,
+        run OCR — the English language pack (~3 MB) is <b>bundled with the app under /ocr/</b> and
+        loads entirely offline; no CDN, no third-party requests.
+      </p>
+      <label className="check-row">
+        <input type="checkbox" checked={ocrConsent} onChange={(e) => setOcrConsent(e.target.checked)} />
+        <span>
+          I understand OCR loads the bundled language pack (~3 MB) into memory and runs as a
+          background task that auto-downloads the .txt even if I navigate away.
+        </span>
+      </label>
+      <label className="check-row">
+        <input type="checkbox" checked={enhance} onChange={(e) => setEnhance(e.target.checked)} />
+        <span>
+          Enhance scans before OCR — deskew · contrast stretch · adaptive binarization
+          (recommended for skewed or faint pages; disable for clean digital pages)
+        </span>
+      </label>
+      <button className="btn" onClick={() => void runOcr()} disabled={!ocrConsent || ocrRunning}>
+        {ocrRunning ? <span className="pe-spinner" /> : 'Run OCR (background)'}
+      </button>
+
+      <textarea
+        ref={areaRef}
+        className="pe-input pe-scroll"
+        rows={10}
+        readOnly
+        value={text ?? 'Extracted text will appear here…'}
+        aria-label="Extracted text"
+        style={{ fontFamily: 'monospace', fontSize: 11.5 }}
+      />
+    </Modal>
+  );
+}
+
+/* ------------------------ Advanced OCR (searchable PDF) ------------------------ */
+
+// Sejda/Acrobat "Recognize Text" parity: recognize scanned pages and burn an
+// invisible, positioned text layer so the document becomes selectable,
+// searchable and copyable — while still LOOKING like the original scan.
+// The result can be reopened in the editor, where Edit Text then works.
+
+import { ScanSearch, FileDown, FolderOpen } from 'lucide-react';
+import { buildSearchableOcrPdf, type SearchableOcrResult } from '@/engine/ocrLayer';
+
+export function AdvancedOcrModal() {
+  const { pages, currentPageIndex, pdfDoc, fileName, fileBytes } = store.getSnapshot();
+  const [scope, setScope] = useState<'all' | 'current'>('all');
+  const [running, setRunning] = useState(false);
+  const [result, setResult] = useState<SearchableOcrResult | null>(null);
+  const [resultBlob, setResultBlob] = useState<File | null>(null);
+
+  const run = async () => {
+    if (!pdfDoc || !fileBytes) return;
+    setRunning(true);
+    setResult(null);
+    setResultBlob(null);
+    const taskId = `advocr-${Date.now()}`;
+    store.setBackgroundTask({ id: taskId, label: 'Advanced OCR (searchable layer)', progress: 0, startedAt: Date.now() });
+    try {
+      const targets = scope === 'current' ? [pages[currentPageIndex]] : pages;
+      const out = await buildSearchableOcrPdf(
+        fileBytes,
+        pdfDoc,
+        targets.map((p) => ({ originalIndex: p.originalIndex, rotation: p.rotation, width: p.width, height: p.height, isBlank: p.isBlank })),
+        {
+          onProgress: (fraction, status) => {
+            store.updateBackgroundTaskProgress(taskId, fraction);
+            store.setBackgroundTask({ id: taskId, label: `Advanced OCR — ${status}`, progress: fraction, startedAt: Date.now() });
+          },
+        },
+      );
+      setResult(out);
+      const base = fileName.replace(/\.pdf$/i, '') || 'document';
+      const file = new File([out.bytes as unknown as BlobPart], `${base}-searchable.pdf`, { type: 'application/pdf' });
+      setResultBlob(file);
+      triggerAutoDownload(`${base}-searchable.pdf`, out.bytes as unknown as BlobPart, 'application/pdf');
+      const totalWords = out.perPage.reduce((a, p) => a + p.words, 0);
+      const avg = out.perPage.length
+        ? Math.round(out.perPage.reduce((a, p) => a + p.avgConfidence, 0) / out.perPage.length)
+        : 0;
+      store.toast(`OCR layer built — ${totalWords} words, avg confidence ${avg}%. Download started.`);
+      logAction('advanced-ocr', fileName, `${out.perPage.length} page(s), ${totalWords} words, conf ${avg}%`);
+      store.setBackgroundTask(null);
+    } catch (error) {
+      store.setBackgroundTask(null);
+      logAction('advanced-ocr-error', fileName, error instanceof Error ? error.message : String(error));
+      store.toast(`Advanced OCR failed — see Settings → Bug & Crash Capture`);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const openInEditor = () => {
+    if (!resultBlob) return;
+    void store.openFile(resultBlob);
+    store.closeModal();
+  };
+
+  return (
+    <Modal
+      title="Advanced OCR — make scanned pages searchable"
+      onClose={() => store.closeModal()}
+      wide
+      footer={
+        <>
+          <button className="btn" onClick={() => store.closeModal()}>Close</button>
+          {result && (
+            <button className="btn primary" onClick={openInEditor} title="Reopen the searchable copy here — text becomes selectable and Edit Text works on it">
+              <FolderOpen size={14} /> Open in editor
+            </button>
+          )}
+        </>
+      }
+    >
+      <p className="hint">
+        Recognizes the scanned pages with the bundled offline Tesseract engine (enhance → deskew →
+        recognize) and burns an <b>invisible text layer</b> at the exact word positions. The page keeps
+        its original look — the text underneath becomes real: select, copy, search. Reopen the result
+        here and <b>Edit Text</b> works on it too.
+      </p>
+      <div className="prop-row">
+        <label className="check-row" style={{ marginRight: 12 }}>
+          <input type="radio" name="advocr-scope" checked={scope === 'all'} onChange={() => setScope('all')} />
+          <span>All pages ({pages.length})</span>
+        </label>
+        <label className="check-row">
+          <input type="radio" name="advocr-scope" checked={scope === 'current'} onChange={() => setScope('current')} />
+          <span>Current page ({currentPageIndex + 1})</span>
+        </label>
+      </div>
+      <button className="btn primary" onClick={() => void run()} disabled={running}>
+        {running ? <span className="pe-spinner" /> : <><ScanSearch size={14} /> Run Advanced OCR</>}
+      </button>
+
+      {result && (
+        <div className="prop-row" style={{ marginTop: 10, alignItems: 'flex-start' }}>
+          <FileDown size={15} style={{ marginTop: 2 }} />
+          <div>
+            <div><b>Searchable PDF ready</b> — “{fileName.replace(/\.pdf$/i, '')}-searchable.pdf” downloaded.</div>
+            <div className="hint" style={{ marginTop: 4 }}>
+              {result.perPage.map((p) => (
+                <span key={p.pageIndex} style={{ marginRight: 10 }}>
+                  p{p.pageIndex + 1}: {p.words} words ({p.avgConfidence}%)
+                </span>
+              ))}
+            </div>
+            <button className="btn small" style={{ marginTop: 6 }} onClick={openInEditor}>
+              <FolderOpen size={13} /> Open in editor to select &amp; edit the recognized text
+            </button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/* ----------------------------- PDF/A preflight ----------------------------- */
+
+import { AlertTriangle, CheckCircle2 } from 'lucide-react';
+import type { PreflightReport } from '@/engine/office/preflight';
+
+export function PreflightModal() {
+  const report = (typeof window !== 'undefined'
+    ? (window as unknown as Record<string, unknown>).__pdfeditPreflight
+    : null) as PreflightReport | null;
+
+  return (
+    <Modal
+      title="PDF/A-1b archival preflight"
+      onClose={() => store.closeModal()}
+      footer={
+        <button className="btn primary" onClick={() => store.closeModal()}>Close</button>
+      }
+    >
+      {!report ? (
+        <p className="hint">No report available — run Preflight from the Export section.</p>
+      ) : (
+        <>
+          <div className="prop-row">
+            {report.isPdfA1bCompliant
+              ? <><CheckCircle2 size={16} style={{ color: 'var(--success)' }} /> <b>No blocking issues — compliant with PDF/A-1b checks.</b></>
+              : <><AlertTriangle size={16} style={{ color: 'var(--warning, #d4a72c)' }} /> <b>Issues found — the document is not PDF/A-1b compliant.</b></>}
+          </div>
+          {report.issues.length === 0 ? (
+            <p className="hint">All checks passed: metadata present, XMP metadata stream embedded, no encryption.</p>
+          ) : (
+            <div className="pe-scroll" style={{ maxHeight: 260 }}>
+              {report.issues.map((issue, i) => (
+                <div key={i} className="hint" style={{ marginBottom: 8 }}>
+                  <b>[{issue.severity}] {issue.code}</b> — {issue.message}
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </Modal>
+  );
+}

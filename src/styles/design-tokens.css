@@ -1,0 +1,164 @@
+/* Design tokens — spec: docs/ARCHITECTURE.md §5
+   Five variant token sets applied as body classes:
+   theme-light, theme-sepia, theme-nordic, theme-dark (default), theme-oled */
+
+body,
+body.theme-dark {
+  --bg: #0f172a;
+  --bg-deep: #0b1120;
+  --panel: #131c31;
+  --panel-2: #1a2439;
+  --elevated: #1e293b;
+  --text: #e2e8f0;
+  --text-muted: #8fa1bb;
+  --text-faint: #64748b;
+  --border: #2b3a55;
+  --border-strong: #3b4d6b;
+  --accent: #38bdf8;
+  --accent-strong: #0ea5e9;
+  --accent-text: #082032;
+  --accent-soft: rgba(56, 189, 248, 0.14);
+  --danger: #f87171;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --btn-bg: #1e293b;
+  --btn-hover: #273449;
+  --btn-active: #31415f;
+  --chip-bg: #223050;
+  --input-bg: #0f172a;
+  --paper: #ffffff;
+  --canvas-bg: #0b1120;
+  --overlay-scrim: rgba(2, 6, 23, 0.66);
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 8px 30px rgba(0, 0, 0, 0.5);
+  --scrollbar-thumb: #33415580;
+  --is-dark: 1;
+}
+
+body.theme-light {
+  --bg: #eef2f7;
+  --bg-deep: #e5eaf1;
+  --panel: #ffffff;
+  --panel-2: #f6f8fb;
+  --elevated: #ffffff;
+  --text: #16233b;
+  --text-muted: #5b6b82;
+  --text-faint: #8c9bad;
+  --border: #d8e0ea;
+  --border-strong: #b9c6d6;
+  --accent: #0284c7;
+  --accent-strong: #0369a1;
+  --accent-text: #ffffff;
+  --accent-soft: rgba(2, 132, 199, 0.1);
+  --danger: #dc2626;
+  --success: #16a34a;
+  --warning: #d97706;
+  --btn-bg: #ffffff;
+  --btn-hover: #eef3f8;
+  --btn-active: #e2eaf2;
+  --chip-bg: #e8eef5;
+  --input-bg: #ffffff;
+  --paper: #ffffff;
+  --canvas-bg: #dfe6ee;
+  --overlay-scrim: rgba(15, 23, 42, 0.35);
+  --shadow-1: 0 1px 3px rgba(22, 35, 59, 0.1);
+  --shadow-2: 0 10px 34px rgba(22, 35, 59, 0.18);
+  --scrollbar-thumb: #b9c6d680;
+  --is-dark: 0;
+}
+
+body.theme-sepia {
+  --bg: #f1e7d0;
+  --bg-deep: #e9dcbf;
+  --panel: #faf3e3;
+  --panel-2: #f4ebd5;
+  --elevated: #fffaf0;
+  --text: #4f3d2a;
+  --text-muted: #8a7358;
+  --text-faint: #a8927a;
+  --border: #ddcba8;
+  --border-strong: #c9b28a;
+  --accent: #b45309;
+  --accent-strong: #92400e;
+  --accent-text: #fffaf0;
+  --accent-soft: rgba(180, 83, 9, 0.12);
+  --danger: #b91c1c;
+  --success: #4d7c0f;
+  --warning: #b45309;
+  --btn-bg: #faf3e3;
+  --btn-hover: #f0e4c8;
+  --btn-active: #e8d9b5;
+  --chip-bg: #efe2c4;
+  --input-bg: #fffdf6;
+  --paper: #fffdf6;
+  --canvas-bg: #e5d6b8;
+  --overlay-scrim: rgba(79, 61, 42, 0.35);
+  --shadow-1: 0 1px 3px rgba(79, 61, 42, 0.14);
+  --shadow-2: 0 10px 30px rgba(79, 61, 42, 0.22);
+  --scrollbar-thumb: #c9b28a80;
+  --is-dark: 0;
+}
+
+body.theme-nordic {
+  --bg: #242933;
+  --bg-deep: #1e222b;
+  --panel: #2b313d;
+  --panel-2: #333b49;
+  --elevated: #3b4252;
+  --text: #e5e9f0;
+  --text-muted: #9aa5b6;
+  --text-faint: #6f7b8f;
+  --border: #3f4a5c;
+  --border-strong: #4c586c;
+  --accent: #88c0d0;
+  --accent-strong: #5fb2c9;
+  --accent-text: #16242b;
+  --accent-soft: rgba(136, 192, 208, 0.14);
+  --danger: #bf616a;
+  --success: #a3be8c;
+  --warning: #ebcb8b;
+  --btn-bg: #3b4252;
+  --btn-hover: #434c5e;
+  --btn-active: #4c566a;
+  --chip-bg: #3f4a5c;
+  --input-bg: #272c36;
+  --paper: #fbfbfd;
+  --canvas-bg: #1e222b;
+  --overlay-scrim: rgba(20, 24, 31, 0.66);
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-2: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --scrollbar-thumb: #4c586c80;
+  --is-dark: 1;
+}
+
+body.theme-oled {
+  --bg: #000000;
+  --bg-deep: #000000;
+  --panel: #0a0a0a;
+  --panel-2: #111111;
+  --elevated: #161616;
+  --text: #ededed;
+  --text-muted: #8f8f8f;
+  --text-faint: #5c5c5c;
+  --border: #222222;
+  --border-strong: #303030;
+  --accent: #22d3ee;
+  --accent-strong: #06b6d4;
+  --accent-text: #001317;
+  --accent-soft: rgba(34, 211, 238, 0.12);
+  --danger: #f87171;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --btn-bg: #141414;
+  --btn-hover: #1e1e1e;
+  --btn-active: #282828;
+  --chip-bg: #1a1a1a;
+  --input-bg: #0d0d0d;
+  --paper: #ffffff;
+  --canvas-bg: #000000;
+  --overlay-scrim: rgba(0, 0, 0, 0.78);
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.8);
+  --shadow-2: 0 10px 30px rgba(0, 0, 0, 0.9);
+  --scrollbar-thumb: #30303080;
+  --is-dark: 1;
+}

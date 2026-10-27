@@ -1,0 +1,1041 @@
+     1→     1→'use client';
+     2→     2→
+     3→     3→// PageCanvas — one page of the multi-layer viewport. Spec: docs/ARCHITECTURE.md §1
+     4→     4→//   Layer 1: rasterized PDF.js background canvas
+     5→     5→//   Layer 2: annotation overlay (HTML/SVG, positioned in display space)
+     6→     6→//   Layer 3: selection gizmos (move/resize handles) + creation previews
+     7→     7→
+     8→     8→import { useCallback, useEffect, useRef, useState } from 'react';
+     9→     9→import { Link2 } from 'lucide-react';
+    10→    10→import { store, useAppStore } from '@/state/store';
+    11→    11→import { renderPageToCanvas } from '@/engine/pdfRenderer';
+    12→    12→import { sanitizeLinkUrl } from '@/engine/sanitize';
+    13→    13→import { getPageTextLines, hitTestLine, sampleLineColors, type TextLine } from '@/engine/textEdit';
+    14→    14→import { logAction } from '@/engine/audit';
+    15→    15→import { setCursor } from '@/state/cursorStore';
+    16→    16→import { FONT_FAMILY_CSS, type AnyAnnotation, type CropRect, type PageInfo } from '@/state/types';
+    17→    17→
+    18→    18→type ToolType = import('@/state/types').ToolType;
+    19→    19→
+    20→    20→interface Props {
+    21→    21→  page: PageInfo;
+    22→    22→  sequenceIndex: number;
+    23→    23→  pdfDoc: NonNullable<ReturnType<typeof useAppStore>['pdfDoc']>;
+    24→    24→}
+    25→    25→
+    26→    26→const MIN_SIZE = 4;
+    27→    27→
+    28→    28→function selBbox(a: AnyAnnotation) {
+    29→    29→  // bbox that tolerates negative width/height (line/arrow)
+    30→    30→  const x2 = a.x + a.width;
+    31→    31→  const y2 = a.y + a.height;
+    32→    32→  return {
+    33→    33→    x: Math.min(a.x, x2),
+    34→    34→    y: Math.min(a.y, y2),
+    35→    35→    w: Math.abs(a.width),
+    36→    36→    h: Math.abs(a.height),
+    37→    37→  };
+    38→    38→}
+    39→    39→
+    40→    40→export function PageCanvas({ page, sequenceIndex, pdfDoc }: Props) {
+    41→    41→  const {
+    42→    42→    zoom, annotations, activeTool, selectedAnnotationId, defaults, propertiesOpen,
+    43→    43→  } = useAppStore();
+    44→    44→  const canvasRef = useRef<HTMLCanvasElement>(null);
+    45→    45→  const overlayRef = useRef<HTMLDivElement>(null);
+    46→    46→  const holderRef = useRef<HTMLDivElement>(null);
+    47→    47→  const [visible, setVisible] = useState(sequenceIndex < 2);
+    48→    48→  const [preview, setPreview] = useState<AnyAnnotation | null>(null);
+    49→    49→  const [editingId, setEditingId] = useState<string | null>(null);
+    50→    50→  // edit-existing-text (B4)
+    51→    51→  const [hoverLine, setHoverLine] = useState<TextLine | null>(null);
+    52→    52→  const [editDraft, setEditDraft] = useState<{ line: TextLine; color: string; background: string } | null>(null);
+    53→    53→  const linesCache = useRef<Map<string, TextLine[]>>(new Map());
+    54→    54→  const linesLoading = useRef<Set<string>>(new Set());
+    55→    55→  const lastHoverTs = useRef(0);
+    56→    56→  const skipCommitRef = useRef(false);
+    57→    57→  // crop tool
+    58→    58→  const [cropDraft, setCropDraft] = useState<CropRect | null>(null);
+    59→    59→  const cropDraftRef = useRef<CropRect | null>(null);
+    60→    60→  const [cropConfirm, setCropConfirm] = useState<CropRect | null>(null);
+    61→    61→  const drag = useRef<{
+    62→    62→    mode: 'create' | 'move' | 'resize';
+    63→    63→    startX: number;
+    64→    64→    startY: number;
+    65→    65→    orig?: AnyAnnotation;
+    66→    66→    dir?: 'nw' | 'ne' | 'sw' | 'se';
+    67→    67→    points?: Array<{ x: number; y: number }>;
+    68→    68→    draft?: AnyAnnotation | null; // mutable commit source (state mirror may be stale)
+    69→    69→    moved?: boolean;
+    70→    70→  } | null>(null);
+    71→    71→
+    72→    72→  const eff = page.rotation === 90 || page.rotation === 270
+    73→    73→    ? { w: page.height, h: page.width }
+    74→    74→    : { w: page.width, h: page.height };
+    75→    75→  const cssW = Math.round(eff.w * zoom);
+    76→    76→  const cssH = Math.round(eff.h * zoom);
+    77→    77→
+    78→    78→  // lazy visibility
+    79→    79→  useEffect(() => {
+    80→    80→    if (visible || !holderRef.current) return;
+    81→    81→    const io = new IntersectionObserver(
+    82→    82→      (entries) => entries.forEach((e) => e.isIntersecting && setVisible(true)),
+    83→    83→      { root: null, rootMargin: '700px 0px' },
+    84→    84→    );
+    85→    85→    io.observe(holderRef.current);
+    86→    86→    return () => io.disconnect();
+    87→    87→  }, [visible]);
+    88→    88→
+    89→    89→  // Layer 1: PDF render
+    90→    90→  useEffect(() => {
+    91→    91→    if (!visible) return;
+    92→    92→    const canvas = canvasRef.current;
+    93→    93→    if (!canvas) return;
+    94→    94→    if (page.isBlank) {
+    95→    95→      canvas.width = cssW;
+    96→    96→      canvas.height = cssH;
+    97→    97→      canvas.style.width = `${cssW}px`;
+    98→    98→      canvas.style.height = `${cssH}px`;
+    99→    99→      const ctx = canvas.getContext('2d');
+   100→   100→      if (ctx) {
+   101→   101→        ctx.fillStyle = '#ffffff';
+   102→   102→        ctx.fillRect(0, 0, cssW, cssH);
+   103→   103→      }
+   104→   104→      return;
+   105→   105→    }
+   106→   106→    renderPageToCanvas(pdfDoc, {
+   107→   107→      canvas,
+   108→   108→      pageIndex: page.originalIndex,
+   109→   109→      zoom,
+   110→   110→      rotation: page.rotation,
+   111→   111→    }).catch(() => undefined);
+   112→   112→  }, [visible, pdfDoc, page.originalIndex, page.isBlank, page.rotation, zoom, cssW, cssH]);
+   113→   113→
+   114→   114→  const toDisplay = useCallback(
+   115→   115→    (e: { clientX: number; clientY: number }) => {
+   116→   116→      const rect = overlayRef.current!.getBoundingClientRect();
+   117→   117→      return {
+   118→   118→        x: (e.clientX - rect.left) / zoom,
+   119→   119→        y: (e.clientY - rect.top) / zoom,
+   120→   120→      };
+   121→   121→    },
+   122→   122→    [zoom],
+   123→   123→  );
+   124→   124→
+   125→   125→  const pageAnnotations = annotations.filter((a) => a.pageIndex === sequenceIndex);
+   126→   126→  const creating = ['text', 'shape', 'draw', 'highlight', 'underline', 'strikethrough', 'whiteout', 'link', 'formfield', 'sticky'].includes(activeTool);
+   127→   127→
+   128→   128→  // ---------- edit-existing-text helpers (B4) ----------
+   129→   129→
+   130→   130→  const ensureLines = useCallback(async (): Promise<TextLine[]> => {
+   131→   131→    if (page.isBlank) return [];
+   132→   132→    const key = `${page.originalIndex}:${page.rotation}`;
+   133→   133→    const cached = linesCache.current.get(key);
+   134→   134→    if (cached) return cached;
+   135→   135→    if (linesLoading.current.has(key)) return [];
+   136→   136→    linesLoading.current.add(key);
+   137→   137→    try {
+   138→   138→      const lines = await getPageTextLines(pdfDoc, page.originalIndex, page.rotation);
+   139→   139→      linesCache.current.set(key, lines);
+   140→   140→      return lines;
+   141→   141→    } catch {
+   142→   142→      return [];
+   143→   143→    } finally {
+   144→   144→      linesLoading.current.delete(key);
+   145→   145→    }
+   146→   146→  }, [pdfDoc, page.originalIndex, page.rotation, page.isBlank]);
+   147→   147→
+   148→   148→  const commitTextEdit = (raw: string) => {
+   149→   149→    const draft = editDraft;
+   150→   150→    setEditDraft(null);
+   151→   151→    setHoverLine(null);
+   152→   152→    if (!draft || skipCommitRef.current) return;
+   153→   153→    const newText = raw.replace(/\n+$/, '');
+   154→   154→    const line = draft.line;
+   155→   155→    if (newText === line.text) return; // unchanged — no-op
+   156→   156→    const pad = 1.5;
+   157→   157→    const cover = {
+   158→   158→      type: 'whiteout' as const,
+   159→   159→      pageIndex: sequenceIndex,
+   160→   160→      x: line.rect.x - pad,
+   161→   161→      y: line.rect.y - pad,
+   162→   162→      width: line.rect.width + pad * 2,
+   163→   163→      height: line.rect.height + pad * 2,
+   164→   164→      fill: draft.background,
+   165→   165→    };
+   166→   166→    if (!newText.trim()) {
+   167→   167→      store.addAnnotation(cover); // erase original text
+   168→   168→      store.setTool('select');
+   169→   169→      logAction('erase-text', `page ${sequenceIndex + 1}`);
+   170→   170→      return;
+   171→   171→    }
+   172→   172→    const w = Math.max(
+   173→   173→      30,
+   174→   174→      Math.min(
+   175→   175→        eff.w - line.rect.x - 4,
+   176→   176→        Math.max(line.rect.width + line.fontSize * 2, newText.length * line.fontSize * 0.55),
+   177→   177→      ),
+   178→   178→    );
+   179→   179→    store.addAnnotations([
+   180→   180→      cover,
+   181→   181→      {
+   182→   182→        type: 'text',
+   183→   183→        pageIndex: sequenceIndex,
+   184→   184→        x: line.rect.x + 1,
+   185→   185→        y: line.baselineY - line.fontSize * 0.85,
+   186→   186→        width: w,
+   187→   187→        height: line.fontSize * 1.6,
+   188→   188→        text: newText,
+   189→   189→        fontSize: Math.round(line.fontSize * 10) / 10,
+   190→   190→        fontFamily: line.fontFamily,
+   191→   191→        color: draft.color,
+   192→   192→        bold: line.bold,
+   193→   193→        italic: line.italic,
+   194→   194→        align: 'left',
+   195→   195→      },
+   196→   196→    ]);
+   197→   197→    store.setTool('select');
+   198→   198→    logAction('edit-text', `page ${sequenceIndex + 1}`);
+   199→   199→  };
+   200→   200→
+   201→   201→  // Escape cancels active text edit / crop confirmation
+   202→   202→  useEffect(() => {
+   203→   203→    if (!cropConfirm && !editDraft) return;
+   204→   204→    const onKey = (e: KeyboardEvent) => {
+   205→   205→      if (e.key !== 'Escape') return;
+   206→   206→      if (editDraft) {
+   207→   207→        skipCommitRef.current = true;
+   208→   208→        setEditDraft(null);
+   209→   209→      }
+   210→   210→      setCropConfirm(null);
+   211→   211→      setCropDraft(null);
+   212→   212→      cropDraftRef.current = null;
+   213→   213→    };
+   214→   214→    window.addEventListener('keydown', onKey);
+   215→   215→    return () => window.removeEventListener('keydown', onKey);
+   216→   216→  }, [cropConfirm, editDraft]);
+   217→   217→
+   218→   218→  // clear tool-local state when leaving edittext/crop.
+   219→   219→  // Reset-during-render pattern (react.dev/learn/you-might-not-need-an-effect):
+   220→   220→  // the previous effect called setState synchronously in an effect body, which
+   221→   221→  // the react-hooks v6 lint (set-state-in-effect) rightly flags as cascading.
+   222→   222→  const [prevTool, setPrevTool] = useState(activeTool);
+   223→   223→  if (prevTool !== activeTool) {
+   224→   224→    setPrevTool(activeTool);
+   225→   225→    if (activeTool !== 'edittext') {
+   226→   226→      setHoverLine(null);
+   227→   227→      setEditDraft(null);
+   228→   228→    }
+   229→   229→    if (activeTool !== 'crop') {
+   230→   230→      setCropDraft(null);
+   231→   231→      setCropConfirm(null);
+   232→   232→    }
+   233→   233→  }
+   234→   234→  // mirror ref stays in sync outside of render (react-hooks/refs)
+   235→   235→  useEffect(() => {
+   236→   236→    if (activeTool !== 'crop') cropDraftRef.current = null;
+   237→   237→  }, [activeTool]);
+   238→   238→
+   239→   239→  // ---------- creation interactions ----------
+   240→   240→
+   241→   241→  const onOverlayPointerDown = (e: React.PointerEvent) => {
+   242→   242→    if (e.button !== 0) return;
+   243→   243→    const pt = toDisplay(e);
+   244→   244→    if (activeTool === 'select') {
+   245→   245→      store.select(null);
+   246→   246→      return;
+   247→   247→    }
+   248→   248→    if (cropConfirm) {
+   249→   249→      // any click outside the confirm bar dismisses the pending crop
+   250→   250→      setCropConfirm(null);
+   251→   251→      return;
+   252→   252→    }
+   253→   253→    e.preventDefault();
+   254→   254→    try {
+   255→   255→      (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+   256→   256→    } catch {
+   257→   257→      // synthetic pointers (tests/automation) have no active pointer id
+   258→   258→    }
+   259→   259→
+   260→   260→    if (activeTool === 'edittext') {
+   261→   261→      void ensureLines().then((lines) => {
+   262→   262→        const hit = hitTestLine(lines, pt.x, pt.y);
+   263→   263→        if (!hit) {
+   264→   264→          store.toast('No editable text here — scanned pages need OCR first');
+   265→   265→          return;
+   266→   266→        }
+   267→   267→        const colors = sampleLineColors(canvasRef.current, hit.rect, zoom)
+   268→   268→          ?? { text: '#111111', background: '#ffffff' };
+   269→   269→        skipCommitRef.current = false;
+   270→   270→        setEditDraft({ line: hit, color: colors.text, background: colors.background });
+   271→   271→      });
+   272→   272→      drag.current = null;
+   273→   273→      return;
+   274→   274→    }
+   275→   275→    if (activeTool === 'crop') {
+   276→   276→      const rect: CropRect = { x: pt.x, y: pt.y, width: 0, height: 0 };
+   277→   277→      cropDraftRef.current = rect;
+   278→   278→      setCropDraft(rect);
+   279→   279→      drag.current = { startX: pt.x, startY: pt.y, mode: 'create', moved: false };
+   280→   280→      return;
+   281→   281→    }
+   282→   282→
+   283→   283→    const d = { startX: pt.x, startY: pt.y, mode: 'create' as const, moved: false };
+   284→   284→    drag.current = d;
+   285→   285→
+   286→   286→    if (activeTool === 'draw' || activeTool === 'highlight') {
+   287→   287→      drag.current.points = [pt];
+   288→   288→    }
+   289→   289→    // shape/whiteout preview created on first move; link/formfield/sticky/text on down
+   290→   290→    if (activeTool === 'text') {
+   291→   291→      const ann = store.addAnnotation({
+   292→   292→        type: 'text',
+   293→   293→        pageIndex: sequenceIndex,
+   294→   294→        x: pt.x,
+   295→   295→        y: pt.y,
+   296→   296→        width: Math.max(60, Math.min(220, eff.w - pt.x - 8)),
+   297→   297→        height: defaults.textFontSize * 1.6,
+   298→   298→        text: '',
+   299→   299→        fontSize: defaults.textFontSize,
+   300→   300→        fontFamily: defaults.textFontFamily,
+   301→   301→        color: defaults.textColor,
+   302→   302→        bold: defaults.textBold,
+   303→   303→        italic: defaults.textItalic,
+   304→   304→        align: defaults.textAlign,
+   305→   305→      });
+   306→   306→      setEditingId(ann.id);
+   307→   307→      store.setTool('select', { selectedAnnotationId: ann.id });
+   308→   308→      drag.current = null;
+   309→   309→      return;
+   310→   310→    }
+   311→   311→    if (activeTool === 'link') {
+   312→   312→      const ann = store.addAnnotation({
+   313→   313→        type: 'link',
+   314→   314→        pageIndex: sequenceIndex,
+   315→   315→        x: pt.x,
+   316→   316→        y: pt.y,
+   317→   317→        width: 140,
+   318→   318→        height: 24,
+   319→   319→        url: 'https://',
+   320→   320→      });
+   321→   321→      store.setTool('select');
+   322→   322→      store.openModal('link', ann.id);
+   323→   323→      drag.current = null;
+   324→   324→      return;
+   325→   325→    }
+   326→   326→    if (activeTool === 'formfield') {
+   327→   327→      const n = annotations.filter((a) => a.type === 'formfield').length + 1;
+   328→   328→      const isCheck = defaults.formFieldType === 'checkbox';
+   329→   329→      store.addAnnotation({
+   330→   330→        type: 'formfield',
+   331→   331→        pageIndex: sequenceIndex,
+   332→   332→        x: pt.x,
+   333→   333→        y: pt.y,
+   334→   334→        width: isCheck ? 18 : 150,
+   335→   335→        height: isCheck ? 18 : 24,
+   336→   336→        fieldType: defaults.formFieldType,
+   337→   337→        name: `field_${n}`,
+   338→   338→        value: defaults.formFieldType === 'checkbox' ? false : '',
+   339→   339→        options: defaults.formFieldType === 'dropdown' ? ['Option 1', 'Option 2'] : undefined,
+   340→   340→        fontSize: 12,
+   341→   341→        color: '#111111',
+   342→   342→      });
+   343→   343→      store.setTool('select');
+   344→   344→      drag.current = null;
+   345→   345→      return;
+   346→   346→    }
+   347→   347→    if (activeTool === 'sticky') {
+   348→   348→      const ann = store.addAnnotation({
+   349→   349→        type: 'sticky',
+   350→   350→        pageIndex: sequenceIndex,
+   351→   351→        x: pt.x,
+   352→   352→        y: pt.y,
+   353→   353→        width: 150,
+   354→   354→        height: 100,
+   355→   355→        text: '',
+   356→   356→        color: '#fde68a',
+   357→   357→      });
+   358→   358→      setEditingId(ann.id);
+   359→   359→      store.setTool('select', { selectedAnnotationId: ann.id });
+   360→   360→      drag.current = null;
+   361→   361→      return;
+   362→   362→    }
+   363→   363→    if (activeTool === 'underline' || activeTool === 'strikethrough') {
+   364→   364→      setPreview({
+   365→   365→        id: 'preview',
+   366→   366→        type: 'markup',
+   367→   367→        pageIndex: sequenceIndex,
+   368→   368→        x: pt.x, y: pt.y, width: 0, height: 2,
+   369→   369→        style: activeTool,
+   370→   370→        color: defaults.markupColor,
+   371→   371→        thickness: 2,
+   372→   372→      });
+   373→   373→    }
+   374→   374→  };
+   375→   375→
+   376→   376→  const onOverlayPointerMove = (e: React.PointerEvent) => {
+   377→   377→    const pt = toDisplay(e);
+   378→   378→    setCursor({ x: pt.x, y: pt.y, active: true });
+   379→   379→    const d = drag.current;
+   380→   380→
+   381→   381→    if (activeTool === 'edittext' && !editDraft && !d) {
+   382→   382→      const now = performance.now();
+   383→   383→      if (now - lastHoverTs.current > 80) {
+   384→   384→        lastHoverTs.current = now;
+   385→   385→        void ensureLines().then((lines) => setHoverLine(hitTestLine(lines, pt.x, pt.y)));
+   386→   386→      }
+   387→   387→      return;
+   388→   388→    }
+   389→   389→    if (!d) return;
+   390→   390→    if (d.mode !== 'create') return;
+   391→   391→    d.moved = true;
+   392→   392→
+   393→   393→    if (activeTool === 'crop') {
+   394→   394→      const rect: CropRect = {
+   395→   395→        x: Math.min(d.startX, pt.x),
+   396→   396→        y: Math.min(d.startY, pt.y),
+   397→   397→        width: Math.abs(pt.x - d.startX),
+   398→   398→        height: Math.abs(pt.y - d.startY),
+   399→   399→      };
+   400→   400→      cropDraftRef.current = rect;
+   401→   401→      setCropDraft(rect);
+   402→   402→      return;
+   403→   403→    }
+   404→   404→
+   405→   405→    if (d.points) {
+   406→   406→      // freehand
+   407→   407→      d.points.push(pt);
+   408→   408→      const draft: AnyAnnotation = {
+   409→   409→        id: 'preview',
+   410→   410→        type: 'draw',
+   411→   411→        pageIndex: sequenceIndex,
+   412→   412→        x: 0, y: 0, width: 0, height: 0,
+   413→   413→        tool: activeTool === 'highlight' ? 'highlight' : 'pen',
+   414→   414→        color: activeTool === 'highlight' ? defaults.highlightColor : defaults.drawingColor,
+   415→   415→        strokeWidth: activeTool === 'highlight' ? 14 : defaults.drawingStrokeWidth,
+   416→   416→        points: [...d.points],
+   417→   417→      };
+   418→   418→      d.draft = draft;
+   419→   419→      setPreview(draft);
+   420→   420→      return;
+   421→   421→    }
+   422→   422→
+   423→   423→    const x = Math.min(d.startX, pt.x);
+   424→   424→    const y = Math.min(d.startY, pt.y);
+   425→   425→    const w = Math.abs(pt.x - d.startX);
+   426→   426→    const h = Math.abs(pt.y - d.startY);
+   427→   427→
+   428→   428→    if (activeTool === 'shape') {
+   429→   429→      const draft: AnyAnnotation = {
+   430→   430→        id: 'preview',
+   431→   431→        type: 'shape',
+   432→   432→        pageIndex: sequenceIndex,
+   433→   433→        x: d.startX, y: d.startY,
+   434→   434→        width: pt.x - d.startX,
+   435→   435→        height: pt.y - d.startY,
+   436→   436→        shape: defaults.shapeType,
+   437→   437→        strokeColor: defaults.shapeStrokeColor,
+   438→   438→        strokeWidth: defaults.shapeStrokeWidth,
+   439→   439→        fillColor: defaults.shapeFillColor,
+   440→   440→        opacity: 1,
+   441→   441→      };
+   442→   442→      d.draft = draft;
+   443→   443→      setPreview(draft);
+   444→   444→    } else if (activeTool === 'whiteout') {
+   445→   445→      const draft: AnyAnnotation = { id: 'preview', type: 'whiteout', pageIndex: sequenceIndex, x, y, width: w, height: h };
+   446→   446→      d.draft = draft;
+   447→   447→      setPreview(draft);
+   448→   448→    } else if (activeTool === 'underline' || activeTool === 'strikethrough') {
+   449→   449→      const draft: AnyAnnotation = {
+   450→   450→        id: 'preview',
+   451→   451→        type: 'markup',
+   452→   452→        pageIndex: sequenceIndex,
+   453→   453→        x: d.startX, y: d.startY,
+   454→   454→        width: pt.x - d.startX, height: 2,
+   455→   455→        style: activeTool,
+   456→   456→        color: defaults.markupColor,
+   457→   457→        thickness: 2,
+   458→   458→      };
+   459→   459→      d.draft = draft;
+   460→   460→      setPreview(draft);
+   461→   461→    }
+   462→   462→  };
+   463→   463→
+   464→   464→  const onOverlayPointerUp = (e?: React.PointerEvent) => {
+   465→   465→    const d = drag.current;
+   466→   466→    drag.current = null;
+   467→   467→    setPreview(null);
+   468→   468→    if (activeTool === 'crop') {
+   469→   469→      let rect = cropDraftRef.current;
+   470→   470→      // incorporate the final release position (fast drags can outrun move events)
+   471→   471→      if (d && e) {
+   472→   472→        const pt = toDisplay(e);
+   473→   473→        rect = {
+   474→   474→          x: Math.min(d.startX, pt.x),
+   475→   475→          y: Math.min(d.startY, pt.y),
+   476→   476→          width: Math.abs(pt.x - d.startX),
+   477→   477→          height: Math.abs(pt.y - d.startY),
+   478→   478→        };
+   479→   479→      }
+   480→   480→      cropDraftRef.current = null;
+   481→   481→      setCropDraft(null);
+   482→   482→      if (rect && rect.width >= 12 && rect.height >= 12) setCropConfirm(rect);
+   483→   483→      return;
+   484→   484→    }
+   485→   485→    if (!d || d.mode !== 'create' || !d.draft) return;
+   486→   486→    const p = d.draft;
+   487→   487→    if (p.type === 'shape' && (Math.abs(p.width) < MIN_SIZE || Math.abs(p.height) < MIN_SIZE) && p.shape !== 'line' && p.shape !== 'arrow') return;
+   488→   488→    if (p.type === 'whiteout' && (p.width < MIN_SIZE || p.height < MIN_SIZE)) return;
+   489→   489→    if (p.type === 'markup' && Math.abs(p.width) < MIN_SIZE) return;
+   490→   490→    if (p.type === 'draw') {
+   491→   491→      if (p.points!.length < 2) return;
+   492→   492→      const { id: _drop, ...rest } = p;
+   493→   493→      void _drop;
+   494→   494→      store.addAnnotation(rest);
+   495→   495→      return;
+   496→   496→    }
+   497→   497→    const { id: _drop2, ...rest2 } = p;
+   498→   498→    void _drop2;
+   499→   499→    store.addAnnotation(rest2);
+   500→   500→    if (p.type === 'shape') logAction('add', `shape:${p.shape}`);
+   501→   501→  };
+   502→   502→
+   503→   503→  // ---------- move / resize ----------
+   504→   504→
+   505→   505→  const beginMove = (e: React.PointerEvent, ann: AnyAnnotation) => {
+   506→   506→    if (activeTool !== 'select' || e.button !== 0) return;
+   507→   507→    const target = e.target as HTMLElement;
+   508→   508→    if (target.closest('input, textarea, select, [data-no-drag]')) return;
+   509→   509→    e.stopPropagation();
+   510→   510→    store.select(ann.id);
+   511→   511→    const pt = toDisplay(e);
+   512→   512→    drag.current = { mode: 'move', startX: pt.x, startY: pt.y, orig: { ...ann } };
+   513→   513→    try {
+   514→   514→      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+   515→   515→    } catch {
+   516→   516→      // synthetic pointers
+   517→   517→    }
+   518→   518→  };
+   519→   519→
+   520→   520→  const beginResize = (e: React.PointerEvent, ann: AnyAnnotation, dir: 'nw' | 'ne' | 'sw' | 'se') => {
+   521→   521→    e.stopPropagation();
+   522→   522→    const pt = toDisplay(e);
+   523→   523→    drag.current = { mode: 'resize', startX: pt.x, startY: pt.y, orig: { ...ann }, dir };
+   524→   524→    try {
+   525→   525→      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+   526→   526→    } catch {
+   527→   527→      // synthetic pointers
+   528→   528→    }
+   529→   529→  };
+   530→   530→
+   531→   531→  const onMovePointerMove = (e: React.PointerEvent) => {
+   532→   532→    const d = drag.current;
+   533→   533→    if (!d || !d.orig) return;
+   534→   534→    const pt = toDisplay(e);
+   535→   535→    if (d.mode === 'move') {
+   536→   536→      const dx = pt.x - d.startX;
+   537→   537→      const dy = pt.y - d.startY;
+   538→   538→      if (Math.abs(dx) + Math.abs(dy) > 2) d.moved = true;
+   539→   539→      store.updateAnnotationLive(d.orig.id, {
+   540→   540→        x: d.orig.x + dx,
+   541→   541→        y: d.orig.y + dy,
+   542→   542→        ...(d.orig.type === 'draw'
+   543→   543→          ? {
+   544→   544→              points: d.orig.points.map((q) => ({
+   545→   545→                x: q.x + dx,
+   546→   546→                y: q.y + dy,
+   547→   547→              })),
+   548→   548→            }
+   549→   549→          : {}),
+   550→   550→      } as Partial<AnyAnnotation>);
+   551→   551→    } else if (d.mode === 'resize') {
+   552→   552→      const dx = pt.x - d.startX;
+   553→   553→      const dy = pt.y - d.startY;
+   554→   554→      const o = d.orig;
+   555→   555→      let { x, y, width, height } = o;
+   556→   556→      if (d.dir === 'se') {
+   557→   557→        width = o.width + dx;
+   558→   558→        height = o.height + dy;
+   559→   559→      } else if (d.dir === 'sw') {
+   560→   560→        x = o.x + dx;
+   561→   561→        width = o.width - dx;
+   562→   562→        height = o.height + dy;
+   563→   563→      } else if (d.dir === 'ne') {
+   564→   564→        y = o.y + dy;
+   565→   565→        width = o.width + dx;
+   566→   566→        height = o.height - dy;
+   567→   567→      } else {
+   568→   568→        x = o.x + dx;
+   569→   569→        y = o.y + dy;
+   570→   570→        width = o.width - dx;
+   571→   571→        height = o.height - dy;
+   572→   572→      }
+   573→   573→      store.updateAnnotationLive(o.id, { x, y, width, height } as Partial<AnyAnnotation>);
+   574→   574→    }
+   575→   575→  };
+   576→   576→
+   577→   577→  const endMove = () => {
+   578→   578→    const d = drag.current;
+   579→   579→    drag.current = null;
+   580→   580→    if (d && d.moved) store.commitAnnotationHistory();
+   581→   581→  };
+   582→   582→
+   583→   583→  // ---------- annotation element ----------
+   584→   584→
+   585→   585→  const renderAnnotation = (ann: AnyAnnotation, idx: number) => {
+   586→   586→    const selected = ann.id === selectedAnnotationId;
+   587→   587→    const interactive = activeTool === 'select';
+   588→   588→    const bbox = selBbox(ann);
+   589→   589→    const common: React.CSSProperties = {
+   590→   590→      left: bbox.x * zoom,
+   591→   591→      top: bbox.y * zoom,
+   592→   592→      width: Math.max(1, bbox.w * zoom),
+   593→   593→      height: Math.max(1, bbox.h * zoom),
+   594→   594→      zIndex: idx + 1,
+   595→   595→    };
+   596→   596→
+   597→   597→    let inner: React.ReactNode = null;
+   598→   598→
+   599→   599→    if (ann.type === 'text') {
+   600→   600→      const isEditing = editingId === ann.id;
+   601→   601→      inner = (
+   602→   602→        <div
+   603→   603→          className={`ann-text ${isEditing ? 'editing' : ''}`}
+   604→   604→          style={{
+   605→   605→            fontFamily: FONT_FAMILY_CSS[ann.fontFamily],
+   606→   606→            fontSize: ann.fontSize * zoom,
+   607→   607→            color: ann.color,
+   608→   608→            fontWeight: ann.bold ? 700 : 400,
+   609→   609→            fontStyle: ann.italic ? 'italic' : 'normal',
+   610→   610→            textAlign: ann.align,
+   611→   611→            minHeight: ann.fontSize * 1.35 * zoom,
+   612→   612→            lineHeight: 1.25,
+   613→   613→            transform: 'translateY(-15%)',
+   614→   614→          }}
+   615→   615→          contentEditable={isEditing}
+   616→   616→          suppressContentEditableWarning
+   617→   617→          ref={(el) => {
+   618→   618→            if (el && isEditing && !el.dataset.focused) {
+   619→   619→              el.dataset.focused = '1';
+   620→   620→              el.focus();
+   621→   621→              placeCaretEnd(el);
+   622→   622→            }
+   623→   623→            if (el && !isEditing) delete el.dataset.focused;
+   624→   624→          }}
+   625→   625→          onInput={(e) =>
+   626→   626→            store.updateAnnotationLive(ann.id, {
+   627→   627→              text: (e.currentTarget as HTMLDivElement).innerText.replace(/\n$/, ''),
+   628→   628→            } as Partial<AnyAnnotation>)
+   629→   629→          }
+   630→   630→          onBlur={(e) => {
+   631→   631→            const text = (e.currentTarget as HTMLDivElement).innerText.replace(/\n$/, '');
+   632→   632→            setEditingId(null);
+   633→   633→            if (!text.trim()) store.deleteAnnotation(ann.id);
+   634→   634→            else store.commitAnnotationHistory();
+   635→   635→          }}
+   636→   636→          onKeyDown={(e) => {
+   637→   637→            if (e.key === 'Escape') (e.currentTarget as HTMLDivElement).blur();
+   638→   638→            e.stopPropagation();
+   639→   639→          }}
+   640→   640→        >
+   641→   641→          {ann.text}
+   642→   642→        </div>
+   643→   643→      );
+   644→   644→    } else if (ann.type === 'shape') {
+   645→   645→      const W = bbox.w * zoom;
+   646→   646→      const H = bbox.h * zoom;
+   647→   647→      const sw = ann.strokeWidth * zoom;
+   648→   648→      const stroke = ann.strokeColor;
+   649→   649→      const flipX = ann.width < 0;
+   650→   650→      const flipY = ann.height < 0;
+   651→   651→      inner = (
+   652→   652→        <svg className="ann-shape-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+   653→   653→          {ann.shape === 'rectangle' && (
+   654→   654→            <rect
+   655→   655→              x={sw / 2} y={sw / 2}
+   656→   656→              width={Math.max(0, W - sw)} height={Math.max(0, H - sw)}
+   657→   657→              fill={ann.fillColor === 'transparent' ? 'none' : ann.fillColor}
+   658→   658→              fillOpacity={ann.opacity}
+   659→   659→              stroke={sw > 0 ? stroke : 'none'}
+   660→   660→              strokeWidth={sw}
+   661→   661→              rx={2}
+   662→   662→            />
+   663→   663→          )}
+   664→   664→          {ann.shape === 'ellipse' && (
+   665→   665→            <ellipse
+   666→   666→              cx={W / 2} cy={H / 2}
+   667→   667→              rx={Math.max(1, W / 2 - sw / 2)} ry={Math.max(1, H / 2 - sw / 2)}
+   668→   668→              fill={ann.fillColor === 'transparent' ? 'none' : ann.fillColor}
+   669→   669→              fillOpacity={ann.opacity}
+   670→   670→              stroke={sw > 0 ? stroke : 'none'}
+   671→   671→              strokeWidth={sw}
+   672→   672→            />
+   673→   673→          )}
+   674→   674→          {(ann.shape === 'line' || ann.shape === 'arrow') && (() => {
+   675→   675→            const x1 = flipX ? W : 0;
+   676→   676→            const y1 = flipY ? H : 0;
+   677→   677→            const x2 = flipX ? 0 : W;
+   678→   678→            const y2 = flipY ? 0 : H;
+   679→   679→            return (
+   680→   680→              <>
+   681→   681→                <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={stroke} strokeWidth={sw} strokeLinecap="round" />
+   682→   682→                {ann.shape === 'arrow' && (() => {
+   683→   683→                  const ang = Math.atan2(y2 - y1, x2 - x1);
+   684→   684→                  const head = Math.max(10, sw * 4);
+   685→   685→                  const s = Math.PI / 7;
+   686→   686→                  return (
+   687→   687→                    <>
+   688→   688→                      <line x1={x2} y1={y2} x2={x2 + head * Math.cos(ang + Math.PI - s)} y2={y2 + head * Math.sin(ang + Math.PI - s)} stroke={stroke} strokeWidth={sw} strokeLinecap="round" />
+   689→   689→                      <line x1={x2} y1={y2} x2={x2 + head * Math.cos(ang + Math.PI + s)} y2={y2 + head * Math.sin(ang + Math.PI + s)} stroke={stroke} strokeWidth={sw} strokeLinecap="round" />
+   690→   690→                    </>
+   691→   691→                  );
+   692→   692→                })()}
+   693→   693→              </>
+   694→   694→            );
+   695→   695→          })()}
+   696→   696→        </svg>
+   697→   697→      );
+   698→   698→    } else if (ann.type === 'draw') {
+   699→   699→      const xs = ann.points.map((p) => p.x);
+   700→   700→      const ys = ann.points.map((p) => p.y);
+   701→   701→      const minX = Math.min(...xs);
+   702→   702→      const minY = Math.min(...ys);
+   703→   703→      const maxX = Math.max(...xs);
+   704→   704→      const maxY = Math.max(...ys);
+   705→   705→      const isHl = ann.tool === 'highlight';
+   706→   706→      const pad = (ann.strokeWidth * zoom) / 2 + 2;
+   707→   707→      const w = (maxX - minX) * zoom + pad * 2;
+   708→   708→      const h = (maxY - minY) * zoom + pad * 2;
+   709→   709→      Object.assign(common, {
+   710→   710→        left: (minX - pad / zoom) * zoom,
+   711→   711→        top: (minY - pad / zoom) * zoom,
+   712→   712→        width: w,
+   713→   713→        height: h,
+   714→   714→        pointerEvents: 'none' as const,
+   715→   715→      });
+   716→   716→      inner = (
+   717→   717→        <svg
+   718→   718→          className="ann-shape-svg"
+   719→   719→          viewBox={`0 0 ${w} ${h}`}
+   720→   720→          style={{ width: w, height: h, mixBlendMode: isHl ? 'multiply' : undefined }}
+   721→   721→        >
+   722→   722→          <polyline
+   723→   723→            points={ann.points.map((p) => `${(p.x - minX) * zoom + pad},${(p.y - minY) * zoom + pad}`).join(' ')}
+   724→   724→            fill="none"
+   725→   725→            stroke={ann.color}
+   726→   726→            strokeWidth={ann.strokeWidth * zoom}
+   727→   727→            strokeOpacity={isHl ? 0.4 : 1}
+   728→   728→            strokeLinecap="round"
+   729→   729→            strokeLinejoin="round"
+   730→   730→          />
+   731→   731→        </svg>
+   732→   732→      );
+   733→   733→    } else if (ann.type === 'markup') {
+   734→   734→      const y = ann.style === 'underline' ? bbox.h - ann.thickness / 2 : bbox.h / 2;
+   735→   735→      inner = (
+   736→   736→        <svg className="ann-shape-svg" viewBox={`0 0 ${common.width} ${common.height}`} preserveAspectRatio="none" style={{ mixBlendMode: 'multiply' }}>
+   737→   737→          <line x1={0} y1={y * zoom} x2={common.width} y2={y * zoom} stroke={ann.color} strokeWidth={Math.max(1.5, ann.thickness * zoom)} strokeLinecap="round" />
+   738→   738→        </svg>
+   739→   739→      );
+   740→   740→    } else if (ann.type === 'whiteout') {
+   741→   741→      inner = <div className="ann-whiteout" style={{ background: ann.fill || '#ffffff' }} />;
+   742→   742→    } else if (ann.type === 'image' || ann.type === 'signature') {
+   743→   743→      inner = <img className="ann-img" src={ann.dataUrl} alt={ann.type === 'signature' ? 'Signature' : 'Image'} draggable={false} />;
+   744→   744→    } else if (ann.type === 'link') {
+   745→   745→      inner = (
+   746→   746→        <div
+   747→   747→          className="ann-link"
+   748→   748→          onDoubleClick={() => {
+   749→   749→            const u = sanitizeLinkUrl(ann.url);
+   750→   750→            if (u) window.open(u, '_blank', 'noopener');
+   751→   751→          }}
+   752→   752→          title={`${ann.url} — double-click to open`}
+   753→   753→        >
+   754→   754→          <Link2 size={13} />
+   755→   755→        </div>
+   756→   756→      );
+   757→   757→    } else if (ann.type === 'formfield') {
+   758→   758→      if (ann.fieldType === 'checkbox') {
+   759→   759→        inner = (
+   760→   760→          <input
+   761→   761→            type="checkbox"
+   762→   762→            className="ann-formfield"
+   763→   763→            checked={ann.value === true}
+   764→   764→            onChange={(e) => store.updateAnnotation(ann.id, { value: e.target.checked } as Partial<AnyAnnotation>)}
+   765→   765→            onPointerDown={(e) => e.stopPropagation()}
+   766→   766→            aria-label={ann.name}
+   767→   767→          />
+   768→   768→        );
+   769→   769→      } else if (ann.fieldType === 'dropdown') {
+   770→   770→        inner = (
+   771→   771→          <select
+   772→   772→            className="ann-formfield"
+   773→   773→            value={String(ann.value ?? '')}
+   774→   774→            onChange={(e) => store.updateAnnotation(ann.id, { value: e.target.value } as Partial<AnyAnnotation>)}
+   775→   775→            onPointerDown={(e) => e.stopPropagation()}
+   776→   776→            aria-label={ann.name}
+   777→   777→          >
+   778→   778→            {(ann.options ?? []).map((o) => (
+   779→   779→              <option key={o} value={o}>{o}</option>
+   780→   780→            ))}
+   781→   781→          </select>
+   782→   782→        );
+   783→   783→      } else {
+   784→   784→        inner = (
+   785→   785→          <input
+   786→   786→            type="text"
+   787→   787→            className="ann-formfield"
+   788→   788→            value={String(ann.value ?? '')}
+   789→   789→            placeholder={selected ? 'Field value…' : ann.name}
+   790→   790→            onChange={(e) => store.updateAnnotationLive(ann.id, { value: e.target.value } as Partial<AnyAnnotation>)}
+   791→   791→            onBlur={() => store.commitAnnotationHistory()}
+   792→   792→            onPointerDown={(e) => e.stopPropagation()}
+   793→   793→            onKeyDown={(e) => e.stopPropagation()}
+   794→   794→            aria-label={ann.name}
+   795→   795→          />
+   796→   796→        );
+   797→   797→      }
+   798→   798→    } else if (ann.type === 'sticky') {
+   799→   799→      inner =
+   800→   800→        editingId === ann.id ? (
+   801→   801→          <textarea
+   802→   802→            className="pe-scroll"
+   803→   803→            defaultValue={ann.text}
+   804→   804→            autoFocus
+   805→   805→            onBlur={(e) => {
+   806→   806→              const text = e.currentTarget.value;
+   807→   807→              setEditingId(null);
+   808→   808→              store.updateAnnotation(ann.id, { text } as Partial<AnyAnnotation>);
+   809→   809→            }}
+   810→   810→            onKeyDown={(e) => {
+   811→   811→              if (e.key === 'Escape') (e.currentTarget as HTMLTextAreaElement).blur();
+   812→   812→              e.stopPropagation();
+   813→   813→            }}
+   814→   814→          />
+   815→   815→        ) : (
+   816→   816→          <div style={{ whiteSpace: 'pre-wrap', color: '#43330a', fontFamily: 'inherit' }}>
+   817→   817→            {ann.text || <span style={{ opacity: 0.5 }}>Click to add note…</span>}
+   818→   818→          </div>
+   819→   819→        );
+   820→   820→    }
+   821→   821→
+   822→   822→    return (
+   823→   823→      <div
+   824→   824→        key={ann.id}
+   825→   825→        className={`ann ${interactive ? 'selectable' : ''} ${selected ? 'selected' : ''}`}
+   826→   826→        style={common}
+   827→   827→        onPointerDown={(e) => beginMove(e, ann)}
+   828→   828→        onPointerMove={onMovePointerMove}
+   829→   829→        onPointerUp={endMove}
+   830→   830→        onDoubleClick={() => {
+   831→   831→          if (ann.type === 'text') setEditingId(ann.id);
+   832→   832→          if (ann.type === 'sticky') setEditingId(ann.id);
+   833→   833→          if (ann.type === 'link') {
+   834→   834→            const u = sanitizeLinkUrl(ann.url);
+   835→   835→            if (u) window.open(u, '_blank', 'noopener');
+   836→   836→          }
+   837→   837→          if (ann.type === 'formfield') store.openModal('link', ann.id);
+   838→   838→        }}
+   839→   839→      >
+   840→   840→        {inner}
+   841→   841→        {selected && interactive && (
+   842→   842→          <>
+   843→   843→            {(['nw', 'ne', 'sw', 'se'] as const).map((dir) => (
+   844→   844→              <div
+   845→   845→                key={dir}
+   846→   846→                className={`handle ${dir}`}
+   847→   847→                onPointerDown={(e) => beginResize(e, ann, dir)}
+   848→   848→                onPointerMove={onMovePointerMove}
+   849→   849→                onPointerUp={endMove}
+   850→   850→              />
+   851→   851→            ))}
+   852→   852→          </>
+   853→   853→        )}
+   854→   854→      </div>
+   855→   855→    );
+   856→   856→  };
+   857→   857→  void propertiesOpen;
+   858→   858→  const creatingTool = creating && activeTool !== 'select';
+   859→   859→  const overlayInteractive = creatingTool || activeTool === 'select' || activeTool === 'edittext' || activeTool === 'crop';
+   860→   860→
+   861→   861→  // crop rect shown: draft during drag > pending confirm > committed page crop
+   862→   862→  const cropShown = cropDraft ?? cropConfirm ?? page.crop ?? null;
+   863→   863→
+   864→   864→  return (
+   865→   865→    <div className="page-wrap" ref={holderRef} data-page={sequenceIndex}>
+   866→   866→      <canvas ref={canvasRef} style={{ width: cssW, height: cssH }} />
+   867→   867→      {cropShown && (() => {
+   868→   868→        const rx = Math.max(0, cropShown.x) * zoom;
+   869→   869→        const ry = Math.max(0, cropShown.y) * zoom;
+   870→   870→        const rw = Math.min(cssW - rx, cropShown.width * zoom);
+   871→   871→        const rh = Math.min(cssH - ry, cropShown.height * zoom);
+   872→   872→        const dim = { position: 'absolute' as const, background: 'rgba(15,18,25,0.45)', pointerEvents: 'none' as const };
+   873→   873→        return (
+   874→   874→          <>
+   875→   875→            <div style={{ ...dim, left: 0, top: 0, width: '100%', height: Math.max(0, ry) }} />
+   876→   876→            <div style={{ ...dim, left: 0, top: ry + rh, width: '100%', height: Math.max(0, cssH - ry - rh) }} />
+   877→   877→            <div style={{ ...dim, left: 0, top: ry, width: Math.max(0, rx), height: rh }} />
+   878→   878→            <div style={{ ...dim, left: rx + rw, top: ry, width: Math.max(0, cssW - rx - rw), height: rh }} />
+   879→   879→            <div
+   880→   880→              style={{
+   881→   881→                position: 'absolute', left: rx, top: ry, width: rw, height: rh,
+   882→   882→                border: '1.5px dashed var(--accent, #4c8dff)', pointerEvents: 'none', zIndex: 60,
+   883→   883→              }}
+   884→   884→            />
+   885→   885→          </>
+   886→   886→        );
+   887→   887→      })()}
+   888→   888→      <div
+   889→   889→        ref={overlayRef}
+   890→   890→        className={`annotation-layer ${overlayInteractive ? 'creating' : ''}`}
+   891→   891→        style={{ width: cssW, height: cssH, pointerEvents: overlayInteractive ? 'auto' : 'none' }}
+   892→   892→        onPointerDown={onOverlayPointerDown}
+   893→   893→        onPointerMove={onOverlayPointerMove}
+   894→   894→        onPointerUp={onOverlayPointerUp}
+   895→   895→        onPointerLeave={() => {
+   896→   896→          setCursor({ x: 0, y: 0, active: false });
+   897→   897→          setHoverLine(null);
+   898→   898→        }}
+   899→   899→      >
+   900→   900→        {pageAnnotations.map(renderAnnotation)}
+   901→   901→        {activeTool === 'edittext' && hoverLine && !editDraft && (
+   902→   902→          <div
+   903→   903→            className="edittext-hover"
+   904→   904→            style={{
+   905→   905→              left: hoverLine.rect.x * zoom,
+   906→   906→              top: hoverLine.rect.y * zoom,
+   907→   907→              width: hoverLine.rect.width * zoom,
+   908→   908→              height: hoverLine.rect.height * zoom,
+   909→   909→            }}
+   910→   910→          />
+   911→   911→        )}
+   912→   912→        {editDraft && (
+   913→   913→          <div
+   914→   914→            className="edittext-editor"
+   915→   915→            contentEditable
+   916→   916→            suppressContentEditableWarning
+   917→   917→            style={{
+   918→   918→              left: editDraft.line.rect.x * zoom,
+   919→   919→              top: editDraft.line.rect.y * zoom,
+   920→   920→              minWidth: Math.max(30, editDraft.line.rect.width * zoom + 24),
+   921→   921→              fontSize: editDraft.line.fontSize * zoom,
+   922→   922→              lineHeight: `${editDraft.line.fontSize * zoom}px`,
+   923→   923→              fontFamily: FONT_FAMILY_CSS[editDraft.line.fontFamily],
+   924→   924→              fontWeight: editDraft.line.bold ? 700 : 400,
+   925→   925→              fontStyle: editDraft.line.italic ? 'italic' : 'normal',
+   926→   926→              color: editDraft.color,
+   927→   927→              background: editDraft.background,
+   928→   928→            }}
+   929→   929→            ref={(el) => {
+   930→   930→              if (el && !el.dataset.init) {
+   931→   931→                el.dataset.init = '1';
+   932→   932→                el.innerText = editDraft.line.text;
+   933→   933→                el.focus();
+   934→   934→                placeCaretEnd(el);
+   935→   935→              }
+   936→   936→            }}
+   937→   937→            onBlur={(e) => commitTextEdit((e.currentTarget as HTMLDivElement).innerText)}
+   938→   938→            onInput={() => {
+   939→   939→              if (skipCommitRef.current) skipCommitRef.current = false;
+   940→   940→            }}
+   941→   941→            onKeyDown={(e) => {
+   942→   942→              e.stopPropagation();
+   943→   943→              if (e.key === 'Enter') {
+   944→   944→                e.preventDefault();
+   945→   945→                (e.currentTarget as HTMLDivElement).blur();
+   946→   946→              }
+   947→   947→              if (e.key === 'Escape') {
+   948→   948→                skipCommitRef.current = true;
+   949→   949→                (e.currentTarget as HTMLDivElement).blur();
+   950→   950→              }
+   951→   951→            }}
+   952→   952→          />
+   953→   953→        )}
+   954→   954→        {preview && (
+   955→   955→          <div
+   956→   956→            className="ann"
+   957→   957→            style={{
+   958→   958→              left: Math.min(preview.x, preview.x + preview.width) * zoom,
+   959→   959→              top: Math.min(preview.y, preview.y + preview.height) * zoom,
+   960→   960→              width: Math.abs(preview.width) * zoom,
+   961→   961→              height: Math.max(2, Math.abs(preview.height)) * zoom,
+   962→   962→              pointerEvents: 'none',
+   963→   963→              zIndex: 999,
+   964→   964→            }}
+   965→   965→          >
+   966→   966→            {preview.type === 'whiteout' && <div className="ann-whiteout" style={{ opacity: 0.85 }} />}
+   967→   967→            {preview.type === 'shape' && (() => {
+   968→   968→              if (preview.shape === 'line' || preview.shape === 'arrow') {
+   969→   969→                const W = Math.abs(preview.width) * zoom;
+   970→   970→                const H = Math.max(2, Math.abs(preview.height)) * zoom;
+   971→   971→                const x1 = preview.width < 0 ? W : 0;
+   972→   972→                const y1 = preview.height < 0 ? H : 0;
+   973→   973→                const x2 = preview.width < 0 ? 0 : W;
+   974→   974→                const y2 = preview.height < 0 ? 0 : H;
+   975→   975→                return (
+   976→   976→                  <svg className="ann-shape-svg" viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: '100%' }}>
+   977→   977→                    <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={defaults.shapeStrokeColor} strokeWidth={defaults.shapeStrokeWidth * zoom} strokeLinecap="round" />
+   978→   978→                  </svg>
+   979→   979→                );
+   980→   980→              }
+   981→   981→              return (
+   982→   982→                <div
+   983→   983→                  style={{
+   984→   984→                    width: '100%', height: '100%',
+   985→   985→                    border: `${defaults.shapeStrokeWidth}px solid ${defaults.shapeStrokeColor}`,
+   986→   986→                    background: defaults.shapeFillColor === 'transparent' ? 'transparent' : defaults.shapeFillColor,
+   987→   987→                    borderRadius: defaults.shapeType === 'ellipse' ? '50%' : 2,
+   988→   988→                    pointerEvents: 'none',
+   989→   989→                  }}
+   990→   990→                />
+   991→   991→              );
+   992→   992→            })()}
+   993→   993→            {preview.type === 'markup' && (
+   994→   994→              <div style={{ width: '100%', height: 2, background: defaults.markupColor, marginTop: 0 }} />
+   995→   995→            )}
+   996→   996→          </div>
+   997→   997→        )}
+   998→   998→      </div>
+   999→   999→      {cropConfirm && (
+  1000→  1000→        <div className="crop-confirm" data-no-drag>
+  1001→  1001→          <span className="crop-confirm-label">
+  1002→  1002→            Crop {Math.round(cropConfirm.width)} × {Math.round(cropConfirm.height)} pt
+  1003→  1003→          </span>
+  1004→  1004→          <button
+  1005→  1005→            className="btn small primary"
+  1006→  1006→            onClick={() => {
+  1007→  1007→              store.setPageCrop(sequenceIndex, cropConfirm);
+  1008→  1008→              setCropConfirm(null);
+  1009→  1009→              store.setTool('select');
+  1010→  1010→              logAction('crop', `page ${sequenceIndex + 1}`);
+  1011→  1011→            }}
+  1012→  1012→          >
+  1013→  1013→            This page
+  1014→  1014→          </button>
+  1015→  1015→          <button
+  1016→  1016→            className="btn small"
+  1017→  1017→            onClick={() => {
+  1018→  1018→              store.setAllPagesCrop(cropConfirm);
+  1019→  1019→              setCropConfirm(null);
+  1020→  1020→              store.setTool('select');
+  1021→  1021→              logAction('crop-all', `${store.getSnapshot().pages.length} pages`);
+  1022→  1022→            }}
+  1023→  1023→          >
+  1024→  1024→            All pages
+  1025→  1025→          </button>
+  1026→  1026→          <button className="btn small ghost" onClick={() => setCropConfirm(null)}>Cancel</button>
+  1027→  1027→        </div>
+  1028→  1028→      )}
+  1029→  1029→    </div>
+  1030→  1030→  );
+  1031→  1031→}
+  1032→  1032→
+  1033→  1033→function placeCaretEnd(el: HTMLElement) {
+  1034→  1034→  const range = document.createRange();
+  1035→  1035→  range.selectNodeContents(el);
+  1036→  1036→  range.collapse(false);
+  1037→  1037→  const sel = window.getSelection();
+  1038→  1038→  sel?.removeAllRanges();
+  1039→  1039→  sel?.addRange(range);
+  1040→  1040→}
+  1041→  1041→
