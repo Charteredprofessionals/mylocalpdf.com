@@ -53,13 +53,15 @@ async function testPartialWordKill() {
   console.log('\n== partial word kill (Std-14 Helvetica, no /Widths) ==');
   const { bytes } = await buildStd14();
   const doc = await PDFDocument.load(bytes);
-  // "Alpha Bravo " at 12pt Helvetica: A=667 l=222 p=556 h=556 a=556 sp=278 B=667 r=333 a=556 v=500 o=556 sp=278
-  const wAlpha = (667 + 222 + 556 + 556 + 556) / 1000 * 12; // 30.684
-  const wSp = 278 / 1000 * 12;
-  const wBravo = (667 + 333 + 556 + 500 + 556 + 556) / 1000 * 12; // 37.812
+  // exact Helvetica AFM advance sums (units/1000 · 12pt) — no kerning, matching
+  // how Tj advances actually accumulate (pdf-lib's widthOfTextAtSize adds AFM
+  // kern pairs, which content-stream shows do NOT apply)
+  const wAlpha = ((667 + 222 + 556 + 556 + 556) / 1000) * 12; // 30.684
+  const wSp = (278 / 1000) * 12;
+  const wBravo = ((667 + 333 + 556 + 500 + 556) / 1000) * 12; // 31.344
+  const wCharlie = ((722 + 556 + 556 + 333 + 222 + 222 + 556) / 1000) * 12; // 38.016
   const charlieX = 50 + wAlpha + wSp + wBravo + wSp; // start of "Charlie"
-  const wCharlie = (667 + 556 + 556 + 333 + 556 + 222 + 556) / 1000 * 12; // 41.388
-  const rects = [{ x: charlieX - 1, y: 235, w: wCharlie + 2, h: 18 }];
+  const rects = [{ x: charlieX + 0.2, y: 235, w: wCharlie - 0.4, h: 18 }];
   const stats = await applyTrueRedaction(doc, new Map([[0, rects]]));
   const out = await doc.save({ useObjectStreams: false });
   const items = await extractText(out);
@@ -126,10 +128,11 @@ async function testTrueTypeWithWidths() {
   page.drawText('Embed Alpha Secret Bravo', { x: 40, y: 200, size: 14, font });
   const bytes = await doc.save();
   const doc2 = await PDFDocument.load(bytes);
+  doc2.registerFontkit(fontkit);
   const id = (await doc2.embedFont(new Uint8Array(readFileSync('public/fonts/Tinos-Regular.ttf')), { subset: true }));
   const w = (s: string) => id.widthOfTextAtSize(s, 14);
   const x0 = 40 + w('Embed Alpha ');
-  const rects = [{ x: x0, y: 196, w: w('Secret') + 1, h: 18 }];
+  const rects = [{ x: x0 + 0.2, y: 196, w: w('Secret') - 0.4, h: 18 }];
   await applyTrueRedaction(doc2, new Map([[0, rects]]));
   const out = await doc2.save({ useObjectStreams: false });
   const items = await extractText(out);
@@ -169,17 +172,20 @@ async function testQuoteAndKernOps() {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const page = doc.addPage([400, 300]);
-  const content = `BT /${font.name} 14 Tf 1 0 0 1 40 220 Td (First) Tj 20 TL [(Ker) 40 (ned Sec) -20 (ret) 10 ( end)] TJ 20 TL (Last) Tj ET`;
-  page.pushOperators();
+  page.drawText('x', { x: 10, y: 10, size: 8, font }); // creates Resources with the uniquified key
   const bytes0 = await doc.save();
-  // splice content
+  // splice content — reuse the REAL font resource key (pdf-lib uniquifies names)
   const { PDFArray, PDFRawStream, decodePDFRawStream } = await import('pdf-lib');
   const loaded = await PDFDocument.load(bytes0);
   const node = loaded.getPage(0).node;
   const contents = node.Contents() as PDFArray;
   const stream = loaded.context.lookup(contents.get(0)) as PDFRawStream;
   const dec = decodePDFRawStream(stream).decode();
-  const replaced = new TextDecoder('latin1').decode(dec).replace(/BT[\s\S]*?ET/, content);
+  const original = new TextDecoder('latin1').decode(dec);
+  const keyMatch = original.match(/\/([A-Za-z0-9_.-]+)\s+\d+(?:\.\d+)?\s+Tf/);
+  const fontKey = keyMatch ? keyMatch[1] : font.name;
+  const content = `BT /${fontKey} 14 Tf 1 0 0 1 40 220 Td (First) Tj 20 TL [(Ker) 40 (ned Sec) -20 (ret) 10 ( end)] TJ 20 TL (Last) Tj ET`;
+  const replaced = original.replace(/BT[\s\S]*?ET/, content);
   const mutable = stream as unknown as { dict: unknown; contents: Uint8Array };
   mutable.dict = loaded.context.obj({ Length: replaced.length });
   mutable.contents = new Uint8Array([...replaced].map((c) => c.charCodeAt(0)));
@@ -203,6 +209,10 @@ async function testQuoteAndKernOps() {
   check('kern: ret gone', !joined.includes('ret'), joined);
   check('kern: First survives', joined.includes('First'), joined);
   check('kern: Last survives', joined.includes('Last'), joined);
+  // rect (derived from the merged item band) covers "ned Secret en" —
+  // survivors must be First + Ker + nd + Last, all at original positions
+  check('kern: Ker + nd survive', joined.includes('Ker') && joined.includes('nd'), joined);
+  check('kern: killed middle gone', !joined.includes('Sec') && !joined.includes('ret') && !joined.includes('ne '), joined);
 }
 
 async function testNoRedactionNoop() {

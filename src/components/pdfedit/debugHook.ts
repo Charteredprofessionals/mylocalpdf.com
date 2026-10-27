@@ -172,5 +172,47 @@ export function installDebugHook() {
       const source = s.pages[0].isBlank ? -1 : s.pages[0].originalIndex;
       return { text: source >= 0 ? await extractPageText(s.pdfDoc, source) : '' };
     },
+    /**
+     * True-redaction E2E — exports with the CURRENT annotations (Redact boxes
+     * are destroyed on export), round-trips the bytes through pdf.js and
+     * reports whether `needle` is absent from every page plus the surviving
+     * page-1 text and the engine's surgery stats.
+     */
+    debugRedactVerify: async (needle: string) => {
+      const s = store.getSnapshot();
+      if (!s.fileBytes) return { error: 'no document' };
+      try {
+        const bytes = await exportModifiedPdf({
+          fileName: s.fileName,
+          sourceBytes: s.fileBytes,
+          pages: s.pages,
+          annotations: s.annotations,
+          bates: s.bates ?? undefined,
+          watermark: s.watermark ?? undefined,
+          headerFooter: s.headerFooter ?? undefined,
+          flattenForms: s.flattenForms,
+        });
+        const { loadDocument, extractPageText } = await import('@/engine/pdfRenderer');
+        const { pdfDoc } = await loadDocument(bytes);
+        const pageTexts: string[] = [];
+        for (let i = 0; i < pdfDoc.numPages; i++) {
+          pageTexts.push(await extractPageText(pdfDoc, i));
+        }
+        const joined = pageTexts.join('\n---page---\n');
+        const { getLastRedactStats } = await import('@/engine/redact');
+        return {
+          size: bytes.length,
+          needle,
+          removed: !joined.includes(needle),
+          page1Text: pageTexts[0]?.slice(0, 500) ?? '',
+          redactStats: getLastRedactStats(),
+          annotations: s.annotations
+            .filter((a) => a.type === 'whiteout')
+            .map((a) => ({ fill: (a as { fill?: string }).fill, redact: !!(a as { redact?: boolean }).redact })),
+        };
+      } catch (error) {
+        return { needle, error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
+      }
+    },
   };
 }

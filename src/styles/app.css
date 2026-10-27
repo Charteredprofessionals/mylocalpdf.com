@@ -1179,6 +1179,11 @@ button {
   display: block;
   margin-bottom: 5px;
 }
+.field-hint {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
 .field {
   display: flex;
   flex-direction: column;

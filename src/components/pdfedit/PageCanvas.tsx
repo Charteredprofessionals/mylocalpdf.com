@@ -533,7 +533,7 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
       d.draft = draft;
       setPreview(draft);
     } else if (coverTool) {
-      const draft: AnyAnnotation = { id: 'preview', type: 'whiteout', pageIndex: sequenceIndex, x, y, width: w, height: h, fill: coverDefaultFill };
+      const draft: AnyAnnotation = { id: 'preview', type: 'whiteout', pageIndex: sequenceIndex, x, y, width: w, height: h, fill: coverDefaultFill, redact: activeTool === 'redact' };
       d.draft = draft;
       setPreview(draft);
     } else if (activeTool === 'underline' || activeTool === 'strikethrough') {

@@ -106,6 +106,7 @@ export interface MarkupAnnotation extends AnnotationBase {
 export interface WhiteoutAnnotation extends AnnotationBase {
   type: 'whiteout';
   fill?: string; // sampled page background color (default white)
+  redact?: boolean; // true → TRUE redaction: underlying content is REMOVED from the exported PDF (Redact tool default); absent/false → visual cover only (Whiteout tool)
 }
 
 export interface ImageAnnotation extends AnnotationBase {

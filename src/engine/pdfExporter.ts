@@ -20,6 +20,7 @@ import fontkit from '@pdf-lib/fontkit';
 import { ERROR_CODES, PdfEditError, wrapError } from './errors';
 import { logAction } from './audit';
 import { isSafeLinkUrl } from './sanitize';
+import { applyTrueRedaction, setLastRedactStats, type RedactRect } from './redact';
 import {
   displayPointToUser,
   displayRectToUser,
@@ -371,6 +372,27 @@ function applyCropBox(page: PDFPage, p: PageInfo): void {
   page.setCropBox(r.x, r.y, r.width, r.height);
 }
 
+/**
+ * Redaction rects per final page index — whiteout boxes flagged `redact` are
+ * true redactions (content REMOVED on export), plain whiteout boxes are
+ * visual covers only. Rects are converted to unrotated user space with the
+ * exact same mapping the cover rectangles are drawn with, so surgery and
+ * cover always agree.
+ */
+function collectRedactRects(pages: PageInfo[], annotations: AnyAnnotation[]): Map<number, RedactRect[]> {
+  const map = new Map<number, RedactRect[]>();
+  pages.forEach((p, i) => {
+    const rects: RedactRect[] = [];
+    for (const a of annotations) {
+      if (a.pageIndex !== i || a.type !== 'whiteout' || !a.redact) continue;
+      const r = displayRectToUser(a.x, a.y, a.width, a.height, p.width, p.height, p.rotation);
+      rects.push({ x: r.x, y: r.y, w: r.width, h: r.height });
+    }
+    if (rects.length) map.set(i, rects);
+  });
+  return map;
+}
+
 /** Replace Sejda-style tokens in header/footer text. */
 function expandTokens(
   text: string,
@@ -549,6 +571,24 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
       } catch {
         // no fields / unsupported — best effort
       }
+    }
+
+    // TRUE REDACTION — remove every glyph/annotation/widget under boxes
+    // flagged `redact` from the content streams (runs LAST so flattened form
+    // text is caught too; the opaque cover is already drawn on top). Runs
+    // fail-closed: a page that cannot be processed aborts the export instead
+    // of silently leaving redacted text extractable.
+    const redactRects = collectRedactRects(pages, annotations);
+    if (redactRects.size > 0) {
+      const stats = await applyTrueRedaction(doc, redactRects);
+      setLastRedactStats(stats);
+      logAction(
+        'redact',
+        input.fileName,
+        `glyphs:${stats.glyphsKilled} ops:${stats.opsFullyKilled + stats.opsPartiallyRewritten} annots:${stats.annotsRemoved} fields:${stats.fieldsRemoved}`,
+      );
+    } else {
+      setLastRedactStats(null);
     }
 
     const bytes = await doc.save({ useObjectStreams: true });

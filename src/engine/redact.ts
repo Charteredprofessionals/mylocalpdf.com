@@ -82,9 +82,9 @@ const STD14_BY_BASEFONT: Record<string, string> = {
   'Helvetica-Oblique': FontNames.HelveticaOblique,
   'Helvetica-BoldOblique': FontNames.HelveticaBoldOblique,
   'Times-Roman': FontNames.TimesRoman,
-  'Times-Bold': FontNames.TimesBold,
-  'Times-Italic': FontNames.TimesItalic,
-  'Times-BoldItalic': FontNames.TimesBoldItalic,
+  'Times-Bold': FontNames.TimesRomanBold,
+  'Times-Italic': FontNames.TimesRomanItalic,
+  'Times-BoldItalic': FontNames.TimesRomanBoldItalic,
   Courier: FontNames.Courier,
   'Courier-Bold': FontNames.CourierBold,
   'Courier-Oblique': FontNames.CourierOblique,
@@ -272,6 +272,7 @@ interface FontMetrics {
   ascent: number; // 1000-em units
   descent: number;
   exactWidths: boolean; // false → kill boxes widened by a safety margin
+  fontMatrix0: number; // glyph-space → text-space scale (0.001 except exotic Type3)
 }
 
 function lookupObj(doc: PDFDocument, obj: unknown): unknown {
@@ -363,6 +364,7 @@ function fontMetrics(doc: PDFDocument, fontDict: PDFDict): FontMetrics {
     ascent: 800,
     descent: -200,
     exactWidths: false,
+    fontMatrix0: 0.001,
   };
 
   try {
@@ -460,7 +462,7 @@ type Tok =
   | { t: 'arr'; start: number; end: number; open: boolean }
   | { t: 'op'; v: string; start: number; end: number };
 
-function tokenize(src: Uint8Array): Tok[] {
+export function tokenize(src: Uint8Array): Tok[] {
   const toks: Tok[] = [];
   let i = 0;
   const n = src.length;
@@ -628,21 +630,19 @@ function killTest(rects: RedactRect[], x0: number, y0: number, x1: number, y1: n
   return false;
 }
 
-/** User-space AABB of one glyph; returns true if it hits any rect. */
+/** User-space AABB of one glyph (LOCAL box: x∈[0,glyphW], y∈[y0,y1] — the
+ *  pen position is already inside tm's translation); true if it hits any rect. */
 function glyphHit(
   rects: RedactRect[],
   tm: Mat,
   ctm: Mat,
-  penX: number,
-  penY: number,
   glyphW: number,
   y0: number,
   y1: number,
   margin: number,
 ): boolean {
-  // box corners in Tm-space
-  const bx0 = penX - margin;
-  const bx1 = penX + glyphW + margin;
+  const bx0 = -margin;
+  const bx1 = glyphW + margin;
   const by0 = Math.min(y0, y1) - margin;
   const by1 = Math.max(y0, y1) + margin;
   const m = mul(ctm, tm);
@@ -651,10 +651,7 @@ function glyphHit(
     [bx1, by0],
     [bx0, by1],
     [bx1, by1],
-  ].map(([x, y]) => {
-    const u = applyPt(m, x, y);
-    return u;
-  });
+  ].map(([x, y]) => applyPt(m, x, y));
   let ax0 = Infinity;
   let ay0 = Infinity;
   let ax1 = -Infinity;
@@ -718,27 +715,24 @@ function rewriteShowOp(
   const out: SegElem[] = [];
   let anyKill = false;
   let killCount = 0;
-  let trailingKern = 0;
-
-  const flushTrailingKern = () => {
-    if (Math.abs(trailingKern) > 1e-9) {
-      out.push({ kern: (-trailingKern / (st.size * st.th)) * 1000 });
-      trailingKern = 0;
-    }
-  };
 
   for (const el of elems) {
     if (el.kind === 'num') {
       out.push({ kern: el.v });
+      // a TJ number displaces the pen by -n/1000·Tfs·Th (calibrated) — the
+      // following strings' kill geometry depends on it
+      const d = (-el.v / 1000) * st.size * st.th;
+      st.tm[4] += d * st.tm[0];
+      st.tm[5] += d * st.tm[1];
       continue;
     }
     const raw = el.bytes;
     const bpc = fm.bytesPerCode;
     const codeCount = bpc === 1 ? raw.length : Math.floor(raw.length / bpc);
 
-    // kill decisions per glyph (pen tracked in Tm-space via st.tm translation)
-    const y0Of = (penY: number) => penY + st.ts + fm.descent * fm.fontMatrix0 * st.size;
-    const y1Of = (penY: number) => penY + st.ts + fm.ascent * fm.fontMatrix0 * st.size;
+    // kill decisions per glyph — LOCAL glyph box (pen lives in tm's translation)
+    const y0 = st.ts + fm.descent * fm.fontMatrix0 * st.size;
+    const y1 = st.ts + fm.ascent * fm.fontMatrix0 * st.size;
 
     const kills: boolean[] = [];
     for (let gi = 0; gi < codeCount; gi++) {
@@ -749,7 +743,7 @@ function rewriteShowOp(
       const glyphW = w0 * advScale;
       const isSpace = bpc === 1 && code === 0x20;
       const adv = glyphW + tcTh + (isSpace ? twTh : 0);
-      const hit = glyphHit(ctx.rects, st.tm, ctm, st.tm[4], st.tm[5], glyphW, y0Of(st.tm[5]), y1Of(st.tm[5]), margin);
+      const hit = glyphHit(ctx.rects, st.tm, ctm, glyphW, y0, y1, margin);
       kills.push(hit);
       if (hit) {
         anyKill = true;
@@ -795,17 +789,16 @@ function rewriteShowOp(
       }
     }
     if (pendingKern !== 0) {
+      // string ends with a killed run — re-insert its advance HERE so the
+      // next TJ element (original kern or string) starts from the right spot
       flushPending();
-      // trailing kills — compensate so following text stays aligned
-      trailingKern += pendingKern;
+      out.push({ kern: (-pendingKern / (st.size * st.th)) * 1000 });
       pendingKern = 0;
     }
     flushPending();
   }
 
   if (!anyKill) return { replacement: null, glyphsKilled: 0, fullyKilled: false };
-
-  flushTrailingKern();
 
   const body = out
     .map((e) => (e.str ? escapeLiteralString(e.str) : fmtNum(e.kern ?? 0)))
@@ -830,7 +823,7 @@ function rewriteShowOp(
   return { replacement, glyphsKilled: killCount, fullyKilled };
 }
 
-function executeStream(
+export function executeStream(
   doc: PDFDocument,
   src: Uint8Array,
   resources: PDFDict | undefined,
@@ -859,7 +852,8 @@ function executeStream(
       // losing the open bracket would silently disable the rewrite
       const inArray = (() => {
         for (let i = operands.length - 1; i >= 0; i--) {
-          if (operands[i].t === 'arr') return operands[i].open;
+          const t = operands[i];
+          if (t.t === 'arr') return t.open;
         }
         return false;
       })();
@@ -873,7 +867,11 @@ function executeStream(
     if (op === 'BI') {
       // find the ID token then scan raw for EI
       let j = ti + 1;
-      while (j < toks.length && !(toks[j].t === 'op' && toks[j].v === 'ID')) j++;
+      while (j < toks.length) {
+        const tk = toks[j];
+        if (tk.t === 'op' && tk.v === 'ID') break;
+        j++;
+      }
       const endId = j < toks.length ? toks[j].end : src.length;
       let k = endId;
       let eiEnd = -1;
@@ -979,7 +977,7 @@ function executeStream(
         const fm = st.fontDict ? fontMetrics(doc, st.fontDict) : null;
         if (fm && st.size !== 0 && rects.length > 0) {
           let elems: Array<{ kind: 'str'; bytes: Uint8Array } | { kind: 'num'; v: number }> | null = null;
-          let opEnd = tok.end;
+          let opStart = -1;
           if (op === 'TJ') {
             // find the array in the operand buffer
             const closeIdx = operands.map((o) => o.t === 'arr' && !o.open).lastIndexOf(true);
@@ -987,40 +985,37 @@ function executeStream(
               const openIdx = operands.findIndex((o) => o.t === 'arr' && o.open);
               if (openIdx >= 0 && openIdx < closeIdx) {
                 elems = operands.slice(openIdx + 1, closeIdx).map(tokToElem);
-                opEnd = operands[closeIdx].end;
+                opStart = operands[openIdx].start;
               }
             }
           } else if (op === '"') {
             const strIdx = lastIndexOfStr(operands);
             if (strIdx >= 1) {
               elems = [tokToElem(operands[strIdx - 2]), tokToElem(operands[strIdx - 1]), tokToElem(operands[strIdx])];
-              opEnd = operands[strIdx].end;
+              opStart = operands[strIdx - 2].start;
             }
           } else {
             const strIdx = lastIndexOfStr(operands);
             if (strIdx >= 0) {
               elems = [tokToElem(operands[strIdx])];
-              opEnd = operands[strIdx].end;
+              opStart = operands[strIdx].start;
             }
           }
           if (elems) {
-            // opEnd covers the operands; the operator itself may sit after
-            // whitespace — extend to include the operator token
-            opEnd = tok.end;
             const rewritten = rewriteShowOp(ctx, st, fm, ctm, op, elems);
             if (rewritten.replacement !== null) {
-              copyThrough(opEnd);
+              // copy everything BEFORE the op's first operand, write the
+              // replacement, then jump past the original span INCLUDING the
+              // operator token (tok.end covers operands + operator)
+              if (opStart > lastCopied) out.pushBytes(src.subarray(lastCopied, opStart));
               out.pushAscii(rewritten.replacement);
               out.pushAscii(' ');
-              lastCopied = opEnd;
+              lastCopied = tok.end;
               stats.glyphsKilled += rewritten.glyphsKilled;
               if (rewritten.fullyKilled) stats.opsFullyKilled++;
               else stats.opsPartiallyRewritten++;
             }
           }
-        } else if (fm && st.size === 0) {
-          // zero-size text still advances nothing — but for Td-relative flows
-          // keep pen untouched; no kill (invisible anyway)
         }
         break;
       }
@@ -1119,8 +1114,9 @@ function lastNums(operands: Tok[], count: number): number[] | null {
 
 function lastName(operands: Tok[]): string | null {
   for (let i = operands.length - 1; i >= 0; i--) {
-    if (operands[i].t === 'name') return operands[i].v;
-    if (operands[i].t === 'num') continue;
+    const t = operands[i];
+    if (t.t === 'name') return t.v;
+    if (t.t === 'num') continue;
     break;
   }
   return null;
@@ -1252,7 +1248,7 @@ export async function applyTrueRedaction(
           else keep.push(annots.get(i));
         }
         if (keep.length !== annots.size()) {
-          node.set(PDFName.of('Annots'), doc.context.obj(keep.map((k) => k)));
+          node.set(PDFName.of('Annots'), doc.context.obj(keep as unknown as Parameters<typeof doc.context.obj>[0]));
         }
       }
     } catch (error) {
