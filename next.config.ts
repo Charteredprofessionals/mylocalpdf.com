@@ -3,6 +3,14 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
+  // Dev-mode origin allowlist for Next internal resources (/_next/*, /__nextjs/*,
+  // HMR websocket). The chat preview gateway serves the app from *.space-z.ai
+  // hosts while the dev server sees a different Host header, so without this
+  // every JS chunk request from the preview browser is 403'd ("Blocked
+  // cross-origin request" in dev.log) and the app never boots there.
+  // Wildcard semantics follow remotePatterns: '**.space-z.ai' matches any
+  // subdomain depth but never the bare domain. Prod builds are unaffected.
+  allowedDevOrigins: ["**.space-z.ai"],
   // lucide-react is imported in 18 files — tree-shake per-icon instead of
   // pulling the full icon barrel (bundle size + compile time).
   experimental: {

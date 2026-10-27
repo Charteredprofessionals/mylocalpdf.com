@@ -16,9 +16,10 @@ No other env vars are read by app code (grep `process.env` in `src/` → only `N
 |---|---|---|
 | `next.config.ts` | `output: "standalone"` | `npm run build` produces `.next/standalone`; `start` runs it with bun. **Build script also copies `.next/static` + `public` into standalone** (`package.json`) — missing copy = 404 on `/pdfjs/`+`/ocr/`+`/fonts/` in prod |
 | `next.config.ts` | `typescript.ignoreBuildErrors: false` | Type errors fail the build (restored after audit R10 — do not flip) |
+| `next.config.ts` | `allowedDevOrigins: ["**.space-z.ai"]` | DEV-only origin allowlist for Next internal resources (`/_next/*`, `/__nextjs/*`, HMR socket). The chat preview gateway serves the app from `preview-chat-*.space-z.ai` while the dev server sees a different Host header — without this every chunk request from the preview browser is 403'd and the app never boots there (fixed 2026-10-27; earlier "preview not working" was this, not a transient restart). Wildcard = remotePatterns semantics; prod builds unaffected |
 | `next.config.ts` | `headers()` | nosniff, DENY framing, referrer policy, Permissions-Policy (camera/mic/geo/payment denied) |
 | `next.config.ts` | `reactStrictMode: false` | intentional — double-invoked effects complicate canvas/worker lifecycles (INFERRED; see open-questions) |
-| `tsconfig.json` | `strict: true`, `noImplicitAny: false` | strict typing with implicit-any hole (tech-debt) |
+| `tsconfig.json` | `strict: true`, `noImplicitAny: true` | full strictness (flipped from false in tech-debt pass 2026-10-27) |
 | `tsconfig.json` | `exclude` | `examples`, `skills`, `scripts`, `tests`, `upload`, `mini-services`, `tool-results`, `download` are OUT of tsc |
 | `eslint.config.mjs` | rule overrides | `no-explicit-any`, `no-unused-vars`, `exhaustive-deps`, etc. off — lint is structural, not style |
 | `Caddyfile` | reverse proxy | Platform gateway → `localhost:3000` (query-param port override for previews) |

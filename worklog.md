@@ -298,3 +298,20 @@ Work Log:
 
 Stage Summary:
 - App is faster by construction (per-page render isolation + raster cache + memoized thumbnails + tree-shaken icons) and crash-resilient (5 error boundaries). Workspace reorganized (upload/, references/, download/screenshots/). Preview confirmed working; both main E2E suites green.
+
+---
+Task ID: 19
+Agent: main (Z.ai)
+Task: Fix "FAILED TO DOWNLOAD" (+ root-cause the earlier "preview is not working")
+
+Work Log:
+- DIAGNOSIS: download/pdf-editor-workspace.zip verified intact (unzip -t OK, 407 files) and dev server healthy (GET / 200, 40ms) — the failure was NOT file corruption. dev.log exposed the REAL root cause of the user's broken preview: "Blocked cross-origin request to Next.js dev resource ... from preview-chat-6693f84a-*.space-z.ai". Verified in Next 16 source (block-cross-site-dev.js): in dev mode ALL /_next/* + /__nextjs/* endpoints (including JS chunks) are 403'd unless the browser origin is in allowedDevOrigins. The chat preview gateway serves the app from preview-chat-*.space-z.ai while the dev server sees a different Host header → user's browser got 403 on every chunk → app never booted there → no preview, no in-app download. Task 18's "transient restart window" diagnosis was WRONG — this is the actual cause, now proven with a reproducible curl (403 → 200).
+- FIX: next.config.ts += allowedDevOrigins: ["**.space-z.ai"] (wildcard per remotePatterns semantics — matches any subdomain depth of space-z.ai, covers future preview hosts; prod unaffected). Dev server restarted. VERIFIED: simulated cross-site script-tag request (Origin/Referer/Sec-Fetch headers of the preview host) now HTTP 200 on /_next/static/chunks/* AND /__nextjs_font/*; zero "Blocked cross-origin" warnings in fresh dev.log.
+- DELIVERY FIX (chat download of the 29MB zip likely exceeded gateway limits): new scripts/restore-ocr-assets.sh (restores public/ocr/core wasm binaries from node_modules/tesseract.js-core after install — offline, idempotent, byte-identical verified) + new slim download/pdf-editor-source.zip (13.1MB vs 29.9MB, 454 files): src/docs/scripts/platform-tests/references + public/{fonts,pdfjs,ocr/lang,fixtures,4 test PDFs,logo,robots} + all configs + locks. Excludes ONLY public/ocr/core (43MB) + node_modules/.next/.git. unzip -t OK. download/README.md rewritten with "start here" guidance + post-extract steps (bun install → restore-ocr-assets.sh → bun run dev).
+- SMOKE TEST (agent-browser, session closed after): app boots, debug hook 11 members, opened /test-doc.pdf via store.openFile (3 pages, docLoaded), debugExport → {size:2623, head:"%PDF-", pages:3}, debugVerifyExport round-trip → page-1 text intact ("PdfEditor Test Document..."), blob+anchor download mechanism fires clean under nonce CSP, zero page errors.
+- DOCS SYNCED: docs/config-and-env.md (allowedDevOrigins row with full incident note; noImplicitAny row corrected to true — stale false from pre-Task-17), download/README.md.
+- ARCHIVES REFRESHED: both zips rebuilt AFTER the config fix so they carry allowedDevOrigins + restore script + updated docs.
+
+Stage Summary:
+- Root cause of user's preview/download failure found and fixed: dev-mode cross-origin chunk blocking (403) for preview-chat-*.space-z.ai hosts, now allowlisted via wildcard. In-app export re-proven working (2623-byte PDF, round-trip verified). Chat delivery made feasible via 13MB source zip with one-command OCR asset restore. Full workspace zip retained unchanged in role.
+- ADDENDUM (Task 19): verify.sh cold re-run exposed references/engine_extracted/*.ts leaking into tsc (Task 18 moved upload/engine_extracted → references/, tsconfig excluded "upload" but not "references"; stale tsconfig.tsbuildinfo had masked it). Fixed: tsconfig exclude += "references"; cache cleared; VERIFY: PASS cold. Both zips rebuilt with final tsconfig + config (grep-verified inside archives).

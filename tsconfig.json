@@ -42,6 +42,7 @@
     "scripts",
     "platform-tests",
     "upload",
+    "references",
     "tool-results",
     "download"
   ]

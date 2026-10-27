@@ -1,9 +1,20 @@
 # download/ — deliverables
 
-| Item | What |
-|---|---|
-| `pdf-editor-workspace.zip` | Full project workspace (source, docs, tests, fixtures — no node_modules/.next) |
-| `PdfEditor-Security-Audit-Report.pdf` (+ cover HTML) | v3 security audit report |
-| `screenshots/` | Feature screenshots (E2E evidence): fonts, OCR, crop margins, themes, locate mode, etc. |
+| Item | Size | What |
+|---|---|---|
+| `pdf-editor-source.zip` | ~13 MB | **Start here.** Runnable project: source, docs, scripts, fixtures, fonts, pdf.js assets, OCR lang data. Excludes only the 43 MB `public/ocr/core` wasm binaries — restore with `bash scripts/restore-ocr-assets.sh` after `bun install` (copies them from `node_modules/tesseract.js-core`, offline). |
+| `pdf-editor-workspace.zip` | ~30 MB | Full workspace snapshot incl. prebuilt OCR wasm cores — only needed if you want the app to run OCR without running the restore script. |
+| `PdfEditor-Security-Audit-Report.pdf` (+ cover HTML) | — | v3 security audit report |
+| `screenshots/` | — | Feature screenshots (E2E evidence): fonts, OCR, crop margins, themes, locate mode, etc. |
 
-Screenshots referenced by `worklog.md` (e.g. `download/task12-scanned-notice.png`) now live in `download/screenshots/` (workspace reorganization 2026-10-27).
+## After extracting `pdf-editor-source.zip`
+
+```bash
+bun install                       # or npm install
+bash scripts/restore-ocr-assets.sh  # rebuild public/ocr/core from node_modules
+bun run dev                       # http://localhost:3000
+```
+
+OCR works fully offline once `public/ocr/core/` is restored (`eng.traineddata.gz` ships inside the zip).
+
+Screenshots referenced by `worklog.md` (e.g. `download/task12-scanned-notice.png`) live in `download/screenshots/` (workspace reorganization 2026-10-27).
