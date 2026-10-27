@@ -22,6 +22,7 @@ import {
   Hash,
   HelpCircle,
   Highlighter,
+  Eraser,
   Images,
   Info,
   LayoutPanelTop,
@@ -29,8 +30,10 @@ import {
   Lock,
   Minus,
   MousePointer2,
+  MessageSquareQuote,
   NotebookPen,
   PanelLeft,
+  Pentagon,
   Plus,
   RotateCcw,
   RotateCw,
@@ -43,12 +46,14 @@ import {
   Stamp,
   Strikethrough,
   Trash2,
+  TrendingUp,
   Type,
   Underline as UnderlineIcon,
   Unlock,
+  Waves,
 } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
-import type { ShapeType, ToolType } from '@/state/types';
+import { STAMP_PRESETS, type ShapeType, type StampPreset, type ToolType } from '@/state/types';
 import { CropMarginsPanel } from './CropMarginsPanel';
 import { exportPagesToImages, extractAllTextToTxt, extractToMarkdown, extractToRtf, rebuildDecryptedCopy, savePdfNow, convertToDocx, convertToEpub, checkPdfACompliance } from './exportActions';
 
@@ -281,6 +286,8 @@ const SHAPES: Array<{ id: ShapeType; label: string; icon: React.ReactNode }> = [
   { id: 'ellipse', label: 'Ellipse', icon: <Circle size={13} /> },
   { id: 'line', label: 'Line', icon: <Spline size={13} /> },
   { id: 'arrow', label: 'Arrow', icon: <ArrowUpRight size={13} /> },
+  { id: 'polyline', label: 'Polyline — click points, Enter/double-click ends', icon: <TrendingUp size={13} /> },
+  { id: 'polygon', label: 'Polygon — click points, click first point to close', icon: <Pentagon size={13} /> },
 ];
 
 export function EditToolbar({ onPickImage }: ToolbarProps) {
@@ -322,6 +329,13 @@ export function EditToolbar({ onPickImage }: ToolbarProps) {
         >
           <Link2 size={15} /> Link
         </button>
+        <button
+          className={`tool-btn ${activeTool === 'callout' ? 'active' : ''}`}
+          onClick={() => store.setTool('callout')}
+          title="Text callout — drag the box, then drag the round tip/elbow handles to point at content"
+        >
+          <MessageSquareQuote size={15} /> Callout
+        </button>
       </div>
       <div className="toolbar-group">
         <Dropdown
@@ -333,7 +347,7 @@ export function EditToolbar({ onPickImage }: ToolbarProps) {
             SHAPES.map((s) => (
               <button
                 key={s.id}
-                className={defaults.shapeType === s.id ? 'active' : ''}
+                className={defaults.shapeType === s.id && activeTool === 'shape' ? 'active' : ''}
                 onClick={() => {
                   store.setDefaults({ shapeType: s.id });
                   store.setTool('shape');
@@ -344,6 +358,46 @@ export function EditToolbar({ onPickImage }: ToolbarProps) {
               </button>
             ))
           }
+        </Dropdown>
+        {activeTool === 'shape' && (
+          <button
+            className={`tool-btn ${defaults.shapeDashed ? 'active' : ''}`}
+            onClick={() => store.setDefaults({ shapeDashed: !defaults.shapeDashed })}
+            title="Dashed border for new shapes (applies to rectangle, ellipse, line, arrow, polyline, polygon)"
+            aria-pressed={defaults.shapeDashed}
+          >
+            <span
+              style={{
+                display: 'inline-block', width: 18, height: 0,
+                borderTop: '2.5px dashed currentColor',
+                marginRight: 4, verticalAlign: 'middle',
+              }}
+            />
+            Dash
+          </button>
+        )}
+        <Dropdown
+          label="Stamps"
+          icon={<Stamp size={14} />}
+          active={activeTool === 'stamp'}
+        >
+          {(close) => (
+            <>
+              {STAMP_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  className={defaults.stampPreset === p.id && activeTool === 'stamp' ? 'active' : ''}
+                  onClick={() => {
+                    store.setDefaults({ stampPreset: p.id as StampPreset });
+                    store.setTool('stamp');
+                    close();
+                  }}
+                >
+                  <Stamp size={13} style={{ color: p.color }} /> {p.label}
+                </button>
+              ))}
+            </>
+          )}
         </Dropdown>
         <Dropdown
           label="Forms"
@@ -449,10 +503,11 @@ export function AnnotateToolbar() {
       </div>
       <div className="toolbar-group">
         <button
-          className={`tool-btn ${activeTool === 'highlight' ? 'active' : ''}`}
-          onClick={() => store.setTool('highlight')}
+          className={`tool-btn ${activeTool === 'hltext' ? 'active' : ''}`}
+          onClick={() => store.setTool('hltext')}
+          title="Highlight text — drag across text; bars snap to each line"
         >
-          <Highlighter size={15} /> Highlight
+          <Highlighter size={15} /> Highlight text
         </button>
         <button
           className={`tool-btn ${activeTool === 'underline' ? 'active' : ''}`}
@@ -467,20 +522,40 @@ export function AnnotateToolbar() {
           <Strikethrough size={15} /> Strikeout
         </button>
         <button
+          className={`tool-btn ${activeTool === 'squiggle' ? 'active' : ''}`}
+          onClick={() => store.setTool('squiggle')}
+          title="Squiggle — wavy underline that snaps to text lines"
+        >
+          <Waves size={15} /> Squiggle
+        </button>
+        <button
+          className={`tool-btn ${activeTool === 'highlight' ? 'active' : ''}`}
+          onClick={() => store.setTool('highlight')}
+          title="Freehand highlighter (draw over anything)"
+        >
+          <Highlighter size={15} /> Marker
+        </button>
+        <button
           className={`tool-btn ${activeTool === 'draw' ? 'active' : ''}`}
           onClick={() => store.setTool('draw')}
         >
           <Spline size={15} /> Pen
         </button>
+        <button
+          className={`tool-btn ${activeTool === 'eraser' ? 'active' : ''}`}
+          onClick={() => store.setTool('eraser')}
+        >
+          <Eraser size={15} /> Eraser
+        </button>
       </div>
       <div className="toolbar-group">
         <ColorPicker
-          value={activeTool === 'highlight' ? defaults.highlightColor : activeTool === 'draw' ? defaults.drawingColor : defaults.markupColor}
+          value={activeTool === 'hltext' ? defaults.highlightColor : activeTool === 'draw' || activeTool === 'highlight' ? defaults.drawingColor : defaults.markupColor}
           onChange={(v) =>
             store.setDefaults(
-              activeTool === 'highlight'
+              activeTool === 'hltext'
                 ? { highlightColor: v }
-                : activeTool === 'draw'
+                : activeTool === 'draw' || activeTool === 'highlight'
                   ? { drawingColor: v }
                   : { markupColor: v },
             )

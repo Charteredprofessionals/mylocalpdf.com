@@ -49,12 +49,42 @@ evj() { $AB eval "$1"; }  # raw passthrough — parse with j() at the call site
 
 flush_ocr_cache() {
   $AB eval "(() => (async () => {
-    // DELETE the whole db — never open+clear: the tesseract worker's cache
-    // (idb-keyval) creates its 'keyval' store in onupgradeneeded, which only
-    // fires on db CREATION. An open('keyval-store') here would leave an empty
-    // v1 db whose store is never created, breaking every later cache write.
-    await new Promise((res) => { const rq = indexedDB.deleteDatabase('keyval-store'); rq.onsuccess = () => res(null); rq.onerror = () => res(null); rq.onblocked = () => res(null); });
-    return 'flushed';
+    // IMPORTANT (chrome-156 regression): deleteDatabase('keyval-store') can
+    // wedge the page's whole IDB factory — every later open/databases() call
+    // then hangs forever (reproduced 2026-10-28; the old DB-level flush is
+    // what broke this suite after the browser auto-update). Flush at KEY
+    // level instead: open the existing db once, delete the language keys we
+    // care about, close. Never delete the database, never create one.
+    const dbs = await Promise.race([
+      indexedDB.databases ? indexedDB.databases() : Promise.resolve([]),
+      new Promise((res) => setTimeout(() => res([]), 1500)),
+    ]);
+    if (!dbs.some((d) => d.name === 'keyval-store')) return 'absent';
+    return await new Promise((res) => {
+      let settled = false;
+      const done = (v) => { if (!settled) { settled = true; res(v); } };
+      setTimeout(() => done('timeout'), 3000);
+      const rq = indexedDB.open('keyval-store');
+      rq.onsuccess = () => {
+        const db = rq.result;
+        try {
+          if (!db.objectStoreNames.contains('keyval')) { db.close(); done('no-store'); return; }
+          const tx = db.transaction('keyval', 'readwrite');
+          const store = tx.objectStore('keyval');
+          const keys = await_keys(store);
+          function await_keys(st) {
+            return new Promise((res2) => { const g = st.getAllKeys(); g.onsuccess = () => res2(g.result || []); g.onerror = () => res2([]); });
+          }
+          keys.then((list) => {
+            const targets = list.filter((k) => typeof k === 'string' && k.indexOf('pdfedit-ocr-langs/') === 0);
+            for (const k of targets) store.delete(k);
+            tx.oncomplete = () => { db.close(); done('cleared:' + targets.length); };
+            tx.onerror = () => { db.close(); done('tx-error'); };
+          });
+        } catch (e) { try { db.close(); } catch {} done('error'); }
+      };
+      rq.onerror = () => done('open-error');
+    });
   })())()" >/dev/null 2>&1
 }
 # ^ wipe the tesseract.js idb-keyval store so the run always starts from the

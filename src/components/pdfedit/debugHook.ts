@@ -69,6 +69,9 @@ export function installDebugHook() {
         size: bytes.length,
         pageCount: pdfDoc.numPages,
         page1Text: text1.slice(0, 400),
+        // full page-1 extraction — embedded-TTF text (stamp/callout) is only
+        // readable through pdf.js, not the raw content stream
+        page1FullText: text1,
         page1View: view.map((v) => Math.round(v * 10) / 10),
       };
     },
@@ -130,7 +133,39 @@ export function installDebugHook() {
         langs: rows.map((r) => ({ code: r.code, status: r.status, approxMb: r.approxMb })),
       };
     },
-    /** PDF → DOCX via the office engine — returns byte length + zip magic or error. */
+    /**
+     * Drawboard annotation-suite E2E — per-type annotation counts, markup
+     * snap detail (styles + snapped-line counts + bar geometry), shape
+     * vertex detail (polyline/polygon points + dash flags) and the callout
+     * leader layout. Pure snapshot; no export side effects.
+     */
+    debugAnnotStats: () => {
+      const s = store.getSnapshot();
+      const byType: Record<string, number> = {};
+      for (const a of s.annotations) byType[a.type] = (byType[a.type] ?? 0) + 1;
+      const markups = s.annotations
+        .filter((a): a is Extract<typeof a, { type: 'markup' }> => a.type === 'markup')
+        .map((a) => ({ style: a.style, snapped: a.lines?.length ?? 0, w: Math.round(a.width * 10) / 10 }));
+      const vertexShapes = s.annotations
+        .filter((a): a is Extract<typeof a, { type: 'shape' }> => a.type === 'shape' && (a.shape === 'polyline' || a.shape === 'polygon'))
+        .map((a) => ({ shape: a.shape, points: a.points?.length ?? 0, dashed: !!a.dashed }));
+      const stamps = s.annotations
+        .filter((a): a is Extract<typeof a, { type: 'stamp' }> => a.type === 'stamp')
+        .map((a) => ({ preset: a.preset, date: a.dateText, includeDate: a.includeDate }));
+      const callouts = s.annotations
+        .filter((a): a is Extract<typeof a, { type: 'callout' }> => a.type === 'callout')
+        .map((a) => ({ tip: [Math.round(a.tipX), Math.round(a.tipY)], knee: [Math.round(a.kneeX), Math.round(a.kneeY)], box: [Math.round(a.x), Math.round(a.y), Math.round(a.width), Math.round(a.height)] }));
+      return {
+        total: s.annotations.length,
+        byType,
+        activeTool: s.activeTool,
+        markups,
+        vertexShapes,
+        stamps,
+        callouts,
+      };
+    },
+    /** PDF → DOCX via the office engine — returns byte length, zip magic and the extracted plain text (auto-OCR E2E). */
     debugConvertDocx: async () => {
       const s = store.getSnapshot();
       if (!s.pdfDoc) return { error: 'no document' };
@@ -139,13 +174,18 @@ export function installDebugHook() {
         const bytes = await convertPdfToDocx(
           s.pdfDoc,
           s.pages.map((p) => ({ originalIndex: p.originalIndex, rotation: p.rotation, isBlank: p.isBlank })),
+          { ocrLanguage: s.ocrLanguage },
         );
-        return { len: bytes.length, head: String.fromCharCode(bytes[0], bytes[1]) };
+        const { default: JSZip } = await import('jszip');
+        const zip = await JSZip.loadAsync(bytes);
+        const xml = await zip.file('word/document.xml')?.async('string');
+        const text = (xml ?? '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        return { len: bytes.length, head: String.fromCharCode(bytes[0], bytes[1]), textLen: text.length, preview: text.slice(0, 300) };
       } catch (error) {
         return { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
       }
     },
-    /** PDF → EPUB via the office engine — returns byte length or error. */
+    /** PDF → EPUB via the office engine — returns byte length + extracted chapter text (auto-OCR E2E). */
     debugConvertEpub: async () => {
       const s = store.getSnapshot();
       if (!s.pdfDoc) return { error: 'no document' };
@@ -154,9 +194,19 @@ export function installDebugHook() {
         const bytes = await convertPdfToEpub(
           s.pdfDoc,
           s.pages.map((p) => ({ originalIndex: p.originalIndex, rotation: p.rotation, isBlank: p.isBlank })),
-          { bookTitle: 'E2E Book' },
+          { bookTitle: 'E2E Book', ocrLanguage: s.ocrLanguage },
         );
-        return { len: bytes.length };
+        const { default: JSZip } = await import('jszip');
+        const zip = await JSZip.loadAsync(bytes);
+        let text = '';
+        for (const name of Object.keys(zip.files)) {
+          if (name.endsWith('.xhtml')) {
+            const xml = await zip.file(name)!.async('string');
+            text += ' ' + xml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+          }
+        }
+        text = text.trim();
+        return { len: bytes.length, textLen: text.length, preview: text.slice(0, 300) };
       } catch (error) {
         return { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
       }
@@ -197,6 +247,29 @@ export function installDebugHook() {
       const { extractPageText } = await import('@/engine/pdfRenderer');
       const source = s.pages[0].isBlank ? -1 : s.pages[0].originalIndex;
       return { text: source >= 0 ? await extractPageText(s.pdfDoc, source) : '' };
+    },
+    /**
+     * Detected text lines of a page (display space) — markup-snap E2E picks
+     * drag targets from these rects and verifies the snapped bar geometry.
+     */
+    debugTextLines: async (pageIndex = 0) => {
+      const s = store.getSnapshot();
+      if (!s.pdfDoc) return { error: 'no document' };
+      const { getPageTextLines } = await import('@/engine/textEdit');
+      const p = s.pages[pageIndex];
+      const lines = await getPageTextLines(s.pdfDoc, p.originalIndex, p.rotation);
+      return {
+        count: lines.length,
+        lines: lines.map((l) => ({
+          text: l.text.slice(0, 60),
+          rect: {
+            x: Math.round(l.rect.x * 10) / 10,
+            y: Math.round(l.rect.y * 10) / 10,
+            w: Math.round(l.rect.width * 10) / 10,
+            h: Math.round(l.rect.height * 10) / 10,
+          },
+        })),
+      };
     },
     /**
      * True-redaction E2E — exports with the CURRENT annotations (Redact boxes

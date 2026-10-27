@@ -7,6 +7,7 @@ import { exportModifiedPdf, rasterizeToPdfBytes } from '@/engine/pdfExporter';
 import { renderPageToDataUrl } from '@/engine/pdfRenderer';
 import { triggerAutoDownload } from '@/engine/storage';
 import { logAction } from '@/engine/audit';
+import { OCR_LANGS } from '@/engine/ocrLangs';
 
 export async function savePdfNow(): Promise<void> {
   const s = store.getSnapshot();
@@ -204,6 +205,35 @@ function pageInfosOf(s: ReturnType<typeof store.getSnapshot>) {
   }));
 }
 
+/**
+ * Count textless (scanned) pages before an office conversion — the converters
+ * auto-OCR those pages; this makes that visible to the user up front and lets
+ * the run report honest numbers.
+ */
+async function countTextlessPages(
+  pdfDoc: NonNullable<ReturnType<typeof store.getSnapshot>['pdfDoc']>,
+  pageInfos: Array<{ originalIndex: number; isBlank?: boolean }>,
+): Promise<number> {
+  let textless = 0;
+  for (const info of pageInfos) {
+    if (info.isBlank) continue;
+    try {
+      const page = await pdfDoc.getPage(info.originalIndex + 1);
+      const tc = await page.getTextContent();
+      const items = tc.items as Array<{ str?: string }>;
+      if (!items.map((i) => i.str || '').join('').trim()) textless++;
+    } catch {
+      textless++; // unreadable text layer → let OCR try
+    }
+  }
+  return textless;
+}
+
+/** Human name for the persisted OCR language (falls back to the code). */
+function ocrLangLabel(code: string): string {
+  return OCR_LANGS.find((l) => l.code === code)?.name ?? code;
+}
+
 /** PDF → Word (.docx). Scanned pages are OCR-recognized automatically. */
 export async function convertToDocx(): Promise<void> {
   const s = store.getSnapshot();
@@ -211,8 +241,15 @@ export async function convertToDocx(): Promise<void> {
   const task = { id: `docx-${Date.now()}`, label: 'Converting to Word (.docx)', progress: 0, startedAt: Date.now() };
   store.setBackgroundTask(task);
   try {
+    const infos = pageInfosOf(s);
+    const scanned = await countTextlessPages(s.pdfDoc, infos);
+    if (scanned > 0) {
+      store.toast(`Scanned document detected — auto-OCRing ${scanned} page${scanned === 1 ? '' : 's'} (${ocrLangLabel(s.ocrLanguage)}) before converting`);
+      logAction('convert-autocr', s.fileName, `${scanned} textless page(s), lang ${s.ocrLanguage}`);
+    }
     const { convertPdfToDocx } = await import('@/engine/office/pdfToDocx');
-    const bytes = await convertPdfToDocx(s.pdfDoc, pageInfosOf(s), {
+    const bytes = await convertPdfToDocx(s.pdfDoc, infos, {
+      ocrLanguage: s.ocrLanguage,
       onProgress: (p, status) => {
         store.updateBackgroundTaskProgress(task.id, p);
         store.setBackgroundTask({ ...task, progress: p, label: `Word: ${status}` });
@@ -237,9 +274,16 @@ export async function convertToEpub(): Promise<void> {
   const task = { id: `epub-${Date.now()}`, label: 'Converting to EPUB', progress: 0, startedAt: Date.now() };
   store.setBackgroundTask(task);
   try {
+    const infos = pageInfosOf(s);
+    const scanned = await countTextlessPages(s.pdfDoc, infos);
+    if (scanned > 0) {
+      store.toast(`Scanned document detected — auto-OCRing ${scanned} page${scanned === 1 ? '' : 's'} (${ocrLangLabel(s.ocrLanguage)}) before converting`);
+      logAction('convert-autocr', s.fileName, `${scanned} textless page(s), lang ${s.ocrLanguage}`);
+    }
     const { convertPdfToEpub } = await import('@/engine/office/pdfToEpub');
-    const bytes = await convertPdfToEpub(s.pdfDoc, pageInfosOf(s), {
+    const bytes = await convertPdfToEpub(s.pdfDoc, infos, {
       bookTitle: s.fileName.replace(/\.pdf$/i, '') || 'Untitled Book',
+      ocrLanguage: s.ocrLanguage,
       onProgress: (p, status) => {
         store.setBackgroundTask({ ...task, progress: p, label: `EPUB: ${status}` });
       },

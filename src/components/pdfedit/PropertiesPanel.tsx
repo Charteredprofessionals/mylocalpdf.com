@@ -5,7 +5,13 @@
 
 import { ArrowUpToLine, Copy, Trash2, X } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
-import { FONT_FAMILY_CSS, FONT_FAMILY_LABELS, FONT_GROUPS, type AnyAnnotation } from '@/state/types';
+import {
+  FONT_FAMILY_CSS,
+  FONT_FAMILY_LABELS,
+  FONT_GROUPS,
+  STAMP_PRESETS,
+  type AnyAnnotation,
+} from '@/state/types';
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -140,24 +146,84 @@ export function PropertiesPanel() {
               aria-label="Opacity"
             />
           </Row>
+          <Row label="Dashed border">
+            <input
+              type="checkbox"
+              checked={!!ann.dashed}
+              onChange={(e) => set({ dashed: e.target.checked })}
+              aria-label="Dashed border"
+            />
+          </Row>
+          {(ann.shape === 'polyline' || ann.shape === 'polygon') && (
+            <Row label="Vertices">
+              <span className="hint">{ann.points?.length ?? 0}</span>
+            </Row>
+          )}
         </>
       )}
 
       {ann.type === 'draw' && (
-        <Row label="Color">
-          <input
-            type="color"
-            value={ann.color}
-            onChange={(e) => set({ color: e.target.value } as never)}
-            aria-label="Draw color"
-          />
-        </Row>
+        <>
+          <Row label="Color">
+            <input
+              type="color"
+              value={ann.color}
+              onChange={(e) => set({ color: e.target.value } as never)}
+              aria-label="Draw color"
+            />
+          </Row>
+          {ann.tool === 'pen' && (
+            <Row label="Stroke style">
+              <select
+                className="pe-input"
+                value={ann.style ?? 'solid'}
+                onChange={(e) => set({ style: e.target.value } as never)}
+                aria-label="Stroke style"
+              >
+                <option value="solid">Solid</option>
+                <option value="dashed">Dashed</option>
+                <option value="wavy">Wavy</option>
+              </select>
+            </Row>
+          )}
+          <Row label="Stroke width">
+            <input
+              type="number"
+              className="pe-input pe-number"
+              min={1}
+              max={24}
+              step={0.5}
+              value={ann.strokeWidth}
+              onChange={(e) => set({ strokeWidth: Math.max(1, Math.min(24, Number(e.target.value) || 2.5)) } as never)}
+              aria-label="Stroke width"
+            />
+          </Row>
+        </>
       )}
 
       {ann.type === 'markup' && (
-        <Row label="Color">
-          <input type="color" value={ann.color} onChange={(e) => set({ color: e.target.value })} aria-label="Markup color" />
-        </Row>
+        <>
+          <Row label="Color">
+            <input type="color" value={ann.color} onChange={(e) => set({ color: e.target.value })} aria-label="Markup color" />
+          </Row>
+          {ann.style !== 'highlight' && (
+            <Row label="Thickness">
+              <input
+                type="number"
+                className="pe-input pe-number"
+                min={1}
+                max={8}
+                step={0.5}
+                value={ann.thickness}
+                onChange={(e) => set({ thickness: Math.max(1, Math.min(8, Number(e.target.value) || 2)) })}
+                aria-label="Markup thickness"
+              />
+            </Row>
+          )}
+          <Row label="Snapped lines">
+            <span className="hint">{ann.lines?.length ?? 'freehand drag'}</span>
+          </Row>
+        </>
       )}
 
       {ann.type === 'whiteout' && (
@@ -277,6 +343,112 @@ export function PropertiesPanel() {
           <Row label="Color">
             <input type="color" value={ann.color} onChange={(e) => set({ color: e.target.value })} aria-label="Sticky color" />
           </Row>
+        </>
+      )}
+
+      {ann.type === 'stamp' && (
+        <>
+          <Row label="Preset">
+            <select
+              className="pe-select"
+              value={ann.preset}
+              onChange={(e) => {
+                const p = STAMP_PRESETS.find((s) => s.id === e.target.value);
+                set(p ? { preset: p.id, color: p.color } : {});
+              }}
+              aria-label="Stamp preset"
+            >
+              {STAMP_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>{p.label}</option>
+              ))}
+            </select>
+          </Row>
+          <Row label="Color">
+            <input type="color" value={ann.color} onChange={(e) => set({ color: e.target.value })} aria-label="Stamp color" />
+          </Row>
+          <Row label="Background">
+            <input type="color" value={ann.bg} onChange={(e) => set({ bg: e.target.value })} aria-label="Stamp background" />
+          </Row>
+          <Row label="Font size">
+            <input
+              type="number"
+              className="pe-input pe-number"
+              min={8}
+              max={36}
+              value={ann.fontSize}
+              onChange={(e) => set({ fontSize: Math.max(8, Math.min(36, Number(e.target.value) || 14)) })}
+              aria-label="Stamp font size"
+            />
+          </Row>
+          <Row label="Date line">
+            <input
+              type="checkbox"
+              checked={ann.includeDate}
+              onChange={(e) => set({ includeDate: e.target.checked })}
+              aria-label="Include date"
+            />
+          </Row>
+          {ann.includeDate && (
+            <Row label="Date text">
+              <input
+                type="text"
+                className="pe-input"
+                value={ann.dateText}
+                onChange={(e) => set({ dateText: e.target.value })}
+                aria-label="Stamp date text"
+              />
+            </Row>
+          )}
+        </>
+      )}
+
+      {ann.type === 'callout' && (
+        <>
+          <div className="field">
+            <label className="field-label">Callout text</label>
+            <textarea
+              className="pe-input pe-scroll"
+              rows={3}
+              value={ann.text}
+              onChange={(e) => store.updateAnnotationLive(ann.id, { text: e.target.value } as never)}
+              onBlur={() => store.commitAnnotationHistory()}
+            />
+          </div>
+          <Row label="Text color">
+            <input type="color" value={ann.textColor} onChange={(e) => set({ textColor: e.target.value })} aria-label="Callout text color" />
+          </Row>
+          <Row label="Box fill">
+            <input type="color" value={ann.fillColor} onChange={(e) => set({ fillColor: e.target.value })} aria-label="Callout fill" />
+          </Row>
+          <Row label="Border & leader">
+            <input type="color" value={ann.strokeColor} onChange={(e) => set({ strokeColor: e.target.value })} aria-label="Callout border color" />
+          </Row>
+          <Row label="Border width">
+            <input
+              type="number"
+              className="pe-input pe-number"
+              min={0.5}
+              max={6}
+              step={0.5}
+              value={ann.borderWidth}
+              onChange={(e) => set({ borderWidth: Math.max(0.5, Math.min(6, Number(e.target.value) || 1.5)) })}
+              aria-label="Callout border width"
+            />
+          </Row>
+          <Row label="Font size">
+            <input
+              type="number"
+              className="pe-input pe-number"
+              min={8}
+              max={36}
+              value={ann.fontSize}
+              onChange={(e) => set({ fontSize: Math.max(8, Math.min(36, Number(e.target.value) || 12)) })}
+              aria-label="Callout font size"
+            />
+          </Row>
+          <div className="field-hint">
+            Drag the round tip handle to point at content; the elbow handle bends the leader.
+          </div>
         </>
       )}
 

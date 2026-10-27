@@ -21,6 +21,7 @@ import { ERROR_CODES, PdfEditError, wrapError } from './errors';
 import { logAction } from './audit';
 import { isSafeLinkUrl } from './sanitize';
 import { applyTrueRedaction, setLastRedactStats, type RedactRect } from './redact';
+import { stylizeInk } from './ink';
 import {
   displayPointToUser,
   displayRectToUser,
@@ -31,6 +32,7 @@ import {
 import {
   FONT_FAMILY_PDF,
   FONT_FAMILY_TTF,
+  STAMP_PRESET_MAP,
   type AnyAnnotation,
   type BatesNumberConfig,
   type FontFamilyKey,
@@ -160,6 +162,35 @@ async function drawAnnotation(
     }
     case 'shape': {
       const opacity = ann.opacity ?? 1;
+      const dash = ann.dashed ? [6, 4] : undefined; // Drawboard dashed-border toggle
+      if (ann.shape === 'polyline' || ann.shape === 'polygon') {
+        // vertex shapes: one line per edge (rotation-safe at every angle)
+        const pts = ann.points ?? [];
+        const mapped = pts.map((q) => displayPointToUser(q.x, q.y, W, H, rot));
+        const segs = ann.shape === 'polygon' && mapped.length > 2 ? [...mapped, mapped[0]] : mapped;
+        for (let i = 1; i < segs.length; i++) {
+          page.drawLine({
+            start: segs[i - 1], end: segs[i],
+            thickness: ann.strokeWidth, color: colorOf(ann.strokeColor),
+            opacity, lineCap: LineCapStyle.Round, dashArray: dash,
+          });
+        }
+        // fill via SVG path (display deltas are already y-down like SVG).
+        // Verified against pdf.js for rot 0; rotated pages keep the border
+        // (honest limit — fill mapping through /Rotate is ambiguous).
+        if (ann.shape === 'polygon' && ann.fillColor !== 'transparent' && rot === 0 && pts.length > 2) {
+          const minX = Math.min(...pts.map((q) => q.x));
+          const minY = Math.min(...pts.map((q) => q.y));
+          const anchor = displayPointToUser(minX, minY, W, H, rot);
+          const dPath =
+            pts.map((q, i) => `${i === 0 ? 'M' : 'L'} ${q.x - minX} ${q.y - minY}`).join(' ') + ' Z';
+          page.drawSvgPath(dPath, {
+            x: anchor.x, y: anchor.y,
+            color: colorOf(ann.fillColor), opacity,
+          });
+        }
+        break;
+      }
       if (ann.shape === 'rectangle') {
         const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot);
         page.drawRectangle({
@@ -170,6 +201,7 @@ async function drawAnnotation(
           borderColor: ann.strokeWidth > 0 ? colorOf(ann.strokeColor) : undefined,
           borderWidth: ann.strokeWidth > 0 ? ann.strokeWidth : undefined,
           borderOpacity: opacity,
+          borderDashArray: dash,
         });
       } else if (ann.shape === 'ellipse') {
         const cx = ann.x + ann.width / 2;
@@ -185,6 +217,7 @@ async function drawAnnotation(
           borderColor: ann.strokeWidth > 0 ? colorOf(ann.strokeColor) : undefined,
           borderWidth: ann.strokeWidth > 0 ? ann.strokeWidth : undefined,
           borderOpacity: opacity,
+          borderDashArray: dash,
         });
       } else {
         // line / arrow — endpoints mapped through the point transform
@@ -193,7 +226,7 @@ async function drawAnnotation(
         page.drawLine({
           start: { x: p1.x, y: p1.y }, end: { x: p2.x, y: p2.y },
           thickness: ann.strokeWidth, color: colorOf(ann.strokeColor),
-          opacity, lineCap: LineCapStyle.Round,
+          opacity, lineCap: LineCapStyle.Round, dashArray: dash,
         });
         if (ann.shape === 'arrow') {
           const angle = Math.atan2(ann.height, ann.width); // display space, y-down
@@ -206,7 +239,7 @@ async function drawAnnotation(
             page.drawLine({
               start: { x: p2.x, y: p2.y }, end: { x: hp.x, y: hp.y },
               thickness: ann.strokeWidth, color: colorOf(ann.strokeColor),
-              opacity, lineCap: LineCapStyle.Round,
+              opacity, lineCap: LineCapStyle.Round, dashArray: dash,
             });
           }
         }
@@ -216,26 +249,70 @@ async function drawAnnotation(
     case 'draw': {
       const isHighlight = ann.tool === 'highlight';
       const opacity = isHighlight ? 0.35 : 1;
-      for (let i = 1; i < ann.points.length; i++) {
-        const a = displayPointToUser(ann.points[i - 1].x, ann.points[i - 1].y, W, H, rot);
-        const b = displayPointToUser(ann.points[i].x, ann.points[i].y, W, H, rot);
+      // Identical stylizeInk pass as the canvas renderer (engine/ink.ts) —
+      // dashed strokes export as dash runs, wavy as the sine polyline, so the
+      // exported vector geometry matches the on-screen preview 1:1.
+      const styl = stylizeInk(ann.points, ann.style, ann.strokeWidth);
+      const drawSeg = (a: { x: number; y: number }, b: { x: number; y: number }) => {
+        const ua = displayPointToUser(a.x, a.y, W, H, rot);
+        const ub = displayPointToUser(b.x, b.y, W, H, rot);
         page.drawLine({
-          start: { x: a.x, y: a.y }, end: { x: b.x, y: b.y },
+          start: { x: ua.x, y: ua.y }, end: { x: ub.x, y: ub.y },
           thickness: ann.strokeWidth, color: colorOf(ann.color), opacity,
           lineCap: LineCapStyle.Round,
         });
+      };
+      for (let i = 1; i < styl.polyline.length; i++) drawSeg(styl.polyline[i - 1], styl.polyline[i]);
+      for (const [a, b] of styl.segments) drawSeg(a, b);
+      if (styl.polyline.length === 1 && styl.segments.length === 0) {
+        // single-point dot (tap with the pen tool)
+        drawSeg(styl.polyline[0], styl.polyline[0]);
       }
       break;
     }
     case 'markup': {
-      const yLine = ann.style === 'underline' ? ann.y + ann.height : ann.y + ann.height / 2;
-      const p1 = displayPointToUser(ann.x, yLine, W, H, rot);
-      const p2 = displayPointToUser(ann.x + ann.width, yLine, W, H, rot);
-      page.drawLine({
-        start: { x: p1.x, y: p1.y }, end: { x: p2.x, y: p2.y },
-        thickness: ann.thickness, color: colorOf(ann.color), opacity: 0.85,
-        lineCap: LineCapStyle.Round,
-      });
+      // Snapped bars (one per text line) or the legacy single drag bar —
+      // underline = bottom edge, strike = vertical center, squiggle = sine
+      // wave sampled into short segments, highlight = translucent fill.
+      const bars = ann.lines ?? [{ x: ann.x, y: ann.y, width: ann.width, height: Math.max(ann.height, 2) }];
+      for (const b of bars) {
+        if (ann.style === 'highlight') {
+          const r = displayRectToUser(b.x, b.y, b.width, b.height, W, H, rot);
+          page.drawRectangle({
+            x: r.x, y: r.y, width: r.width, height: r.height,
+            rotate: degrees(r.rotate),
+            color: colorOf(ann.color), opacity: 0.35,
+          });
+          continue;
+        }
+        if (ann.style === 'squiggle') {
+          const amp = Math.max(1.6, ann.thickness * 1.3);
+          const wl = Math.max(5, ann.thickness * 3);
+          const yLine = b.y + b.height - ann.thickness / 2;
+          const steps = Math.max(8, Math.round(b.width / (wl / 8)));
+          let prev = displayPointToUser(b.x, yLine, W, H, rot);
+          for (let i = 1; i <= steps; i++) {
+            const fx = b.x + (b.width * i) / steps;
+            const fy = yLine - amp * Math.sin((2 * Math.PI * (fx - b.x)) / wl);
+            const u = displayPointToUser(fx, fy, W, H, rot);
+            page.drawLine({
+              start: prev, end: u,
+              thickness: ann.thickness, color: colorOf(ann.color), opacity: 0.85,
+              lineCap: LineCapStyle.Round,
+            });
+            prev = u;
+          }
+          continue;
+        }
+        const yLine = ann.style === 'underline' ? b.y + b.height : b.y + b.height / 2;
+        const p1 = displayPointToUser(b.x, yLine, W, H, rot);
+        const p2 = displayPointToUser(b.x + b.width, yLine, W, H, rot);
+        page.drawLine({
+          start: { x: p1.x, y: p1.y }, end: { x: p2.x, y: p2.y },
+          thickness: ann.thickness, color: colorOf(ann.color), opacity: 0.85,
+          lineCap: LineCapStyle.Round,
+        });
+      }
       break;
     }
     case 'image':
@@ -288,6 +365,97 @@ async function drawAnnotation(
         const p = displayPointToUser(ann.x + 6, ann.y + 14 + i * 13, W, H, rot);
         page.drawText(line, { x: p.x, y: p.y, size: 10, font, color: rgb(0.2, 0.15, 0), rotate: degrees(r.rotate) });
       });
+      break;
+    }
+    case 'stamp': {
+      // Drawboard dynamic stamp — badge rect + bold label + optional date
+      // line (the date was frozen at insert time, not recomputed here).
+      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot);
+      const label = STAMP_PRESET_MAP[ann.preset]?.label ?? ann.preset.toUpperCase();
+      const font = await getFont(fonts, doc, 'inter', true, false); // Helvetica-Bold class
+      const lw = 2;
+      page.drawRectangle({
+        x: r.x, y: r.y, width: r.width, height: r.height,
+        rotate: degrees(r.rotate),
+        color: colorOf(ann.bg),
+        borderColor: colorOf(ann.color),
+        borderWidth: lw,
+        borderOpacity: 1,
+      });
+      const labelSize = ann.fontSize;
+      const dateSize = Math.max(6, ann.fontSize * 0.55);
+      const twoLines = ann.includeDate;
+      const blockH = twoLines ? labelSize * 1.15 + dateSize * 1.35 : labelSize * 1.15;
+      const labelW = font.widthOfTextAtSize(label, labelSize);
+      const lx = ann.x + (ann.width - labelW) / 2;
+      const ly = twoLines
+        ? ann.y + (ann.height - blockH) / 2 + dateSize * 1.35 + (labelSize * 1.15 - labelSize * 0.8) - labelSize * 0.2
+        : ann.y + (ann.height - labelSize * 0.8) / 2;
+      const lp = displayPointToUser(lx, ly, W, H, rot);
+      page.drawText(label, {
+        x: lp.x, y: lp.y, size: labelSize, font,
+        color: colorOf(ann.color), rotate: degrees(r.rotate),
+      });
+      if (twoLines) {
+        const dateW = font.widthOfTextAtSize(ann.dateText, dateSize);
+        const dx = ann.x + (ann.width - dateW) / 2;
+        const dy = ly + labelSize * 0.95 + dateSize * 0.45;
+        const dp = displayPointToUser(dx, dy, W, H, rot);
+        page.drawText(ann.dateText, {
+          x: dp.x, y: dp.y, size: dateSize, font,
+          color: colorOf(ann.color), opacity: 0.85, rotate: degrees(r.rotate),
+        });
+      }
+      break;
+    }
+    case 'callout': {
+      // box → knee → tip leader with arrowhead + wrapped text in the box
+      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot);
+      page.drawRectangle({
+        x: r.x, y: r.y, width: r.width, height: r.height,
+        rotate: degrees(r.rotate),
+        color: colorOf(ann.fillColor),
+        borderColor: colorOf(ann.strokeColor),
+        borderWidth: ann.borderWidth,
+      });
+      const lw = Math.max(1, ann.borderWidth);
+      const drawLeaderSeg = (a: { x: number; y: number }, b: { x: number; y: number }) => {
+        const ua = displayPointToUser(a.x, a.y, W, H, rot);
+        const ub = displayPointToUser(b.x, b.y, W, H, rot);
+        page.drawLine({
+          start: { x: ua.x, y: ua.y }, end: { x: ub.x, y: ub.y },
+          thickness: lw, color: colorOf(ann.strokeColor), lineCap: LineCapStyle.Round,
+        });
+      };
+      // leader anchors on the box perimeter point nearest the knee
+      const ax = Math.max(ann.x, Math.min(ann.kneeX, ann.x + ann.width));
+      const ay = Math.max(ann.y, Math.min(ann.kneeY, ann.y + ann.height));
+      drawLeaderSeg({ x: ax, y: ay }, { x: ann.kneeX, y: ann.kneeY });
+      drawLeaderSeg({ x: ann.kneeX, y: ann.kneeY }, { x: ann.tipX, y: ann.tipY });
+      const angle = Math.atan2(ann.tipY - ann.kneeY, ann.tipX - ann.kneeX); // display space
+      const headLen = Math.max(9, lw * 4);
+      const spread = Math.PI / 7;
+      for (const a of [angle + Math.PI - spread, angle + Math.PI + spread]) {
+        drawLeaderSeg(
+          { x: ann.tipX, y: ann.tipY },
+          { x: ann.tipX + headLen * Math.cos(a), y: ann.tipY + headLen * Math.sin(a) },
+        );
+      }
+      if (ann.text.trim()) {
+        const font = await getFont(fonts, doc, 'inter', false, false);
+        const lines = wrapText(sanitizeForStandardFont(ann.text), ann.width - 8,
+          (t, s) => font.widthOfTextAtSize(t, s), ann.fontSize);
+        const maxLines = Math.max(1, Math.floor((ann.height - 6) / (ann.fontSize * 1.25)));
+        lines.slice(0, maxLines).forEach((line, i) => {
+          const xd = ann.x + 4;
+          const yd = ann.y + ann.fontSize * 0.95 + i * ann.fontSize * 1.25;
+          const p = displayPointToUser(xd, yd, W, H, rot);
+          page.drawText(line, {
+            x: p.x, y: p.y, size: ann.fontSize, font,
+            color: colorOf(ann.textColor), rotate: degrees(r.rotate),
+          });
+        });
+      }
       break;
     }
     case 'formfield': {

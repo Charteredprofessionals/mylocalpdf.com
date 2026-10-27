@@ -807,6 +807,56 @@ button {
   color: #43330a;
 }
 
+/* Drawboard-style dynamic stamp badge (Insert tab) */
+.ann-stamp {
+  width: 100%;
+  height: 100%;
+  border: 2.5px solid;
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 2px 6px;
+  overflow: hidden;
+  box-shadow: var(--shadow-1);
+}
+.ann-stamp-label {
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+.ann-stamp-date {
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.1;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+
+/* Drawboard-style callout — SVG leader + DOM text box */
+.ann-callout-box {
+  position: absolute;
+  border-radius: 3px;
+  padding: 3px 5px;
+  overflow: hidden;
+  font-family: inherit;
+}
+
+.handle.point {
+  border-radius: 50%;
+  width: 10px;
+  height: 10px;
+  cursor: grab;
+  background: var(--accent);
+}
+.handle.point:active {
+  cursor: grabbing;
+}
+
 .handle {
   position: absolute;
   width: 9px;
@@ -1618,3 +1668,71 @@ kbd {
 @media (max-width: 720px) {
   .fmt-ext { width: 110px; }
 }
+
+/* ---------- drawboard-style floating ink toolbar (pen / highlighter / eraser) ---------- */
+.workspace-body-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+  position: relative;
+}
+.ink-toolbar {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 12px;
+  background: var(--panel, #171c26);
+  border: 1px solid var(--border, #2a3242);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(6px);
+}
+.ink-chip-group { display: flex; align-items: center; gap: 4px; }
+.ink-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted, #9aa5b5);
+  cursor: pointer;
+}
+.ink-chip:hover { background: var(--hover, rgba(255, 255, 255, 0.06)); color: var(--text, #e6ebf3); }
+.ink-chip.active {
+  background: var(--accent-soft, rgba(76, 141, 255, 0.18));
+  border-color: var(--accent, #4c8dff);
+  color: var(--accent, #4c8dff);
+}
+.ink-sep { width: 1px; height: 20px; background: var(--border, #2a3242); }
+.ink-swatches { display: flex; align-items: center; gap: 5px; }
+.ink-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+  padding: 0;
+}
+.ink-swatch.active { border-color: #ffffff; box-shadow: 0 0 0 2px var(--accent, #4c8dff); }
+.ink-custom-color {
+  width: 26px;
+  height: 26px;
+  padding: 1px;
+  border: 1px solid var(--border, #2a3242);
+  border-radius: 7px;
+  background: var(--panel, #171c26);
+  cursor: pointer;
+}
+.ink-size-label { color: var(--text-muted, #9aa5b5); font-size: 12px; }
+.ink-size-select { width: 84px; height: 28px; padding: 2px 6px; font-size: 12px; }

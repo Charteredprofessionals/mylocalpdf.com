@@ -1,0 +1,17 @@
+PdfEditor Test Document
+
+Page 1 of 3
+
+Lorem ipsum dolor sit amet, consectetur adipiscing elit.
+
+This text is embedded and extractable via the text layer.
+
+Sensitive: SSN 123-45-6789 (use whiteout to redact)
+
+Form area below
+
+CONFIDENTIAL
+
+27 Oct 2026
+
+See paragraph 3

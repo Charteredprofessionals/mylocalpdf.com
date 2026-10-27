@@ -232,6 +232,55 @@ export function hitTestLine(lines: TextLine[], x: number, y: number): TextLine |
 }
 
 /**
+ * Drawboard Review-tab snapping — every text line whose rect intersects the
+ * drag rect becomes one snapped markup bar. `minOverlap` is the fraction of
+ * the LINE's own height that must sit inside the drag rect vertically — BUT
+ * thin horizontal drags (a single stroke across the middle of a line) are
+ * accepted when the drag's vertical center is inside the line rect, matching
+ * how people actually swipe across text. Horizontally the bar is trimmed to
+ * the intersection (partial-word drags highlight partial words), but never
+ * shorter than 6pt so tiny overlaps still read as a hit.
+ */
+export function collectIntersectedLines(
+  lines: TextLine[],
+  drag: { x: number; y: number; width: number; height: number },
+  minOverlap = 0.4,
+): TextLine[] {
+  const dx1 = Math.min(drag.x, drag.x + drag.width);
+  const dx2 = Math.max(drag.x, drag.x + drag.width);
+  const dy1 = Math.min(drag.y, drag.y + drag.height);
+  const dy2 = Math.max(drag.y, drag.y + drag.height);
+  const cy = (dy1 + dy2) / 2;
+  const hits: TextLine[] = [];
+  for (const ln of lines) {
+    const r = ln.rect;
+    const ox = Math.max(0, Math.min(dx2, r.x + r.width) - Math.max(dx1, r.x));
+    if (ox < Math.min(6, r.width * 0.1)) continue; // horizontal touch required
+    const oy = Math.max(0, Math.min(dy2, r.y + r.height) - Math.max(dy1, r.y));
+    const centerInside = cy >= r.y && cy <= r.y + r.height;
+    if (oy < r.height * minOverlap && !centerInside) continue;
+    hits.push(ln);
+  }
+  return hits;
+}
+
+/**
+ * The snapped bar rect for one text line under a drag: full line height
+ * (so highlight bars cover ascenders+descenders like Drawboard) with the
+ * horizontal extent trimmed to the drag ∩ line intersection.
+ */
+export function snappedBarRect(
+  ln: TextLine,
+  drag: { x: number; y: number; width: number; height: number },
+): { x: number; y: number; width: number; height: number } {
+  const dx1 = Math.min(drag.x, drag.x + drag.width);
+  const dx2 = Math.max(drag.x, drag.x + drag.width);
+  const x = Math.max(ln.rect.x, Math.min(dx1, ln.rect.x + ln.rect.width - 6));
+  const x2 = Math.min(ln.rect.x + ln.rect.width, Math.max(dx2, x + 6));
+  return { x, y: ln.rect.y, width: Math.max(6, x2 - x), height: ln.rect.height };
+}
+
+/**
  * Sample text + background colors for a line rect from the RENDERED page
  * canvas. Text color = darkest pixel cluster; background = most common light
  * color at the rect edges. Returns undefined for blank pages / no canvas.

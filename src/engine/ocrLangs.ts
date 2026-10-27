@@ -77,6 +77,91 @@ export const OCR_LANGS: readonly OcrLangDef[] = [
 export type OcrLangStatus = 'bundled' | 'ready' | 'not-downloaded' | 'unknown';
 
 /**
+ * IDB calls here must NEVER hang the caller. Chromium can leave a
+ * deleteDatabase/open request queued indefinitely when probes race (multiple
+ * tabs, a flush while the modal is open) — every step below is therefore
+ * wrapped in a hard timeout and the whole probe is serialized through a
+ * module-level mutex so parallel calls can't interleave open/delete requests
+ * against the same database.
+ */
+function withIdbTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`idb ${label} timed out (${ms}ms)`)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** Serialized probe queue — one getOcrLangStatus IDB section at a time. */
+let probeQueue: Promise<unknown> = Promise.resolve();
+
+async function probeOcrLangCache(c: string): Promise<OcrLangStatus> {
+  const run = async (): Promise<OcrLangStatus> => {
+    // Enumerate existing dbs; only ever open one that already exists (see
+    // the cache-poisoning note in getOcrLangStatus).
+    const existing = await withIdbTimeout(
+      (indexedDB as IDBFactory & { databases?: () => Promise<Array<{ name?: string }>> }).databases?.() ?? Promise.resolve([]),
+      2000,
+      'databases',
+    );
+    if (!existing.some((d) => d.name === 'keyval-store')) return 'not-downloaded';
+    const has = await withIdbTimeout(
+      new Promise<boolean>((resolve, reject) => {
+        const req = indexedDB.open('keyval-store');
+        req.onsuccess = () => {
+          const db = req.result;
+          try {
+            if (!db.objectStoreNames.contains('keyval')) {
+              db.close();
+              // Self-heal a poisoned db (created empty by an older probe
+              // build): deleting it lets the worker's next write recreate
+              // the store correctly. Timeout-guarded — a blocked delete
+              // (another tab holds a connection) must not hang us.
+              try {
+                const del = indexedDB.deleteDatabase('keyval-store');
+                del.onsuccess = del.onerror = del.onblocked = () => resolve(false);
+              } catch {
+                resolve(false);
+              }
+              return;
+            }
+            const get = db.transaction('keyval').objectStore('keyval').get(`${OCR_LANG_CACHE_PATH}/${c}.traineddata`);
+            get.onsuccess = () => {
+              db.close();
+              resolve(typeof get.result !== 'undefined');
+            };
+            get.onerror = () => {
+              db.close();
+              reject(get.error ?? new Error('idb get failed'));
+            };
+          } catch (e) {
+            db.close();
+            reject(e instanceof Error ? e : new Error('idb probe failed'));
+          }
+        };
+        req.onerror = () => reject(req.error ?? new Error('idb open failed'));
+      }),
+      2500,
+      'open+get',
+    );
+    return has ? 'ready' : 'not-downloaded';
+  };
+  // Chain through the mutex; a timed-out predecessor must not stall the queue
+  // forever — the chain advances as soon as its promise settles.
+  const gate = probeQueue.then(run, run);
+  probeQueue = gate.catch(() => undefined);
+  return gate;
+}
+
+/**
  * Probe the tesseract.js IndexedDB cache (idb-keyval default DB
  * 'keyval-store' / store 'keyval', key `${OCR_LANG_CACHE_PATH}/${code}.traineddata`)
  * WITHOUT booting a worker. Any failure (private mode, IDB blocked) degrades to
@@ -92,45 +177,10 @@ export async function getOcrLangStatus(code: string): Promise<OcrLangStatus> {
     // which only fires when the db is CREATED. An unconditional
     // indexedDB.open('keyval-store') here would leave an empty version-1 db on
     // fresh profiles and the worker's cache writes would fail forever after
-    // (silently — download works, nothing is persisted). Enumerate existing
-    // dbs instead; only open one that already exists.
-    const existing = await (indexedDB as IDBFactory & { databases?: () => Promise<Array<{ name?: string }>> }).databases?.();
-    if (existing && !existing.some((d) => d.name === 'keyval-store')) return 'not-downloaded';
-    const has = await new Promise<boolean>((resolve, reject) => {
-      const req = indexedDB.open('keyval-store');
-      req.onsuccess = () => {
-        const db = req.result;
-        try {
-          if (!db.objectStoreNames.contains('keyval')) {
-            db.close();
-            // Self-heal a poisoned db (e.g. created empty by an older probe
-            // build): deleting it lets the worker's next write recreate the
-            // store correctly. The download itself is unaffected either way.
-            try {
-              const del = indexedDB.deleteDatabase('keyval-store');
-              del.onsuccess = del.onerror = del.onblocked = () => resolve(false);
-            } catch {
-              resolve(false);
-            }
-            return;
-          }
-          const get = db.transaction('keyval').objectStore('keyval').get(`${OCR_LANG_CACHE_PATH}/${c}.traineddata`);
-          get.onsuccess = () => {
-            db.close();
-            resolve(typeof get.result !== 'undefined');
-          };
-          get.onerror = () => {
-            db.close();
-            reject(get.error ?? new Error('idb get failed'));
-          };
-        } catch (e) {
-          db.close();
-          reject(e instanceof Error ? e : new Error('idb probe failed'));
-        }
-      };
-      req.onerror = () => reject(req.error ?? new Error('idb open failed'));
-    });
-    return has ? 'ready' : 'not-downloaded';
+    // (silently — download works, nothing is persisted). The actual probe
+    // (probeOcrLangCache) enumerates existing dbs and only opens one that
+    // already exists, serialized + timeout-guarded so it can never hang.
+    return await probeOcrLangCache(c);
   } catch {
     return 'unknown';
   }

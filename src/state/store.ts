@@ -1,9 +1,16 @@
 // Global state store — spec: docs/ARCHITECTURE.md §4
-// Minimal external store (no third-party state library) backed by React's
-// useSyncExternalStore. Single source of truth for document state, UI/theme
-// state, undo/redo history and background tasks.
+// Zustand vanilla store (createStore) wrapped in the persist middleware — the
+// whole working session (file bytes, annotations, pages, tool defaults,
+// protect configs) is written to IndexedDB via idb-keyval on every committed
+// change (debounced trailing write, flushed on pagehide) and restored
+// automatically on the next launch. The public `store` facade + useAppStore /
+// useAppSelector hooks keep their pre-zustand surface, so components are
+// untouched by the migration.
 
 import { useRef, useSyncExternalStore } from 'react';
+import { createStore } from 'zustand/vanilla';
+import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware';
+import { get as idbGet, set as idbSet, del as idbDel } from 'idb-keyval';
 import { HistoryManager } from '@/engine/historyManager';
 import { logAction, logCrash } from '@/engine/audit';
 import {
@@ -14,9 +21,9 @@ import {
   loadTheme,
   savePrefs,
   saveTheme,
-  saveSession,
   type EditorPrefs,
 } from '@/engine/storage';
+import { eraseInkPass } from '@/engine/ink';
 import { clearRenderCache, loadDocument, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import { cropFromMargins, effectiveDims } from '@/engine/geometry';
 import { convertFileToPdfBytes, routeForFileName } from '@/engine/convert';
@@ -31,6 +38,7 @@ import type {
   RecentFile,
   Rotation,
   ShapeType,
+  StampPreset,
   TextAlign,
   FontFamilyKey,
   ThemeName,
@@ -75,13 +83,20 @@ export interface ToolDefaults {
   shapeStrokeColor: string;
   shapeStrokeWidth: number;
   shapeFillColor: string;
+  shapeDashed: boolean; // dashed border toggle for new shapes
   drawingColor: string;
   drawingStrokeWidth: number;
+  drawingStyle: 'solid' | 'dashed' | 'wavy';
+  eraserSize: number;
   highlightColor: string;
   markupColor: string;
   whiteoutColor: string; // Whiteout tool cover color
   redactColor: string; // Redact tool cover color (black by default)
   formFieldType: FormFieldType;
+  stampPreset: StampPreset; // Drawboard-style dynamic stamp preset
+  stampIncludeDate: boolean; // auto date line under the stamp label
+  calloutFillColor: string; // callout box background
+  calloutStrokeColor: string; // callout border + leader color
 }
 
 export interface AppState {
@@ -123,6 +138,10 @@ export interface AppState {
   prefs: EditorPrefs;
   canUndo: boolean;
   canRedo: boolean;
+
+  /** Last OCR language used in the Advanced OCR modal — conversions auto-OCR
+   * scanned pages with this language (see engine/office converters). */
+  ocrLanguage: string;
 
   // protect configs (applied at export)
   watermark: WatermarkConfig | null;
@@ -180,18 +199,27 @@ const initialState: AppState = {
     shapeStrokeColor: '#2563eb',
     shapeStrokeWidth: 2,
     shapeFillColor: 'transparent',
+    shapeDashed: false,
     drawingColor: '#facc15',
     drawingStrokeWidth: 2.5,
+    drawingStyle: 'solid',
+    eraserSize: 16,
     highlightColor: '#fde047',
     markupColor: '#ef4444',
     whiteoutColor: '#ffffff',
     redactColor: '#000000',
     formFieldType: 'text',
+    stampPreset: 'approved',
+    stampIncludeDate: true,
+    calloutFillColor: '#fef9c3',
+    calloutStrokeColor: '#ca8a04',
   },
 
   prefs: loadPrefs(),
   canUndo: false,
   canRedo: false,
+
+  ocrLanguage: 'eng',
 
   watermark: null,
   bates: null,
@@ -206,8 +234,190 @@ const initialState: AppState = {
   recovery: null,
 };
 
+/** Fields written to IndexedDB by the persist middleware (everything needed
+ * to bring the exact working session back on the next launch). pdfDoc,
+ * annotationsByPage (derived) and all transient UI state are excluded. */
+interface PersistedState {
+  fileName: string;
+  fileBytes: Uint8Array | null; // structured-cloned into IDB — no base64, no JSON
+  pages: PageInfo[];
+  annotations: AnyAnnotation[];
+  currentPageIndex: number;
+  zoom: number;
+  viewMode: 'single' | 'continuous';
+  defaults: ToolDefaults;
+  theme: ThemeName;
+  prefs: EditorPrefs;
+  watermark: WatermarkConfig | null;
+  bates: BatesNumberConfig | null;
+  headerFooter: HeaderFooterConfig | null;
+  flattenForms: boolean;
+  activeSection: WorkflowSection;
+  ocrLanguage: string;
+}
+
+const PERSIST_NAME = 'pdfedito-session';
+const PERSIST_VERSION = 1;
+
+function partializeState(s: AppState): PersistedState {
+  return {
+    fileName: s.fileName,
+    fileBytes: s.fileBytes,
+    pages: s.pages,
+    annotations: s.annotations,
+    currentPageIndex: s.currentPageIndex,
+    zoom: s.zoom,
+    viewMode: s.viewMode,
+    defaults: s.defaults,
+    theme: s.theme,
+    prefs: s.prefs,
+    watermark: s.watermark,
+    bates: s.bates,
+    headerFooter: s.headerFooter,
+    flattenForms: s.flattenForms,
+    activeSection: s.activeSection,
+    ocrLanguage: s.ocrLanguage,
+  };
+}
+
+/* Debounced trailing write: live interactions (drag resize, freehand ink,
+ * keystrokes) emit dozens of sets per second, and each would otherwise clone
+ * the whole session (file bytes included) into IndexedDB. Latest-wins: only
+ * the final value is cloned, and pagehide/visibility-hidden force a flush so
+ * closing the tab never loses the tail. */
+const PERSIST_DEBOUNCE_MS = 350;
+let pendingPersist: StorageValue<PersistedState> | null = null;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistFlushInstalled = false;
+
+function flushPersistNow(): Promise<void> {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  const value = pendingPersist;
+  pendingPersist = null;
+  if (value === null || typeof indexedDB === 'undefined') return Promise.resolve();
+  return idbSet(PERSIST_NAME, value).catch(() => {
+    /* storage failures must never break the session (guarded, B10) */
+  });
+}
+
+function installPersistFlush(): void {
+  if (persistFlushInstalled || typeof window === 'undefined') return;
+  persistFlushInstalled = true;
+  const flush = () => void flushPersistNow();
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flush();
+  });
+}
+
+/** PersistStorage over idb-keyval — the value is the raw object (structured
+ * clone handles Uint8Array/Maps), so no JSON.stringify cost per change. */
+const idbPersistStorage: PersistStorage<PersistedState> = {
+  getItem: async () => {
+    if (typeof indexedDB === 'undefined') return null; // SSR — hydrate on client only
+    try {
+      return (await idbGet<StorageValue<PersistedState>>(PERSIST_NAME)) ?? null;
+    } catch {
+      return null;
+    }
+  },
+  setItem: (_name, value) => {
+    if (typeof indexedDB === 'undefined') return;
+    pendingPersist = value;
+    installPersistFlush();
+    if (persistTimer) clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      void flushPersistNow();
+    }, PERSIST_DEBOUNCE_MS);
+  },
+  removeItem: async () => {
+    pendingPersist = null;
+    if (typeof indexedDB === 'undefined') return;
+    try {
+      await idbDel(PERSIST_NAME);
+    } catch {
+      /* guarded */
+    }
+  },
+};
+
 let state: AppState = initialState;
+
+// Hydration gate: openFile/createBlank await `store.ready` so a late-landing
+// persisted session can never clobber a document the user just opened.
+let resolveReady: () => void = () => {};
+const readyPromise = new Promise<void>((resolve) => {
+  resolveReady = resolve;
+});
+
+/** Reload the persisted document (pdfDoc is not serializable) after hydration. */
+async function rehydrateDocument(): Promise<void> {
+  const s = state;
+  if (!s.fileBytes || s.pages.length === 0 || s.pdfDoc) return;
+  try {
+    const { pdfDoc } = await loadDocument(s.fileBytes);
+    if (state.pdfDoc) return; // user opened another file meanwhile
+    const restoredPages: PageInfo[] = s.pages.map((p, i) => ({ ...p, index: i }));
+    history = new HistoryManager({ annotations: s.annotations, pages: restoredPages });
+    dirtySinceAutosave = false;
+    set({
+      fileName: s.fileName || 'document.pdf',
+      pdfDoc,
+      pages: restoredPages,
+      annotations: s.annotations,
+      currentPageIndex: Math.min(s.currentPageIndex, restoredPages.length - 1),
+      docLoaded: true,
+      activeSection: 'view',
+      recovery: null,
+      canUndo: false,
+      canRedo: false,
+      selectedAnnotationId: null,
+    });
+    void import('@/engine/storage').then(({ clearSession }) => clearSession()); // legacy copy superseded
+    store.toast('Previous session restored');
+    logAction('session-restored', s.fileName, `${restoredPages.length} pages`);
+  } catch (error) {
+    if (error instanceof Error && error.name === 'PasswordException') {
+      // Encrypted autosave — route through the Unlock gate (data is NOT lost;
+      // the persisted state stays until the user opens the file with its password).
+      set({
+        passwordGate: { fileName: s.fileName || 'document.pdf', bytes: s.fileBytes, size: s.fileBytes.length },
+      });
+      store.openModal('password');
+      return;
+    }
+    logCrash('sessionRestore', error);
+    await idbPersistStorage.removeItem(PERSIST_NAME);
+    store.toast('Saved session could not be restored');
+  }
+}
+
+const zustandStore = createStore<AppState>()(
+  persist(() => initialState, {
+    name: PERSIST_NAME,
+    version: PERSIST_VERSION,
+    storage: idbPersistStorage,
+    partialize: (s) => partializeState(s),
+    migrate: (persisted) => persisted as PersistedState, // additive fields only
+    onRehydrateStorage: () => () => {
+      resolveReady();
+      if (typeof window !== 'undefined') void rehydrateDocument();
+    },
+  }),
+);
+
 const listeners = new Set<() => void>();
+
+// Keep the module-level mirror in sync with the zustand store — hydration
+// (and any external setState) bypasses our facade `set()`. Registered before
+// the async hydration resolves, so rehydrateDocument always sees merged state.
+zustandStore.subscribe((s) => {
+  state = s;
+});
 
 let history: HistoryManager | null = null;
 
@@ -220,16 +430,15 @@ function markDirty() {
   dirtySinceAutosave = true;
 }
 
-function emit() {
-  listeners.forEach((l) => l());
-}
-
 function set(patch: Partial<AppState>) {
   if (patch.annotations && patch.annotations !== state.annotations) {
     patch = { ...patch, annotationsByPage: regroupAnnotations(state.annotationsByPage, patch.annotations) };
   }
   state = { ...state, ...patch };
-  emit();
+  // Single notification path: zustand (→ persist middleware → debounced IDB
+  // write) and every useSyncExternalStore subscriber.
+  zustandStore.setState(state);
+  listeners.forEach((l) => l());
 }
 
 /**
@@ -296,31 +505,39 @@ function applyTheme(theme: ThemeName) {
 
 export const store = {
   subscribe(listener: () => void) {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
+    return zustandStore.subscribe(() => listener());
   },
 
   getSnapshot(): AppState {
-    return state;
+    return zustandStore.getState();
   },
+
+  /** Resolves once the persisted session has (not) been read from IndexedDB —
+   * document-opening actions await it so hydration can never clobber them. */
+  ready: readyPromise,
 
   init() {
     const theme = (loadTheme() as ThemeName) || 'dark';
     applyTheme(theme);
     set({ theme, recentFiles: loadRecentFiles(), prefs: loadPrefs() });
-    import('@/engine/storage').then(({ loadSession }) =>
-      loadSession().then((session) => {
-        if (session) {
-          set({
-            recovery: {
-              fileName: session.fileName,
-              pageCount: session.pages.length,
-              updatedAt: session.updatedAt,
-            },
-          });
-        }
-      }),
-    );
+    // Legacy-session banner — only meaningful when the persist middleware has
+    // nothing newer; wait for hydration so a live auto-restore never races it.
+    void store.ready.then(() => {
+      if (state.docLoaded) return; // persist already restored a session
+      import('@/engine/storage').then(({ loadSession }) =>
+        loadSession().then((session) => {
+          if (session && !state.docLoaded) {
+            set({
+              recovery: {
+                fileName: session.fileName,
+                pageCount: session.pages.length,
+                updatedAt: session.updatedAt,
+              },
+            });
+          }
+        }),
+      );
+    });
   },
 
   setTheme(theme: ThemeName) {
@@ -412,6 +629,7 @@ export const store = {
 
   /** Internal: load bytes into the editor (assumes decryptable/known doc). */
   async openBytes(bytes: Uint8Array, fileName: string, size: number, password?: string): Promise<void> {
+    await store.ready; // hydration must land first — a late session restore must not clobber this doc
     const { pdfDoc, pages } = await loadDocument(bytes, undefined, password);
     history = new HistoryManager({ annotations: [], pages });
     dirtySinceAutosave = false; // fresh baseline — autosave only after first edit
@@ -497,6 +715,7 @@ export const store = {
   },
 
   async createBlank(): Promise<void> {
+    await store.ready;
     try {
       const { createBlankPdf } = await import('@/engine/pdfExporter');
       const bytes = await createBlankPdf(1);
@@ -535,6 +754,7 @@ export const store = {
   },
 
   async restoreSession(): Promise<void> {
+    await store.ready;
     const { loadSession, clearSession } = await import('@/engine/storage');
     const session = await loadSession();
     if (!session) {
@@ -580,21 +800,15 @@ export const store = {
     }
   },
 
+  /** Legacy hook — the persist middleware now writes every change itself
+   * (debounced + pagehide flush); this just collapses any pending write. */
   autosave() {
-    if (!state.docLoaded || !state.fileBytes) return;
-    // R7: nothing committed since the last copy — skip the steady 1.5 s file copy.
-    if (!dirtySinceAutosave) return;
-    dirtySinceAutosave = false; // snapshot is taken synchronously below
-    const snapshot = {
-      fileName: state.fileName,
-      fileBytes: state.fileBytes.slice().buffer as ArrayBuffer,
-      annotations: state.annotations,
-      pages: state.pages,
-      currentPageIndex: state.currentPageIndex,
-      zoom: state.zoom,
-      updatedAt: Date.now(),
-    };
-    void saveSession(snapshot).then(() => set({ lastSavedAt: Date.now() }));
+    void flushPersistNow();
+  },
+
+  /** Set the OCR language used for automatic conversion pre-passes. */
+  setOcrLanguage(ocrLanguage: string) {
+    set({ ocrLanguage });
   },
 
   // ---- annotations ----
@@ -622,6 +836,36 @@ export const store = {
         a.id === id ? ({ ...a, ...patch } as AnyAnnotation) : a,
       ),
     });
+  },
+
+  /**
+   * Eraser gesture (live, no history): run one erase pass with the eraser path
+   * so far over the page's ink strokes. Fully-hit strokes are removed,
+   * partially-hit strokes split into their surviving runs — all in ONE state
+   * update so the canvas never shows a torn intermediate. The gesture ends
+   * with commitAnnotationHistory() (single undo step).
+   * Returns the number of strokes touched by this pass.
+   */
+  eraseInkLive(pageIndex: number, path: Array<{ x: number; y: number }>, radius: number): number {
+    const strokes = state.annotations.filter(
+      (a): a is Extract<AnyAnnotation, { type: 'draw' }> =>
+        a.type === 'draw' && a.pageIndex === pageIndex,
+    );
+    if (!strokes.length || path.length === 0) return 0;
+    const result = eraseInkPass<Extract<AnyAnnotation, { type: 'draw' }>>(strokes, path, radius);
+    if (result.erasedCount === 0) return 0;
+    const removed = new Set(result.removedIds);
+    const additions: AnyAnnotation[] = result.added.map((run) => ({
+      ...run,
+      id: uid(),
+    }));
+    set({
+      annotations: [
+        ...state.annotations.filter((a) => !removed.has(a.id)),
+        ...additions,
+      ],
+    });
+    return result.erasedCount;
   },
 
   /** Commit after live interaction ends — pushes one history entry. */

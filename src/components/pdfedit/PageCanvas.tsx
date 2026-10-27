@@ -10,10 +10,11 @@ import { Link2 } from 'lucide-react';
 import { store, useAppSelector } from '@/state/store';
 import { renderPageToCanvas, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import { sanitizeLinkUrl } from '@/engine/sanitize';
-import { getPageTextLines, hitTestLine, sampleLineColors, type TextLine } from '@/engine/textEdit';
+import { collectIntersectedLines, getPageTextLines, hitTestLine, sampleLineColors, snappedBarRect, type TextLine } from '@/engine/textEdit';
 import { logAction } from '@/engine/audit';
 import { setCursor } from '@/state/cursorStore';
-import { FONT_FAMILY_CSS, type AnyAnnotation, type CropRect, type PageInfo } from '@/state/types';
+import { stylizeInk } from '@/engine/ink';
+import { FONT_FAMILY_CSS, STAMP_PRESET_MAP, type AnyAnnotation, type CropRect, type PageInfo } from '@/state/types';
 
 type ToolType = import('@/state/types').ToolType;
 
@@ -81,7 +82,8 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
   // pending requestAnimationFrame id for the live freehand preview (pen/highlight)
   const previewRaf = useRef<number | null>(null);
   const drag = useRef<{
-    mode: 'create' | 'move' | 'resize';
+    mode: 'create' | 'move' | 'resize' | 'erase' | 'point';
+    point?: 'tip' | 'knee'; // callout leader handle being dragged
     startX: number;
     startY: number;
     orig?: AnyAnnotation;
@@ -89,7 +91,16 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
     points?: Array<{ x: number; y: number }>;
     draft?: AnyAnnotation | null; // mutable commit source (state mirror may be stale)
     moved?: boolean;
+    erasePath?: Array<{ x: number; y: number }>; // eraser gesture trail (display pt)
+    erasedAny?: boolean;
   } | null>(null);
+
+  // eraser hover ring position (display pt) — visual only
+  const [eraserRing, setEraserRing] = useState<{ x: number; y: number } | null>(null);
+
+  // polyline/polygon click-to-place draft (display-space vertices) + hover tip
+  const [polyDraft, setPolyDraft] = useState<Array<{ x: number; y: number }> | null>(null);
+  const [polyHover, setPolyHover] = useState<{ x: number; y: number } | null>(null);
 
   const eff = page.rotation === 90 || page.rotation === 270
     ? { w: page.height, h: page.width }
@@ -144,7 +155,15 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
     [zoom],
   );
 
-  const creating = ['text', 'shape', 'draw', 'highlight', 'underline', 'strikethrough', 'whiteout', 'redact', 'link', 'formfield', 'sticky'].includes(activeTool);
+  const creating = ['text', 'shape', 'draw', 'highlight', 'underline', 'strikethrough', 'hltext', 'squiggle', 'callout', 'stamp', 'whiteout', 'redact', 'link', 'formfield', 'sticky'].includes(activeTool);
+
+  // Review-tab markup tools — all four snap their bars onto detected text
+  // lines (Drawboard parity); scans/blank areas fall back to the raw drag bar.
+  const markupTool = activeTool === 'underline' || activeTool === 'strikethrough' || activeTool === 'hltext' || activeTool === 'squiggle';
+  const markupStyleOf = (t: ToolType): 'underline' | 'strikethrough' | 'squiggle' | 'highlight' =>
+    t === 'hltext' ? 'highlight' : (t as 'underline' | 'strikethrough' | 'squiggle');
+  // polyline/polygon place vertices on click instead of drag
+  const polyTool = activeTool === 'shape' && (defaults.shapeType === 'polyline' || defaults.shapeType === 'polygon');
 
   // Redact & Whiteout share the whiteout annotation (a fill-colored opaque
   // cover) — the tool only decides the DEFAULT color. Boxes stay directly
@@ -307,6 +326,10 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
       setCropDraft(null);
       setCropConfirm(null);
     }
+    if (!(activeTool === 'shape' && (defaults.shapeType === 'polyline' || defaults.shapeType === 'polygon'))) {
+      setPolyDraft(null);
+      setPolyHover(null);
+    }
   }
   // mirror ref stays in sync outside of render (react-hooks/refs)
   useEffect(() => {
@@ -317,6 +340,68 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
   useEffect(() => () => {
     if (previewRaf.current !== null) cancelAnimationFrame(previewRaf.current);
   }, []);
+
+  // ---------- polyline / polygon commit ----------
+
+  /** Merge consecutive near-duplicate vertices (double-click adds two). */
+  const commitPoly = (raw: Array<{ x: number; y: number }>) => {
+    setPolyDraft(null);
+    setPolyHover(null);
+    const pts: Array<{ x: number; y: number }> = [];
+    for (const q of raw) {
+      const prev = pts[pts.length - 1];
+      if (prev && Math.hypot(prev.x - q.x, prev.y - q.y) < 0.75) continue;
+      pts.push(q);
+    }
+    if (pts.length < (defaults.shapeType === 'polygon' ? 3 : 2)) return;
+    const xs = pts.map((q) => q.x);
+    const ys = pts.map((q) => q.y);
+    const x = Math.min(...xs);
+    const y = Math.min(...ys);
+    store.addAnnotation({
+      type: 'shape',
+      pageIndex: sequenceIndex,
+      x, y,
+      width: Math.max(...xs) - x,
+      height: Math.max(...ys) - y,
+      shape: defaults.shapeType === 'polygon' ? 'polygon' : 'polyline',
+      strokeColor: defaults.shapeStrokeColor,
+      strokeWidth: defaults.shapeStrokeWidth,
+      fillColor: defaults.shapeFillColor,
+      opacity: 1,
+      dashed: defaults.shapeDashed,
+      points: pts,
+    });
+    logAction('add', `shape:${defaults.shapeType}`);
+  };
+
+  // Enter commits the vertex run, Escape cancels it (polyline/polygon).
+  // Re-subscribed per render on purpose — commitPoly closes over live defaults.
+  useEffect(() => {
+    if (!polyTool) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && polyDraft && polyDraft.length >= 2) {
+        commitPoly(polyDraft);
+      } else if (e.key === 'Escape') {
+        setPolyDraft(null);
+        setPolyHover(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const beginPointDrag = (e: React.PointerEvent, ann: AnyAnnotation, point: 'tip' | 'knee') => {
+    if (e.button !== 0 || ann.type !== 'callout') return;
+    e.stopPropagation();
+    const pt = toDisplay(e);
+    drag.current = { mode: 'point', point, startX: pt.x, startY: pt.y, orig: { ...ann } };
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // synthetic pointers
+    }
+  };
 
   // ---------- creation interactions ----------
 
@@ -369,6 +454,45 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
     const d: NonNullable<typeof drag.current> = { startX: pt.x, startY: pt.y, mode: 'create', moved: false };
     drag.current = d;
 
+    if (activeTool === 'eraser') {
+      drag.current = { mode: 'erase', startX: pt.x, startY: pt.y, erasePath: [pt], erasedAny: false };
+      return;
+    }
+
+    if (polyTool) {
+      // click-to-place vertices — drag creation does not apply
+      drag.current = null;
+      if (polyDraft && defaults.shapeType === 'polygon' && polyDraft.length >= 3 &&
+          Math.hypot(pt.x - polyDraft[0].x, pt.y - polyDraft[0].y) < 10 / zoom) {
+        commitPoly(polyDraft); // click on the first vertex closes the polygon
+        return;
+      }
+      setPolyDraft([...(polyDraft ?? []), pt]);
+      return;
+    }
+
+    if (activeTool === 'stamp') {
+      // Drawboard dynamic stamp — one click places the badge; the date is
+      // frozen at insert so exports are deterministic
+      const preset = STAMP_PRESET_MAP[defaults.stampPreset];
+      const ann = store.addAnnotation({
+        type: 'stamp',
+        pageIndex: sequenceIndex,
+        x: pt.x, y: pt.y,
+        width: 150, height: defaults.stampIncludeDate ? 46 : 30,
+        preset: defaults.stampPreset,
+        color: preset.color,
+        bg: '#ffffff',
+        fontSize: 14,
+        includeDate: defaults.stampIncludeDate,
+        dateText: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+      });
+      store.selectSilent(ann.id);
+      logAction('add', `stamp:${defaults.stampPreset}`);
+      drag.current = null;
+      return;
+    }
+
     if (activeTool === 'draw' || activeTool === 'highlight') {
       // freehand: seed the live preview immediately so ink appears under the
       // pointer tip on press (a single point renders as a round dot)
@@ -381,7 +505,10 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
         x: 0, y: 0, width: 0, height: 0,
         tool: isHl ? 'highlight' : 'pen',
         color: isHl ? defaults.highlightColor : defaults.drawingColor,
-        strokeWidth: isHl ? 14 : defaults.drawingStrokeWidth,
+        // highlighter honors the ink-toolbar size (clamped to a usable band);
+        // pen uses the selected width directly
+        strokeWidth: isHl ? Math.max(10, defaults.drawingStrokeWidth) : defaults.drawingStrokeWidth,
+        style: isHl ? undefined : defaults.drawingStyle,
         points: [pt],
       };
       setPreview(d.draft);
@@ -439,14 +566,14 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
       drag.current = null;
       return;
     }
-    if (activeTool === 'underline' || activeTool === 'strikethrough') {
+    if (markupTool) {
       setPreview({
         id: 'preview',
         type: 'markup',
         pageIndex: sequenceIndex,
         x: pt.x, y: pt.y, width: 0, height: 2,
-        style: activeTool,
-        color: defaults.markupColor,
+        style: markupStyleOf(activeTool),
+        color: activeTool === 'hltext' ? defaults.highlightColor : defaults.markupColor,
         thickness: 2,
       });
     }
@@ -455,6 +582,12 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
   const onOverlayPointerMove = (e: React.PointerEvent) => {
     const pt = toDisplay(e);
     setCursor({ x: pt.x, y: pt.y, active: true });
+    if (activeTool === 'eraser') setEraserRing({ x: pt.x, y: pt.y });
+    if (polyTool) {
+      // live rubber-band from the last placed vertex to the pointer
+      setPolyHover(pt);
+      return;
+    }
     const d = drag.current;
 
     if ((activeTool === 'edittext' || activeTool === 'text') && !editDraft && !d) {
@@ -466,6 +599,27 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
       return;
     }
     if (!d) return;
+    if (d.mode === 'erase') {
+      // eraser trail: coalesce raw samples this frame, then run one erase pass
+      // over the page's ink strokes (live — history is committed once on up)
+      const path = d.erasePath!;
+      const pushPt = (x: number, y: number) => {
+        const prev = path[path.length - 1];
+        if (Math.abs(prev.x - x) < 0.05 && Math.abs(prev.y - y) < 0.05) return;
+        path.push({ x, y });
+      };
+      const evs = e.nativeEvent.getCoalescedEvents?.() ?? [];
+      if (evs.length > 1) {
+        const rect = overlayRef.current!.getBoundingClientRect();
+        for (const ce of evs) pushPt((ce.clientX - rect.left) / zoom, (ce.clientY - rect.top) / zoom);
+      } else {
+        pushPt(pt.x, pt.y);
+      }
+      d.moved = true;
+      const touched = store.eraseInkLive(sequenceIndex, path, defaults.eraserSize / 2);
+      if (touched > 0) d.erasedAny = true;
+      return;
+    }
     if (d.mode !== 'create') return;
     d.moved = true;
 
@@ -529,6 +683,7 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
         strokeWidth: defaults.shapeStrokeWidth,
         fillColor: defaults.shapeFillColor,
         opacity: 1,
+        dashed: defaults.shapeDashed,
       };
       d.draft = draft;
       setPreview(draft);
@@ -536,16 +691,36 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
       const draft: AnyAnnotation = { id: 'preview', type: 'whiteout', pageIndex: sequenceIndex, x, y, width: w, height: h, fill: coverDefaultFill, redact: activeTool === 'redact' };
       d.draft = draft;
       setPreview(draft);
-    } else if (activeTool === 'underline' || activeTool === 'strikethrough') {
+    } else if (markupTool) {
       const draft: AnyAnnotation = {
         id: 'preview',
         type: 'markup',
         pageIndex: sequenceIndex,
         x: d.startX, y: d.startY,
-        width: pt.x - d.startX, height: 2,
-        style: activeTool,
-        color: defaults.markupColor,
+        width: pt.x - d.startX, height: pt.y - d.startY,
+        style: markupStyleOf(activeTool),
+        color: activeTool === 'hltext' ? defaults.highlightColor : defaults.markupColor,
         thickness: 2,
+      };
+      d.draft = draft;
+      setPreview(draft);
+    } else if (activeTool === 'callout') {
+      // box drag-created; leader (knee + tip) defaults below-left, both
+      // draggable afterwards via their own handles
+      const draft: AnyAnnotation = {
+        id: 'preview',
+        type: 'callout',
+        pageIndex: sequenceIndex,
+        x: d.startX, y: d.startY,
+        width: pt.x - d.startX, height: pt.y - d.startY,
+        tipX: d.startX - 40, tipY: pt.y + 48,
+        kneeX: d.startX - 20, kneeY: pt.y + 24,
+        text: '',
+        fontSize: defaults.textFontSize,
+        textColor: defaults.textColor,
+        fillColor: defaults.calloutFillColor,
+        strokeColor: defaults.calloutStrokeColor,
+        borderWidth: 1.5,
       };
       d.draft = draft;
       setPreview(draft);
@@ -577,7 +752,17 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
       if (rect && rect.width >= 12 && rect.height >= 12) setCropConfirm(rect);
       return;
     }
-    if (!d || d.mode !== 'create' || !d.draft) return;
+    if (!d || d.mode !== 'create' || !d.draft) {
+      if (d?.mode === 'erase') {
+        // eraser gesture finished — one history entry for the whole drag
+        if (d.erasedAny) {
+          store.commitAnnotationHistory();
+          logAction('erase-ink');
+        }
+        drag.current = null;
+      }
+      return;
+    }
     if (d.points && d.draft.type === 'draw') {
       // final freehand flush — incorporate the release position (fast strokes
       // can outrun move events by a frame) so committed ink matches what was drawn
@@ -589,14 +774,71 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
       d.draft = { ...d.draft, points: [...d.points] };
     }
     const p = d.draft;
-    if (p.type === 'shape' && (Math.abs(p.width) < MIN_SIZE || Math.abs(p.height) < MIN_SIZE) && p.shape !== 'line' && p.shape !== 'arrow') return;
+    if (p.type === 'shape' && (Math.abs(p.width) < MIN_SIZE || Math.abs(p.height) < MIN_SIZE) && p.shape !== 'line' && p.shape !== 'arrow' && p.shape !== 'polyline' && p.shape !== 'polygon') return;
     if (p.type === 'whiteout' && (p.width < MIN_SIZE || p.height < MIN_SIZE)) return;
+    if (p.type === 'callout' && (p.width < MIN_SIZE || p.height < MIN_SIZE)) return;
     if (p.type === 'markup' && Math.abs(p.width) < MIN_SIZE) return;
     if (p.type === 'draw') {
       if (p.points!.length < 2) return;
       const { id: _drop, ...rest } = p;
       void _drop;
       store.addAnnotation(rest);
+      return;
+    }
+    if (p.type === 'markup') {
+      // Review-tab snap: one bar per detected text line the drag crossed
+      // (trimmed to the intersection). Fallback = the raw drag bar, so scans
+      // and blank areas still get a manual markup.
+      const dragRect = {
+        x: Math.min(p.x, p.x + p.width),
+        y: Math.min(p.y, p.y + p.height),
+        width: Math.abs(p.width),
+        height: Math.abs(p.height),
+      };
+      void ensureLines().then((lines) => {
+        const hits = collectIntersectedLines(lines, dragRect);
+        if (!hits.length) {
+          store.addAnnotation({
+            type: 'markup', pageIndex: sequenceIndex,
+            x: dragRect.x, y: dragRect.y,
+            width: dragRect.width, height: Math.max(2, dragRect.height),
+            style: p.style, color: p.color, thickness: p.thickness,
+          });
+          return;
+        }
+        const bars = hits.map((ln) => snappedBarRect(ln, dragRect));
+        const ux = Math.min(...bars.map((b) => b.x));
+        const uy = Math.min(...bars.map((b) => b.y));
+        const ux2 = Math.max(...bars.map((b) => b.x + b.width));
+        const uy2 = Math.max(...bars.map((b) => b.y + b.height));
+        store.addAnnotation({
+          type: 'markup', pageIndex: sequenceIndex,
+          x: ux, y: uy, width: ux2 - ux, height: uy2 - uy,
+          style: p.style, color: p.color, thickness: p.thickness,
+          lines: bars,
+        });
+      });
+      logAction('add', `markup:${p.style}`);
+      return;
+    }
+    if (p.type === 'callout') {
+      // normalize the box; leader defaults below-left — tip & knee are
+      // immediately draggable via their round handles
+      const bx = Math.min(p.x, p.x + p.width);
+      const by = Math.min(p.y, p.y + p.height);
+      const bw = Math.abs(p.width);
+      const bh = Math.abs(p.height);
+      const created = store.addAnnotation({
+        type: 'callout', pageIndex: sequenceIndex,
+        x: bx, y: by, width: bw, height: bh,
+        tipX: bx + bw / 2 - 40, tipY: by + bh + 48,
+        kneeX: bx + bw / 2, kneeY: by + bh + 20,
+        text: '', fontSize: p.fontSize, textColor: p.textColor,
+        fillColor: p.fillColor, strokeColor: p.strokeColor, borderWidth: p.borderWidth,
+      });
+      setEditingId(created.id);
+      store.setTool('select', { selectedAnnotationId: created.id });
+      logAction('add', 'callout');
       return;
     }
     const { id: _drop2, ...rest2 } = p;
@@ -647,18 +889,27 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
       const dx = pt.x - d.startX;
       const dy = pt.y - d.startY;
       if (Math.abs(dx) + Math.abs(dy) > 2) d.moved = true;
-      store.updateAnnotationLive(d.orig.id, {
-        x: d.orig.x + dx,
-        y: d.orig.y + dy,
-        ...(d.orig.type === 'draw'
-          ? {
-              points: d.orig.points.map((q) => ({
-                x: q.x + dx,
-                y: q.y + dy,
-              })),
-            }
-          : {}),
-      } as Partial<AnyAnnotation>);
+      const o = d.orig;
+      const patch: Record<string, unknown> = { x: o.x + dx, y: o.y + dy };
+      if (o.type === 'draw' || o.type === 'shape') {
+        if (o.points) patch.points = o.points.map((q) => ({ x: q.x + dx, y: q.y + dy }));
+      }
+      if (o.type === 'callout') {
+        // leader rides along with the box — tip & knee keep their offsets
+        patch.tipX = o.tipX + dx;
+        patch.tipY = o.tipY + dy;
+        patch.kneeX = o.kneeX + dx;
+        patch.kneeY = o.kneeY + dy;
+      }
+      store.updateAnnotationLive(o.id, patch as Partial<AnyAnnotation>);
+    } else if (d.mode === 'point' && d.orig?.type === 'callout') {
+      // callout leader handles: tip and elbow move independently of the box
+      if (d.point === 'tip') {
+        store.updateAnnotationLive(d.orig.id, { tipX: pt.x, tipY: pt.y } as Partial<AnyAnnotation>);
+      } else {
+        store.updateAnnotationLive(d.orig.id, { kneeX: pt.x, kneeY: pt.y } as Partial<AnyAnnotation>);
+      }
+      d.moved = true;
     } else if (d.mode === 'resize') {
       const dx = pt.x - d.startX;
       const dy = pt.y - d.startY;
@@ -681,7 +932,19 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
         width = o.width - dx;
         height = o.height - dy;
       }
-      store.updateAnnotationLive(o.id, { x, y, width, height } as Partial<AnyAnnotation>);
+      const patch: Record<string, unknown> = { x, y, width, height };
+      if (o.type === 'shape' && o.points?.length) {
+        // polyline/polygon vertices rescale with the bounding box
+        const ob = { x: Math.min(o.x, o.x + o.width), y: Math.min(o.y, o.y + o.height), w: Math.abs(o.width), h: Math.abs(o.height) };
+        const nb = { x: Math.min(x, x + width), y: Math.min(y, y + height), w: Math.abs(width), h: Math.abs(height) };
+        if (ob.w > 0.01 && ob.h > 0.01 && nb.w > 0.01 && nb.h > 0.01) {
+          patch.points = o.points.map((q) => ({
+            x: nb.x + ((q.x - ob.x) / ob.w) * nb.w,
+            y: nb.y + ((q.y - ob.y) / ob.h) * nb.h,
+          }));
+        }
+      }
+      store.updateAnnotationLive(o.id, patch as Partial<AnyAnnotation>);
     }
   };
 
@@ -707,6 +970,7 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
     };
 
     let inner: React.ReactNode = null;
+    let pointHandles: React.ReactNode = null; // callout tip/knee drag dots
 
     if (ann.type === 'text') {
       const isEditing = editingId === ann.id;
@@ -762,6 +1026,32 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
       const flipY = ann.height < 0;
       inner = (
         <svg className="ann-shape-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+          {(ann.shape === 'polyline' || ann.shape === 'polygon') && (() => {
+            const pts = ann.points ?? [];
+            const path = pts.map((q) => `${(q.x - bbox.x) * zoom + sw / 2},${(q.y - bbox.y) * zoom + sw / 2}`).join(' ');
+            const dash = ann.dashed ? `${6 * zoom} ${4 * zoom}` : undefined;
+            return ann.shape === 'polygon' ? (
+              <polygon
+                points={path}
+                fill={ann.fillColor === 'transparent' ? 'none' : ann.fillColor}
+                fillOpacity={ann.opacity}
+                stroke={sw > 0 ? stroke : 'none'}
+                strokeWidth={sw}
+                strokeDasharray={dash}
+                strokeLinejoin="round"
+              />
+            ) : (
+              <polyline
+                points={path}
+                fill="none"
+                stroke={sw > 0 ? stroke : 'none'}
+                strokeWidth={sw}
+                strokeDasharray={dash}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            );
+          })()}
           {ann.shape === 'rectangle' && (
             <rect
               x={sw / 2} y={sw / 2}
@@ -808,14 +1098,17 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
         </svg>
       );
     } else if (ann.type === 'draw') {
-      const xs = ann.points.map((p) => p.x);
-      const ys = ann.points.map((p) => p.y);
+      const styl = stylizeInk(ann.points, ann.style, ann.strokeWidth);
+      const allPts = [...styl.polyline, ...styl.segments.flat()];
+      const xs = allPts.length ? allPts.map((p) => p.x) : ann.points.map((p) => p.x);
+      const ys = allPts.length ? allPts.map((p) => p.y) : ann.points.map((p) => p.y);
       const minX = Math.min(...xs);
       const minY = Math.min(...ys);
       const maxX = Math.max(...xs);
       const maxY = Math.max(...ys);
       const isHl = ann.tool === 'highlight';
-      const pad = (ann.strokeWidth * zoom) / 2 + 2;
+      const isWavy = (ann.style ?? 'solid') === 'wavy';
+      const pad = (ann.strokeWidth * zoom) / 2 + 2 + (isWavy ? ann.strokeWidth * 0.4 * zoom : 0);
       const w = (maxX - minX) * zoom + pad * 2;
       const h = (maxY - minY) * zoom + pad * 2;
       Object.assign(common, {
@@ -825,28 +1118,90 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
         height: h,
         pointerEvents: 'none' as const,
       });
+      const toView = (p: { x: number; y: number }) => `${(p.x - minX) * zoom + pad},${(p.y - minY) * zoom + pad}`;
       inner = (
         <svg
           className="ann-shape-svg"
           viewBox={`0 0 ${w} ${h}`}
           style={{ width: w, height: h, mixBlendMode: isHl ? 'multiply' : undefined }}
         >
-          <polyline
-            points={ann.points.map((p) => `${(p.x - minX) * zoom + pad},${(p.y - minY) * zoom + pad}`).join(' ')}
-            fill="none"
-            stroke={ann.color}
-            strokeWidth={ann.strokeWidth * zoom}
-            strokeOpacity={isHl ? 0.4 : 1}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
+          {styl.segments.map(([a, b], i) => (
+            <line
+              key={`seg-${i}`}
+              x1={(a.x - minX) * zoom + pad}
+              y1={(a.y - minY) * zoom + pad}
+              x2={(b.x - minX) * zoom + pad}
+              y2={(b.y - minY) * zoom + pad}
+              stroke={ann.color}
+              strokeWidth={ann.strokeWidth * zoom}
+              strokeOpacity={isHl ? 0.4 : 1}
+              strokeLinecap="round"
+            />
+          ))}
+          {styl.polyline.length > 1 && (
+            <polyline
+              points={styl.polyline.map(toView).join(' ')}
+              fill="none"
+              stroke={ann.color}
+              strokeWidth={ann.strokeWidth * zoom}
+              strokeOpacity={isHl ? 0.4 : 1}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+          {styl.polyline.length === 1 && styl.segments.length === 0 && (
+            <circle
+              cx={(styl.polyline[0].x - minX) * zoom + pad}
+              cy={(styl.polyline[0].y - minY) * zoom + pad}
+              r={(ann.strokeWidth * zoom) / 2}
+              fill={ann.color}
+              fillOpacity={isHl ? 0.4 : 1}
+            />
+          )}
         </svg>
       );
     } else if (ann.type === 'markup') {
-      const y = ann.style === 'underline' ? bbox.h - ann.thickness / 2 : bbox.h / 2;
+      // Snapped bars (one per touched text line) or the legacy bbox bar —
+      // underline = bottom edge, strike = vertical center, squiggle = sine
+      // wave along the bottom, highlight = translucent full-line fill.
+      const bars = ann.lines ?? [{ x: bbox.x, y: bbox.y, width: bbox.w, height: Math.max(bbox.h, 2) }];
+      const ux = Math.min(...bars.map((b) => b.x));
+      const uy = Math.min(...bars.map((b) => b.y));
+      const ux2 = Math.max(...bars.map((b) => b.x + b.width));
+      const uy2 = Math.max(...bars.map((b) => b.y + b.height));
+      Object.assign(common, {
+        left: ux * zoom,
+        top: uy * zoom,
+        width: (ux2 - ux) * zoom,
+        height: (uy2 - uy) * zoom,
+      });
+      const th = Math.max(1.5, ann.thickness * zoom);
+      const isHlBar = ann.style === 'highlight';
+      const isSquig = ann.style === 'squiggle';
       inner = (
         <svg className="ann-shape-svg" viewBox={`0 0 ${common.width} ${common.height}`} preserveAspectRatio="none" style={{ mixBlendMode: 'multiply' }}>
-          <line x1={0} y1={y * zoom} x2={common.width} y2={y * zoom} stroke={ann.color} strokeWidth={Math.max(1.5, ann.thickness * zoom)} strokeLinecap="round" />
+          {bars.map((b, i) => {
+            const bx = (b.x - ux) * zoom;
+            const by = (b.y - uy) * zoom;
+            const bw = b.width * zoom;
+            const bh = Math.max(2, b.height * zoom);
+            if (isHlBar) {
+              return <rect key={i} x={bx} y={by} width={bw} height={bh} fill={ann.color} fillOpacity={0.35} />;
+            }
+            const yLine = ann.style === 'underline' || isSquig ? by + bh - th / 2 : by + bh / 2;
+            if (isSquig) {
+              const amp = Math.max(1.6, th * 1.3);
+              const wl = Math.max(5, th * 3);
+              let dPath = `M ${bx} ${yLine}`;
+              for (let x = bx; x < bx + bw - 0.5; x += wl) {
+                const mX = Math.min(x + wl / 2, bx + bw);
+                const eX = Math.min(x + wl, bx + bw);
+                dPath += ` Q ${x + wl / 4} ${yLine - amp} ${mX} ${yLine} Q ${x + (3 * wl) / 4} ${yLine + amp} ${eX} ${yLine}`;
+              }
+              return <path key={i} d={dPath} fill="none" stroke={ann.color} strokeWidth={th} strokeLinecap="round" />;
+            }
+            return <line key={i} x1={bx} y1={yLine} x2={bx + bw} y2={yLine} stroke={ann.color} strokeWidth={th} strokeLinecap="round" />;
+          })}
         </svg>
       );
     } else if (ann.type === 'whiteout') {
@@ -907,6 +1262,133 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
           />
         );
       }
+    } else if (ann.type === 'stamp') {
+      const preset = STAMP_PRESET_MAP[ann.preset];
+      inner = (
+        <div
+          className="ann-stamp"
+          style={{ borderColor: ann.color, color: ann.color, background: ann.bg }}
+          title={`${preset?.label ?? ann.preset} — ${ann.dateText}`}
+        >
+          <span className="ann-stamp-label" style={{ fontSize: ann.fontSize * zoom }}>
+            {preset?.label ?? ann.preset.toUpperCase()}
+          </span>
+          {ann.includeDate && (
+            <span className="ann-stamp-date" style={{ fontSize: Math.max(6, ann.fontSize * 0.55 * zoom) }}>
+              {ann.dateText}
+            </span>
+          )}
+        </div>
+      );
+    } else if (ann.type === 'callout') {
+      // Combined SVG line + DOM box: the extent container spans box ∪ knee ∪
+      // tip so the leader can reach outside; the text box sits at its own
+      // offset inside. Tip & knee expose round drag handles when selected.
+      const pad = 14; // arrowhead breathing room beyond the extent
+      const ex1 = Math.min(bbox.x, ann.kneeX, ann.tipX) - pad;
+      const ey1 = Math.min(bbox.y, ann.kneeY, ann.tipY) - pad;
+      const ex2 = Math.max(bbox.x + bbox.w, ann.kneeX, ann.tipX) + pad;
+      const ey2 = Math.max(bbox.y + bbox.h, ann.kneeY, ann.tipY) + pad;
+      Object.assign(common, {
+        left: ex1 * zoom,
+        top: ey1 * zoom,
+        width: (ex2 - ex1) * zoom,
+        height: (ey2 - ey1) * zoom,
+      });
+      const bx = (bbox.x - ex1) * zoom;
+      const by = (bbox.y - ey1) * zoom;
+      const bw = bbox.w * zoom;
+      const bh = bbox.h * zoom;
+      const kx = (ann.kneeX - ex1) * zoom;
+      const ky = (ann.kneeY - ey1) * zoom;
+      const tx = (ann.tipX - ex1) * zoom;
+      const ty = (ann.tipY - ey1) * zoom;
+      // leader anchors on the box perimeter point nearest the knee
+      const ax = Math.max(bx, Math.min(kx, bx + bw));
+      const ay = Math.max(by, Math.min(ky, by + bh));
+      const lw = Math.max(1, ann.borderWidth * zoom);
+      const ang = Math.atan2(ty - ky, tx - kx);
+      const head = Math.max(9, lw * 4);
+      const sp = Math.PI / 7;
+      const isEditing = editingId === ann.id;
+      inner = (
+        <>
+          <svg className="ann-shape-svg" style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', overflow: 'visible' }}>
+            <polyline points={`${ax},${ay} ${kx},${ky} ${tx},${ty}`} fill="none" stroke={ann.strokeColor} strokeWidth={lw} strokeLinecap="round" strokeLinejoin="round" />
+            <line x1={tx} y1={ty} x2={tx + head * Math.cos(ang + Math.PI - sp)} y2={ty + head * Math.sin(ang + Math.PI - sp)} stroke={ann.strokeColor} strokeWidth={lw} strokeLinecap="round" />
+            <line x1={tx} y1={ty} x2={tx + head * Math.cos(ang + Math.PI + sp)} y2={ty + head * Math.sin(ang + Math.PI + sp)} stroke={ann.strokeColor} strokeWidth={lw} strokeLinecap="round" />
+          </svg>
+          <div
+            className="ann-callout-box"
+            style={{
+              left: bx, top: by, width: bw, height: bh,
+              background: ann.fillColor,
+              border: `${lw}px solid ${ann.strokeColor}`,
+              color: ann.textColor,
+              fontSize: ann.fontSize * zoom,
+            }}
+            onPointerDown={(e) => {
+              if (isEditing) e.stopPropagation(); // caret placement, not drag
+            }}
+          >
+            {isEditing ? (
+              <div
+                contentEditable
+                suppressContentEditableWarning
+                data-no-drag
+                ref={(el) => {
+                  if (el && !el.dataset.focused) {
+                    el.dataset.focused = '1';
+                    el.focus();
+                    placeCaretEnd(el);
+                  }
+                }}
+                onInput={(e) =>
+                  store.updateAnnotationLive(ann.id, {
+                    text: (e.currentTarget as HTMLDivElement).innerText.replace(/\n$/, ''),
+                  } as Partial<AnyAnnotation>)
+                }
+                onBlur={(e) => {
+                  const text = (e.currentTarget as HTMLDivElement).innerText.replace(/\n$/, '');
+                  setEditingId(null);
+                  store.commitAnnotationHistory();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') (e.currentTarget as HTMLDivElement).blur();
+                  e.stopPropagation();
+                }}
+                style={{ width: '100%', height: '100%', outline: 'none', overflow: 'auto' }}
+              >
+                {ann.text}
+              </div>
+            ) : (
+              <div style={{ whiteSpace: 'pre-wrap', width: '100%', pointerEvents: 'none' }}>
+                {ann.text || <span style={{ opacity: 0.5 }}>Double-click to add text…</span>}
+              </div>
+            )}
+          </div>
+        </>
+      );
+      pointHandles = (
+        <>
+          <div
+            className="handle point"
+            style={{ left: tx - 5, top: ty - 5 }}
+            title="Arrow tip — drag to point at content"
+            onPointerDown={(e) => beginPointDrag(e, ann, 'tip')}
+            onPointerMove={onMovePointerMove}
+            onPointerUp={endMove}
+          />
+          <div
+            className="handle point"
+            style={{ left: kx - 5, top: ky - 5 }}
+            title="Leader elbow — drag to bend the leader"
+            onPointerDown={(e) => beginPointDrag(e, ann, 'knee')}
+            onPointerMove={onMovePointerMove}
+            onPointerUp={endMove}
+          />
+        </>
+      );
     } else if (ann.type === 'sticky') {
       inner =
         editingId === ann.id ? (
@@ -942,6 +1424,7 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
         onDoubleClick={() => {
           if (ann.type === 'text') setEditingId(ann.id);
           if (ann.type === 'sticky') setEditingId(ann.id);
+          if (ann.type === 'callout') setEditingId(ann.id);
           if (ann.type === 'whiteout' && coverTool) store.select(ann.id); // open Properties (cover color) on demand
           if (ann.type === 'link') {
             const u = sanitizeLinkUrl(ann.url);
@@ -962,6 +1445,7 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
                 onPointerUp={endMove}
               />
             ))}
+            {pointHandles}
           </>
         )}
       </div>
@@ -969,7 +1453,7 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
   };
   void propertiesOpen;
   const creatingTool = creating && activeTool !== 'select';
-  const overlayInteractive = creatingTool || activeTool === 'select' || activeTool === 'edittext' || activeTool === 'crop';
+  const overlayInteractive = creatingTool || activeTool === 'select' || activeTool === 'edittext' || activeTool === 'crop' || activeTool === 'eraser';
 
   // crop rect shown: draft during drag > pending confirm > committed page crop;
   // the margins-crop panel streams a visual-only preview for its current page
@@ -1008,11 +1492,33 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
         onPointerDown={onOverlayPointerDown}
         onPointerMove={onOverlayPointerMove}
         onPointerUp={onOverlayPointerUp}
+        onDoubleClick={() => {
+          // polyline/polygon: double-click ends the vertex run (Enter also works)
+          if (polyTool && polyDraft && polyDraft.length >= 2) commitPoly(polyDraft);
+        }}
         onPointerLeave={() => {
           setCursor({ x: 0, y: 0, active: false });
           setHoverLine(null);
+          setEraserRing(null);
         }}
       >
+        {eraserRing && activeTool === 'eraser' && (
+          <div
+            data-testid="eraser-ring"
+            style={{
+              position: 'absolute',
+              left: eraserRing.x * zoom - (defaults.eraserSize * zoom) / 2,
+              top: eraserRing.y * zoom - (defaults.eraserSize * zoom) / 2,
+              width: defaults.eraserSize * zoom,
+              height: defaults.eraserSize * zoom,
+              borderRadius: '50%',
+              border: '1.5px solid var(--accent, #4c8dff)',
+              background: 'rgba(76,141,255,0.12)',
+              pointerEvents: 'none',
+              zIndex: 998,
+            }}
+          />
+        )}
         {pageAnnotations.map(renderAnnotation)}
         {(activeTool === 'edittext' || activeTool === 'text') && !editDraft && (
           <>
@@ -1084,17 +1590,21 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
           />
         )}
         {preview?.type === 'draw' && (() => {
-          // live freehand ink — same geometry math as the committed draw
-          // annotation (renderAnnotation) so the stroke never jumps on commit
+          // live freehand ink — identical geometry to the committed draw
+          // annotation (same stylizeInk pass) so the stroke never jumps on commit
+          const styl = stylizeInk(preview.points, preview.style, preview.strokeWidth);
+          const allPts = [...styl.polyline, ...styl.segments.flat()];
+          const src = allPts.length ? allPts : preview.points;
           let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
-          for (const q of preview.points) {
+          for (const q of src) {
             if (q.x < minX) minX = q.x;
             if (q.x > maxX) maxX = q.x;
             if (q.y < minY) minY = q.y;
             if (q.y > maxY) maxY = q.y;
           }
           const isHl = preview.tool === 'highlight';
-          const pad = (preview.strokeWidth * zoom) / 2 + 2;
+          const isWavy = (preview.style ?? 'solid') === 'wavy';
+          const pad = (preview.strokeWidth * zoom) / 2 + 2 + (isWavy ? preview.strokeWidth * 0.4 * zoom : 0);
           const w = (maxX - minX) * zoom + pad * 2;
           const h = (maxY - minY) * zoom + pad * 2;
           return (
@@ -1114,7 +1624,7 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
                 viewBox={`0 0 ${w} ${h}`}
                 style={{ width: w, height: h, mixBlendMode: isHl ? 'multiply' : undefined }}
               >
-                {preview.points.length === 1 ? (
+                {preview.points.length === 1 && styl.segments.length === 0 && styl.polyline.length <= 1 ? (
                   <circle
                     cx={pad}
                     cy={pad}
@@ -1123,18 +1633,71 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
                     fillOpacity={isHl ? 0.4 : 1}
                   />
                 ) : (
-                  <polyline
-                    points={preview.points.map((q) => `${(q.x - minX) * zoom + pad},${(q.y - minY) * zoom + pad}`).join(' ')}
-                    fill="none"
-                    stroke={preview.color}
-                    strokeWidth={preview.strokeWidth * zoom}
-                    strokeOpacity={isHl ? 0.4 : 1}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
+                  <>
+                    {styl.segments.map(([a, b], i) => (
+                      <line
+                        key={`pv-seg-${i}`}
+                        x1={(a.x - minX) * zoom + pad}
+                        y1={(a.y - minY) * zoom + pad}
+                        x2={(b.x - minX) * zoom + pad}
+                        y2={(b.y - minY) * zoom + pad}
+                        stroke={preview.color}
+                        strokeWidth={preview.strokeWidth * zoom}
+                        strokeOpacity={isHl ? 0.4 : 1}
+                        strokeLinecap="round"
+                      />
+                    ))}
+                    {styl.polyline.length > 1 && (
+                      <polyline
+                        points={styl.polyline.map((q) => `${(q.x - minX) * zoom + pad},${(q.y - minY) * zoom + pad}`).join(' ')}
+                        fill="none"
+                        stroke={preview.color}
+                        strokeWidth={preview.strokeWidth * zoom}
+                        strokeOpacity={isHl ? 0.4 : 1}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    )}
+                  </>
                 )}
               </svg>
             </div>
+          );
+        })()}
+        {polyTool && polyDraft && (() => {
+          // rubber-band vertex preview: placed vertices + segment to the pointer
+          const pts = [...polyDraft, ...(polyHover ? [polyHover] : [])];
+          const view = pts.map((q) => `${q.x * zoom},${q.y * zoom}`).join(' ');
+          const closing = defaults.shapeType === 'polygon' && polyDraft.length >= 3 && polyHover &&
+            Math.hypot(polyHover.x - polyDraft[0].x, polyHover.y - polyDraft[0].y) < 10 / zoom;
+          const dash = defaults.shapeDashed ? `${6 * zoom} ${4 * zoom}` : undefined;
+          return (
+            <svg className="ann-shape-svg" style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', overflow: 'visible', pointerEvents: 'none', zIndex: 999 }}>
+              {defaults.shapeType === 'polygon' ? (
+                <polygon
+                  points={view}
+                  fill={defaults.shapeFillColor === 'transparent' ? 'rgba(37,99,235,0.08)' : defaults.shapeFillColor}
+                  stroke={defaults.shapeStrokeColor}
+                  strokeWidth={defaults.shapeStrokeWidth * zoom}
+                  strokeDasharray={dash}
+                  strokeLinejoin="round"
+                />
+              ) : (
+                <polyline
+                  points={view}
+                  fill="none"
+                  stroke={defaults.shapeStrokeColor}
+                  strokeWidth={defaults.shapeStrokeWidth * zoom}
+                  strokeDasharray={dash}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+              {closing && <circle cx={polyDraft[0].x * zoom} cy={polyDraft[0].y * zoom} r={5} fill={defaults.shapeStrokeColor} />}
+              {polyDraft.map((q, i) => (
+                <circle key={`v-${i}`} cx={q.x * zoom} cy={q.y * zoom} r={2.5} fill={defaults.shapeStrokeColor} />
+              ))}
+            </svg>
           );
         })()}
         {preview && preview.type !== 'draw' && (
@@ -1177,8 +1740,35 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
               );
             })()}
             {preview.type === 'markup' && (
-              <div style={{ width: '100%', height: 2, background: defaults.markupColor, marginTop: 0 }} />
+              <div style={{ width: '100%', height: 2, background: preview.color, marginTop: 0 }} />
             )}
+            {preview.type === 'callout' && (() => {
+              // dashed box + leader stub to the default tip position
+              const bx0 = Math.min(preview.x, preview.x + preview.width);
+              const by0 = Math.min(preview.y, preview.y + preview.height);
+              const k = { x: (preview.kneeX - bx0) * zoom, y: (preview.kneeY - by0) * zoom };
+              const t = { x: (preview.tipX - bx0) * zoom, y: (preview.tipY - by0) * zoom };
+              return (
+                <svg className="ann-shape-svg" style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', overflow: 'visible' }}>
+                  <rect
+                    x={0} y={0}
+                    width={Math.abs(preview.width) * zoom}
+                    height={Math.abs(preview.height) * zoom}
+                    fill={preview.fillColor}
+                    stroke={preview.strokeColor}
+                    strokeWidth={Math.max(1, 1.5 * zoom)}
+                    strokeDasharray={`${5 * zoom} ${3 * zoom}`}
+                  />
+                  <polyline
+                    points={`0,${k.y} ${k.x},${k.y} ${t.x},${t.y}`}
+                    fill="none"
+                    stroke={preview.strokeColor}
+                    strokeWidth={Math.max(1, 1.5 * zoom)}
+                    strokeLinecap="round"
+                  />
+                </svg>
+              );
+            })()}
           </div>
         )}
       </div>

@@ -507,6 +507,7 @@ export function AdvancedOcrModal() {
         : 0;
       store.toast(`OCR layer built (${picked?.name ?? lang}) — ${totalWords} words, avg confidence ${avg}%. Download started.`);
       logAction('advanced-ocr', fileName, `${out.perPage.length} page(s), ${totalWords} words, conf ${avg}%, lang ${lang}`);
+      store.setOcrLanguage(lang); // remember for automatic conversion pre-passes (persisted)
       store.setBackgroundTask(null);
       refreshLangStatuses(); // a first-use download just landed in the cache
     } catch (error) {

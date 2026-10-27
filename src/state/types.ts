@@ -28,8 +28,13 @@ export type ToolType =
   | 'shape'
   | 'draw'
   | 'highlight'
+  | 'eraser'
   | 'underline'
   | 'strikethrough'
+  | 'hltext'
+  | 'squiggle'
+  | 'callout'
+  | 'stamp'
   | 'whiteout'
   | 'redact'
   | 'crop'
@@ -39,8 +44,14 @@ export type ToolType =
   | 'formfield'
   | 'sticky';
 
-export type ShapeType = 'rectangle' | 'ellipse' | 'line' | 'arrow';
+export type ShapeType = 'rectangle' | 'ellipse' | 'line' | 'arrow' | 'polyline' | 'polygon';
 export type AnnotateType = 'highlight' | 'underline' | 'strikethrough' | 'pen';
+/** Drawboard-style review-tab text markups (snap to detected text lines). */
+export type MarkupStyle = 'underline' | 'strikethrough' | 'squiggle' | 'highlight';
+/** Stamp badge presets (Insert tab, Drawboard-style dynamic stamps). */
+export type StampPreset = 'approved' | 'draft' | 'confidential' | 'verified' | 'final' | 'received';
+/** Drawboard-style pen stroke styles (solid = default, backward-compatible). */
+export type InkStyle = 'solid' | 'dashed' | 'wavy';
 export type FormFieldType = 'text' | 'checkbox' | 'dropdown';
 export type FontFamilyKey =
   // named — Properties → text (Sans-Serif: Clean & Modern / Serif: Classic)
@@ -86,6 +97,11 @@ export interface ShapeAnnotation extends AnnotationBase {
   strokeWidth: number;
   fillColor: string; // 'transparent' allowed
   opacity: number;
+  /** Dashed border toggle (Drawboard parity instead of revision clouds). */
+  dashed?: boolean;
+  /** polyline/polygon vertices — absolute display space (page top-left origin).
+   *  x/y/width/height hold the bounding box; points live inside it. */
+  points?: Array<{ x: number; y: number }>;
 }
 
 export interface DrawAnnotation extends AnnotationBase {
@@ -93,14 +109,23 @@ export interface DrawAnnotation extends AnnotationBase {
   tool: 'pen' | 'highlight';
   color: string;
   strokeWidth: number;
+  /** Stroke style — absent/undefined = 'solid' (legacy annotations). */
+  style?: InkStyle;
   points: Array<{ x: number; y: number }>; // display-space, relative to page top-left
 }
 
 export interface MarkupAnnotation extends AnnotationBase {
   type: 'markup';
-  style: 'underline' | 'strikethrough';
+  style: MarkupStyle;
   color: string;
   thickness: number;
+  /**
+   * Text-SNAPPED bars (Drawboard Review-tab behavior): one entry per text
+   * line the drag touched, in absolute display space. When present the bars
+   * render exactly over the glyphs instead of the raw drag rect. Absent →
+   * legacy single-bar drag markup (renders across the annotation bbox).
+   */
+  lines?: Array<{ x: number; y: number; width: number; height: number }>;
 }
 
 export interface WhiteoutAnnotation extends AnnotationBase {
@@ -142,6 +167,40 @@ export interface StickyAnnotation extends AnnotationBase {
   color: string;
 }
 
+/**
+ * Drawboard-style dynamic stamp — a pre-styled badge (APPROVED, DRAFT, …)
+ * with an optional date line. `dateText` is frozen at insert time so exports
+ * are deterministic and restamping never silently rewrites history.
+ */
+export interface StampAnnotation extends AnnotationBase {
+  type: 'stamp';
+  preset: StampPreset;
+  color: string; // border + label color
+  bg: string; // badge background
+  fontSize: number;
+  includeDate: boolean;
+  dateText: string; // e.g. "28 Oct 2026" — frozen at insert
+}
+
+/**
+ * Drawboard-style text callout — a text box combined with an SVG leader
+ * (box → knee → arrow tip). The base bbox (x/y/width/height) IS the text
+ * box; tip and knee are absolute display-space points.
+ */
+export interface CalloutAnnotation extends AnnotationBase {
+  type: 'callout';
+  tipX: number;
+  tipY: number;
+  kneeX: number;
+  kneeY: number;
+  text: string;
+  fontSize: number;
+  textColor: string;
+  fillColor: string;
+  strokeColor: string;
+  borderWidth: number;
+}
+
 export type AnyAnnotation =
   | TextAnnotation
   | ShapeAnnotation
@@ -152,7 +211,25 @@ export type AnyAnnotation =
   | SignatureAnnotation
   | LinkAnnotation
   | FormFieldAnnotation
-  | StickyAnnotation;
+  | StickyAnnotation
+  | StampAnnotation
+  | CalloutAnnotation;
+
+/** Stamp preset registry — label + default accent color. */
+export const STAMP_PRESETS: Array<{ id: StampPreset; label: string; color: string }> = [
+  { id: 'approved', label: 'APPROVED', color: '#16a34a' },
+  { id: 'draft', label: 'DRAFT', color: '#d97706' },
+  { id: 'confidential', label: 'CONFIDENTIAL', color: '#dc2626' },
+  { id: 'verified', label: 'VERIFIED', color: '#2563eb' },
+  { id: 'final', label: 'FINAL', color: '#111111' },
+  { id: 'received', label: 'RECEIVED', color: '#7c3aed' },
+];
+
+export const STAMP_PRESET_MAP: Record<StampPreset, { label: string; color: string }> =
+  Object.fromEntries(STAMP_PRESETS.map((p) => [p.id, { label: p.label, color: p.color }])) as Record<
+    StampPreset,
+    { label: string; color: string }
+  >;
 
 // History snapshot — exactly five fields (docs/specs/schema.md §3)
 export interface FormValue {

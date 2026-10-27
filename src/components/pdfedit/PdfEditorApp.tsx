@@ -20,6 +20,7 @@ import {
 } from './Toolbars';
 import { ThumbnailSidebar } from './ThumbnailSidebar';
 import { Viewport } from './Viewport';
+import { InkToolbar } from './InkToolbar';
 import { ErrorBoundary } from './ErrorBoundary';
 import { PropertiesPanel } from './PropertiesPanel';
 import { StatusBar, Toast } from './StatusBar';
@@ -384,7 +385,9 @@ export function PdfEditorApp() {
 
             <SectionToolbar onPickImage={pickImage} />
 
-            <div className="workspace-body">
+            <div className="workspace-body-wrap">
+              <InkToolbar />
+              <div className="workspace-body">
               <ErrorBoundary area="Pages sidebar">
                 <ThumbnailSidebar />
               </ErrorBoundary>
@@ -394,6 +397,7 @@ export function PdfEditorApp() {
               <ErrorBoundary area="Properties">
                 <PropertiesPanel />
               </ErrorBoundary>
+              </div>
             </div>
 
             <StatusBar />
