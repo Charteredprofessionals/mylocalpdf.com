@@ -1,0 +1,32 @@
+[
+  {
+    "gate": "architecture",
+    "approver": "SDLC Auditor",
+    "timestamp_utc": "2026-08-19T09:11:07Z",
+    "rationale": "Architecture reviewed and approved per ADR-001 through ADR-008",
+    "evidence": [
+      "architecture.md",
+      "schema.md",
+      "task_dag.json",
+      "docs/adr/ADR-001-state-store.md",
+      "docs/adr/ADR-002-encryption.md",
+      "docs/adr/ADR-003-redaction.md",
+      "docs/adr/ADR-004-signatures.md",
+      "docs/adr/ADR-005-forms.md",
+      "docs/adr/ADR-006-ocr-worker.md",
+      "docs/adr/ADR-007-progressive-loading.md",
+      "docs/adr/ADR-008-opt-in-cloud.md"
+    ]
+  },
+  {
+    "gate": "release",
+    "approver": "SDLC Auditor",
+    "timestamp_utc": "2026-08-19T09:11:14Z",
+    "rationale": "Release approved for v3.0.0-RC1 after quality gate review",
+    "evidence": [
+      "config.json",
+      "exports/quality_gate.json",
+      "AUDIT_REPORT.md"
+    ]
+  }
+]
