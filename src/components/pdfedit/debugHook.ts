@@ -74,8 +74,8 @@ export function installDebugHook() {
     },
     /** Recent audit log (actions, crashes) — E2E diagnostics. */
     audit: () => getLogs().slice(-30).map((e) => `${e.action} | ${e.target} | ${e.detail ?? ''}`),
-    /** Advanced OCR searchable-layer build — returns stats or the error string. */
-    debugAdvancedOcr: async (scope: 'all' | 'current' = 'all') => {
+    /** Advanced OCR searchable-layer build — returns stats or the error string. lang: registry code (eng = bundled; others download once). */
+    debugAdvancedOcr: async (scope: 'all' | 'current' = 'all', lang = 'eng') => {
       const s = store.getSnapshot();
       if (!s.pdfDoc || !s.fileBytes) return { error: 'no document' };
       try {
@@ -85,12 +85,24 @@ export function installDebugHook() {
           s.fileBytes,
           s.pdfDoc,
           targets.map((p) => ({ originalIndex: p.originalIndex, rotation: p.rotation, width: p.width, height: p.height, isBlank: p.isBlank })),
+          { lang },
         );
         (window as unknown as Record<string, unknown>).__lastSearchableBytes = out.bytes;
-        return { perPage: out.perPage, size: out.bytes.length };
+        return { lang, perPage: out.perPage, size: out.bytes.length };
       } catch (error) {
-        return { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
+        return { lang, error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
       }
+    },
+    /** OCR language registry + readiness (IndexedDB probe) — multi-language OCR E2E. */
+    debugOcrLangs: async () => {
+      const { getOcrLangsStatus } = await import('@/engine/ocrLangs');
+      const rows = await getOcrLangsStatus();
+      return {
+        count: rows.length,
+        bundled: rows.filter((r) => r.status === 'bundled').map((r) => r.code),
+        ready: rows.filter((r) => r.status === 'ready').map((r) => r.code),
+        langs: rows.map((r) => ({ code: r.code, status: r.status, approxMb: r.approxMb })),
+      };
     },
     /** PDF → DOCX via the office engine — returns byte length + zip magic or error. */
     debugConvertDocx: async () => {

@@ -9,6 +9,7 @@
 // batch ends (the Protect/convert modals do this in `finally`).
 
 import { preprocessImageForOcr, type OcrPreprocessStats } from './ocrEngine';
+import { isBundledOcrLang, ocrLangCdnUrl, OCR_LANG_CACHE_PATH } from './ocrLangs';
 
 export interface OcrWordItem {
   /** Recognized text (single word or short word-group). */
@@ -45,28 +46,95 @@ type TesseractWorker = {
 
 const workerCache = new Map<string, Promise<TesseractWorker>>();
 
-function ocrWorkerOptions() {
-  // R8 (audit §9.1): worker core + language data are self-hosted under /ocr/
-  // (same files the CDN used to serve) — zero third-party network traffic.
+/**
+ * Worker boot options, resolved per language:
+ * - bundled (eng): self-hosted /ocr/ only — zero network, offline forever (R8/ADR-0003).
+ * - downloaded: jsDelivr CDN for the ONE-TIME fetch of that language's
+ *   traineddata, persisted by tesseract.js into IndexedDB (cachePath
+ *   'pdfedit-ocr-langs', cacheMethod 'write' default). Later boots read the
+ *   cache and never hit the network. The fetch only happens because the user
+ *   explicitly picked that language in the OCR modal.
+ */
+function ocrWorkerOptions(lang: string): Record<string, unknown> {
+  if (isBundledOcrLang(lang)) {
+    // R8 (audit §9.1): worker core + language data are self-hosted under /ocr/
+    // (same files the CDN used to serve) — zero third-party network traffic.
+    return {
+      workerPath: '/ocr/worker.min.js',
+      corePath: '/ocr/core',
+      langPath: '/ocr/lang',
+      workerBlobURL: false, // same-origin worker — no blob wrapper needed
+    };
+  }
   return {
     workerPath: '/ocr/worker.min.js',
     corePath: '/ocr/core',
-    langPath: '/ocr/lang',
-    workerBlobURL: false, // same-origin worker — no blob wrapper needed
+    langPath: ocrLangCdnUrl(lang),
+    cachePath: OCR_LANG_CACHE_PATH, // key prefix inside the idb-keyval default store
+    workerBlobURL: false,
   };
 }
 
+export interface OcrWorkerEvent {
+  status: string;
+  progress: number;
+}
+
 /** Create (or reuse) the recognition worker for a language. */
-export function getOcrWorker(lang = 'eng'): Promise<TesseractWorker> {
+export function getOcrWorker(
+  lang = 'eng',
+  onWorkerEvent?: (e: OcrWorkerEvent) => void,
+): Promise<TesseractWorker> {
   let cached = workerCache.get(lang);
   if (!cached) {
     cached = (async () => {
       const { createWorker } = await import('tesseract.js');
-      // LSTM_ONLY (1) — fastest, best quality on enhanced scans.
-      return (await createWorker(lang, 1, ocrWorkerOptions())) as unknown as TesseractWorker;
+      // LSTM_ONLY (1) — fastest, best quality on enhanced scans. tesseract.js
+      // maps this to lstmOnly internally, so CDN fetches target the small
+      // *_best_int models. logger surfaces language-download progress.
+      return (await createWorker(lang, 1, {
+        ...ocrWorkerOptions(lang),
+        ...(onWorkerEvent
+          ? {
+              logger: (m: { status?: string; progress?: number }) => {
+                try {
+                  onWorkerEvent({ status: String(m.status ?? ''), progress: Number(m.progress ?? 0) });
+                } catch {
+                  // logger must never break the worker
+                }
+              },
+            }
+          : {}),
+        // UPSTREAM WORKAROUND (tesseract.js v7): without an errorHandler, a
+        // failed language load is re-thrown uncaught inside the worker's
+        // message handler (createWorker.js onMessage). Routing it here keeps
+        // the page error-free; the boot deadline below turns the hang into a
+        // real rejection.
+        errorHandler: (msg: unknown) => {
+          console.warn('[ocr] worker error:', String(msg).slice(0, 200));
+        },
+      })) as unknown as TesseractWorker;
     })();
-    workerCache.set(lang, cached);
-    cached.catch(() => workerCache.delete(lang)); // failed boots are not reusable
+    // UPSTREAM WORKAROUND (tesseract.js v7): when loadLanguage fails, the
+    // boot chain in createWorker.js does `.catch(() => {})` and never settles
+    // the createWorker promise (workerResReject is only wired to the 'load'
+    // action) — a CDN outage would hang the modal forever. Enforce a boot
+    // deadline so callers get a real error and can retry.
+    const deadline = new Promise<never>((_, reject) => {
+      setTimeout(
+        () => reject(new Error(`OCR language "${lang}" failed to load (download timeout or network error). Check your connection and try again — English works offline.`)),
+        60000,
+      );
+    });
+    const raced = Promise.race([cached, deadline]);
+    raced.catch(() => {
+      workerCache.delete(lang); // failed boots are not reusable
+      cached // if the boot eventually finishes, release the zombie worker
+        ?.then((w) => w.terminate())
+        .catch(() => {});
+    });
+    workerCache.set(lang, raced);
+    return raced;
   }
   return cached;
 }
@@ -119,7 +187,9 @@ function traverseWords(data: Record<string, unknown>): RawWord[] {
  * @param canvas  Page raster (any scale — pass the scale you rendered with so
  *                boxes map back to PDF points).
  * @param scale   Canvas pixels per PDF point (e.g. 2 for a 144dpi render).
- * @param lang    Tesseract language code (self-hosted under /ocr/lang).
+ * @param lang    Tesseract language code — 'eng' is bundled offline under
+ *                /ocr/lang; any other registry language downloads once from
+ *                the CDN (see src/engine/ocrLangs.ts) then works offline.
  * @param enhance Run the pre-processing pipeline (contrast/deskew/binarize).
  *                Disable only when the caller already enhanced the image.
  */
@@ -145,7 +215,19 @@ export async function performPageOcr(
   }
 
   onProgress?.(0.12, 'loading recognition model…');
-  const worker = await getOcrWorker(lang);
+  let worker: TesseractWorker;
+  try {
+    worker = await getOcrWorker(lang, ({ status, progress }) => {
+      // Surface the one-time language download (and core boot) phases while
+      // the worker boots; recognition progress is reported further below.
+      if (status !== 'recognizing text') {
+        onProgress?.(Math.min(0.19, 0.12 + progress * 0.07), status || 'loading recognition model…');
+      }
+    });
+  } catch (error) {
+    onProgress?.(1, 'OCR language load failed');
+    throw error instanceof Error ? error : new Error(String(error));
+  }
 
   onProgress?.(0.2, 'recognizing text…');
   const { data } = await worker.recognize(working, {}, { blocks: true, text: true });

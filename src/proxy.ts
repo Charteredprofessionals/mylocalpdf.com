@@ -3,10 +3,16 @@ import { NextResponse, type NextRequest } from 'next/server';
 // R10 (audit §9.1): nonce-based Content-Security-Policy, replacing the
 // deferred-CSP stance documented in the v3 audit. Preconditions that made
 // this possible:
-//   - R8 self-hosted the Tesseract OCR assets under /ocr/ — no CDN hosts
-//     need to be allow-listed, connect-src can be 'self' only.
+//   - R8 self-hosted the Tesseract OCR assets under /ocr/ — the bundled
+//     default language (eng) needs no CDN host at all.
 //   - The app is 100% client-side (invariant): no server actions, no API
 //     fetches, no websockets in production.
+//   - EXCEPTION (deliberate, user-initiated only): OCR languages beyond the
+//     bundled English are downloaded once from cdn.jsdelivr.net when the user
+//     explicitly picks them in the Advanced OCR modal, then cached in
+//     IndexedDB and offline from then on (src/engine/ocrLangs.ts, ADR-0003
+//     amendment). This is the ONLY third-party connect-src entry; script-src
+//     stays closed — no third-party code can execute.
 // Directives:
 //   - script-src nonce + strict-dynamic: Next.js reads the CSP header from
 //     the request and stamps its bootstrap scripts with the nonce; injected
@@ -30,7 +36,7 @@ export function proxy(request: NextRequest) {
     "img-src 'self' data: blob:",
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
-    `connect-src 'self'${isDev ? ' ws: wss:' : ''}`,
+    `connect-src 'self' https://cdn.jsdelivr.net${isDev ? ' ws: wss:' : ''}`,
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'none'",

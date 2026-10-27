@@ -2,7 +2,7 @@
 
 // Protect & output modals: Watermark, Bates numbering, Link URL, Extract text (+ opt-in OCR).
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Download, Sparkles } from 'lucide-react';
 import type { Worker as OcrWorker } from 'tesseract.js';
 import { store } from '@/state/store';
@@ -433,6 +433,12 @@ export function TextExtractModal() {
 
 import { ScanSearch, FileDown, FolderOpen } from 'lucide-react';
 import { buildSearchableOcrPdf, type SearchableOcrResult } from '@/engine/ocrLayer';
+import {
+  getOcrLangsStatus,
+  isBundledOcrLang,
+  OCR_LANGS,
+  type OcrLangStatus,
+} from '@/engine/ocrLangs';
 
 export function AdvancedOcrModal() {
   const { pages, currentPageIndex, pdfDoc, fileName, fileBytes } = store.getSnapshot();
@@ -440,14 +446,42 @@ export function AdvancedOcrModal() {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<SearchableOcrResult | null>(null);
   const [resultBlob, setResultBlob] = useState<File | null>(null);
+  // Language model: English is bundled (offline, zero download); every other
+  // language is user-opted-in and fetched once from the CDN on first use, then
+  // cached in IndexedDB and available offline (src/engine/ocrLangs.ts).
+  const [lang, setLang] = useState('eng');
+  const [langStatuses, setLangStatuses] = useState<Record<string, OcrLangStatus>>({});
+  const refreshLangStatuses = () => {
+    void getOcrLangsStatus().then((rows) => {
+      setLangStatuses(Object.fromEntries(rows.map((r) => [r.code, r.status])));
+    });
+  };
+  useEffect(refreshLangStatuses, []); // statuses live outside React (IndexedDB) — mount-only read is intentional
+
+  const langLabel = (code: string, name: string, approxMb: number) => {
+    const st = langStatuses[code];
+    if (st === 'bundled') return `${name} — bundled, works offline`;
+    if (st === 'ready') return `${name} — downloaded, works offline`;
+    if (st === 'unknown') return `${name} — ~${approxMb} MB (one-time download)`;
+    return `${name} — ~${approxMb} MB (downloads once on first use)`;
+  };
 
   const run = async () => {
     if (!pdfDoc || !fileBytes) return;
+    const picked = OCR_LANGS.find((l) => l.code === lang);
+    const needsDownload = !!picked && !isBundledOcrLang(lang) && langStatuses[lang] === 'not-downloaded';
     setRunning(true);
     setResult(null);
     setResultBlob(null);
     const taskId = `advocr-${Date.now()}`;
-    store.setBackgroundTask({ id: taskId, label: 'Advanced OCR (searchable layer)', progress: 0, startedAt: Date.now() });
+    store.setBackgroundTask({
+      id: taskId,
+      label: needsDownload
+        ? `Advanced OCR — downloading ${picked?.name ?? lang} data (~${picked?.approxMb ?? '?'} MB, one-time)…`
+        : 'Advanced OCR (searchable layer)',
+      progress: 0,
+      startedAt: Date.now(),
+    });
     try {
       const targets = scope === 'current' ? [pages[currentPageIndex]] : pages;
       const out = await buildSearchableOcrPdf(
@@ -455,6 +489,7 @@ export function AdvancedOcrModal() {
         pdfDoc,
         targets.map((p) => ({ originalIndex: p.originalIndex, rotation: p.rotation, width: p.width, height: p.height, isBlank: p.isBlank })),
         {
+          lang,
           onProgress: (fraction, status) => {
             store.updateBackgroundTaskProgress(taskId, fraction);
             store.setBackgroundTask({ id: taskId, label: `Advanced OCR — ${status}`, progress: fraction, startedAt: Date.now() });
@@ -470,13 +505,20 @@ export function AdvancedOcrModal() {
       const avg = out.perPage.length
         ? Math.round(out.perPage.reduce((a, p) => a + p.avgConfidence, 0) / out.perPage.length)
         : 0;
-      store.toast(`OCR layer built — ${totalWords} words, avg confidence ${avg}%. Download started.`);
-      logAction('advanced-ocr', fileName, `${out.perPage.length} page(s), ${totalWords} words, conf ${avg}%`);
+      store.toast(`OCR layer built (${picked?.name ?? lang}) — ${totalWords} words, avg confidence ${avg}%. Download started.`);
+      logAction('advanced-ocr', fileName, `${out.perPage.length} page(s), ${totalWords} words, conf ${avg}%, lang ${lang}`);
       store.setBackgroundTask(null);
+      refreshLangStatuses(); // a first-use download just landed in the cache
     } catch (error) {
       store.setBackgroundTask(null);
       logAction('advanced-ocr-error', fileName, error instanceof Error ? error.message : String(error));
-      store.toast(`Advanced OCR failed — see Settings → Bug & Crash Capture`);
+      if (needsDownload) {
+        store.toast(
+          `Could not download the ${picked?.name ?? lang} OCR data (~${picked?.approxMb ?? '?'} MB). Check your connection and try again — English works offline.`,
+        );
+      } else {
+        store.toast(`Advanced OCR failed — see Settings → Bug & Crash Capture`);
+      }
     } finally {
       setRunning(false);
     }
@@ -509,6 +551,26 @@ export function AdvancedOcrModal() {
         recognize) and burns an <b>invisible text layer</b> at the exact word positions. The page keeps
         its original look — the text underneath becomes real: select, copy, search. Reopen the result
         here and <b>Edit Text</b> works on it too.
+      </p>
+      <div className="prop-row" style={{ alignItems: 'center' }}>
+        <label htmlFor="advocr-lang" style={{ minWidth: 70 }}>Language</label>
+        <select
+          id="advocr-lang"
+          data-testid="advocr-lang"
+          value={lang}
+          onChange={(e) => setLang(e.target.value)}
+          disabled={running}
+          style={{ flex: 1 }}
+        >
+          {OCR_LANGS.map((l) => (
+            <option key={l.code} value={l.code}>{langLabel(l.code, l.name, l.approxMb)}</option>
+          ))}
+        </select>
+      </div>
+      <p className="hint" style={{ marginTop: 4 }}>
+        English ships inside the app — fully offline, no download. Any other language is fetched once
+        (~0.6–3.6 MB, only when you run OCR with it) and then cached in this browser, so it keeps
+        working offline afterwards. Nothing is sent anywhere: recognition always runs on your device.
       </p>
       <div className="prop-row">
         <label className="check-row" style={{ marginRight: 12 }}>
