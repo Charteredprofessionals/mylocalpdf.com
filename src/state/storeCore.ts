@@ -1,0 +1,322 @@
+// Store core — the engine room of the global state store. spec: docs/ARCHITECTURE.md §4
+// Extracted from store.ts (Task 30 store split, tech-debt #4). This module
+// owns everything that is NOT an action: the zustand vanilla store wrapped in
+// the persist middleware (whole working session → IndexedDB via idb-keyval,
+// debounced trailing write flushed on pagehide), the module-level state
+// mirror, the HistoryManager commit path, the hydration gate and the
+// useAppStore / useAppSelector hooks. The public actions facade lives in
+// store.ts and composes action groups from ./actions/* over this core.
+
+import { useRef, useSyncExternalStore } from 'react';
+import { createStore } from 'zustand/vanilla';
+import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware';
+import { get as idbGet, set as idbSet, del as idbDel } from 'idb-keyval';
+import { HistoryManager } from '@/engine/historyManager';
+import { logAction } from '@/engine/audit';
+import { saveTheme } from '@/engine/storage';
+
+import { initialState, type AppState } from './appState';
+import type { AnyAnnotation, PageInfo, ThemeName } from './types';
+
+/** Fields written to IndexedDB by the persist middleware (everything needed
+ * to bring the exact working session back on the next launch). pdfDoc,
+ * annotationsByPage (derived) and all transient UI state are excluded. */
+export interface PersistedState {
+  fileName: string;
+  fileBytes: Uint8Array | null; // structured-cloned into IDB — no base64, no JSON
+  pages: PageInfo[];
+  annotations: AnyAnnotation[];
+  currentPageIndex: number;
+  zoom: number;
+  viewMode: 'single' | 'continuous';
+  defaults: AppState['defaults'];
+  theme: ThemeName;
+  prefs: AppState['prefs'];
+  watermark: AppState['watermark'];
+  bates: AppState['bates'];
+  headerFooter: AppState['headerFooter'];
+  flattenForms: boolean;
+  flattenAnnotations: boolean;
+  imageReplacements: AppState['imageReplacements'];
+  activeSection: AppState['activeSection'];
+  ocrLanguage: string;
+}
+
+export const PERSIST_NAME = 'pdfedito-session';
+const PERSIST_VERSION = 1;
+
+function partializeState(s: AppState): PersistedState {
+  return {
+    fileName: s.fileName,
+    fileBytes: s.fileBytes,
+    pages: s.pages,
+    annotations: s.annotations,
+    currentPageIndex: s.currentPageIndex,
+    zoom: s.zoom,
+    viewMode: s.viewMode,
+    defaults: s.defaults,
+    theme: s.theme,
+    prefs: s.prefs,
+    watermark: s.watermark,
+    bates: s.bates,
+    headerFooter: s.headerFooter,
+    flattenForms: s.flattenForms,
+    flattenAnnotations: s.flattenAnnotations,
+    imageReplacements: s.imageReplacements,
+    activeSection: s.activeSection,
+    ocrLanguage: s.ocrLanguage,
+  };
+}
+
+/* Debounced trailing write: live interactions (drag resize, freehand ink,
+ * keystrokes) emit dozens of sets per second, and each would otherwise clone
+ * the whole session (file bytes included) into IndexedDB. Latest-wins: only
+ * the final value is cloned, and pagehide/visibility-hidden force a flush so
+ * closing the tab never loses the tail. */
+const PERSIST_DEBOUNCE_MS = 350;
+let pendingPersist: StorageValue<PersistedState> | null = null;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistFlushInstalled = false;
+
+export function flushPersistNow(): Promise<void> {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  const value = pendingPersist;
+  pendingPersist = null;
+  if (value === null || typeof indexedDB === 'undefined') return Promise.resolve();
+  return idbSet(PERSIST_NAME, value).catch(() => {
+    /* storage failures must never break the session (guarded, B10) */
+  });
+}
+
+function installPersistFlush(): void {
+  if (persistFlushInstalled || typeof window === 'undefined') return;
+  persistFlushInstalled = true;
+  const flush = () => void flushPersistNow();
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flush();
+  });
+}
+
+/** PersistStorage over idb-keyval — the value is the raw object (structured
+ * clone handles Uint8Array/Maps), so no JSON.stringify cost per change. */
+export const idbPersistStorage: PersistStorage<PersistedState> = {
+  getItem: async () => {
+    if (typeof indexedDB === 'undefined') return null; // SSR — hydrate on client only
+    try {
+      return (await idbGet<StorageValue<PersistedState>>(PERSIST_NAME)) ?? null;
+    } catch {
+      return null;
+    }
+  },
+  setItem: (_name, value) => {
+    if (typeof indexedDB === 'undefined') return;
+    pendingPersist = value;
+    installPersistFlush();
+    if (persistTimer) clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      void flushPersistNow();
+    }, PERSIST_DEBOUNCE_MS);
+  },
+  removeItem: async () => {
+    pendingPersist = null;
+    if (typeof indexedDB === 'undefined') return;
+    try {
+      await idbDel(PERSIST_NAME);
+    } catch {
+      /* guarded */
+    }
+  },
+};
+
+// ---- module-level state mirror + history ----
+
+let state: AppState = initialState;
+
+/** Live read of the current state (actions and rehydrate need it; React
+ * consumers go through useAppStore/useAppSelector instead). */
+export function getState(): AppState {
+  return state;
+}
+
+let history: HistoryManager | null = null;
+
+export function getHistory(): HistoryManager | null {
+  return history;
+}
+
+export function setHistory(h: HistoryManager | null): void {
+  history = h;
+}
+
+// R7 (audit §9.1): autosave dirty flag. The IndexedDB session copy is only
+// rewritten after a committed mutation — previously every state change
+// (zoom, hover, selection…) triggered a full file copy every 1.5 s.
+let dirtySinceAutosave = false;
+
+export function markDirty() {
+  dirtySinceAutosave = true;
+}
+
+export function resetDirty() {
+  dirtySinceAutosave = false;
+}
+
+// Hydration gate: openFile/createBlank await `store.ready` so a late-landing
+// persisted session can never clobber a document the user just opened.
+let resolveReady: () => void = () => {};
+const readyPromise = new Promise<void>((resolve) => {
+  resolveReady = resolve;
+});
+
+export const ready: Promise<void> = readyPromise;
+
+// Rehydrate hook: the persist middleware fires onRehydrateStorage before
+// store.ts finished evaluating (the actions facade registers the session
+// loader), so the callback is registered here and invoked late. Module eval
+// of store.ts always completes before the async IndexedDB hydration lands.
+let rehydrateHook: () => void = () => {};
+export function registerRehydrate(fn: () => void): void {
+  rehydrateHook = fn;
+}
+
+export const zustandStore = createStore<AppState>()(
+  persist(() => initialState, {
+    name: PERSIST_NAME,
+    version: PERSIST_VERSION,
+    storage: idbPersistStorage,
+    partialize: (s) => partializeState(s),
+    migrate: (persisted) => persisted as PersistedState, // additive fields only
+    onRehydrateStorage: () => () => {
+      resolveReady();
+      if (typeof window !== 'undefined') void rehydrateHook();
+    },
+  }),
+);
+
+const listeners = new Set<() => void>();
+
+// Keep the module-level mirror in sync with the zustand store — hydration
+// (and any external setState) bypasses our facade `set()`. Registered before
+// the async hydration resolves, so rehydrateDocument always sees merged state.
+zustandStore.subscribe((s) => {
+  state = s;
+});
+
+export function set(patch: Partial<AppState>) {
+  if (patch.annotations && patch.annotations !== state.annotations) {
+    patch = { ...patch, annotationsByPage: regroupAnnotations(state.annotationsByPage, patch.annotations) };
+  }
+  state = { ...state, ...patch };
+  // Single notification path: zustand (→ persist middleware → debounced IDB
+  // write) and every useSyncExternalStore subscriber.
+  zustandStore.setState(state);
+  listeners.forEach((l) => l());
+}
+
+/**
+ * Group annotations by pageIndex, reusing the previous per-page array when its
+ * contents (by reference) are unchanged. Cheap O(n) diff per commit keeps
+ * useAppSelector consumers stable unless THEIR page actually changed.
+ */
+function regroupAnnotations(
+  prev: Map<number, AnyAnnotation[]> | undefined,
+  annotations: AnyAnnotation[],
+): Map<number, AnyAnnotation[]> {
+  const grouped = new Map<number, AnyAnnotation[]>();
+  for (const a of annotations) {
+    const arr = grouped.get(a.pageIndex);
+    if (arr) arr.push(a);
+    else grouped.set(a.pageIndex, [a]);
+  }
+  const next = new Map<number, AnyAnnotation[]>();
+  for (const [k, arr] of grouped) {
+    const p = prev?.get(k);
+    next.set(k, p && p.length === arr.length && p.every((x, i) => x === arr[i]) ? p : arr);
+  }
+  return next;
+}
+
+export function uid(): string {
+  return `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** Commit a mutation through the HistoryManager (invariant #1). */
+export function commit(
+  annotations: AnyAnnotation[],
+  pages: PageInfo[],
+  patch: Partial<AppState> = {},
+  action = 'edit',
+) {
+  if (history) history.push({ annotations, pages });
+  markDirty();
+  set({
+    annotations,
+    pages,
+    canUndo: history?.canUndo ?? false,
+    canRedo: history?.canRedo ?? false,
+    ...patch,
+  });
+  logAction(action);
+}
+
+export function applyTheme(theme: ThemeName) {
+  if (typeof document !== 'undefined') {
+    document.body.classList.remove(
+      'theme-light',
+      'theme-sepia',
+      'theme-nordic',
+      'theme-dark',
+      'theme-oled',
+    );
+    document.body.classList.add(`theme-${theme}`);
+  }
+  saveTheme(theme);
+}
+
+// ---- React bindings ----
+
+export function useAppStore(): AppState {
+  return useSyncExternalStore(zustandSubscribe, zustandSnapshot, zustandSnapshot);
+}
+
+/**
+ * Subscribe to ONE derived slice of state. Re-renders only when the selected
+ * value changes (equality-checked, Object.is by default — pass a custom
+ * `isEqual` for structural comparison). Selectors must return stable refs or
+ * primitives: Map.get of `annotationsByPage`, arrays from state, numbers,
+ * strings. Never return freshly-built objects/arrays from the selector.
+ */
+export function useAppSelector<T>(
+  selector: (s: AppState) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const lastRef = useRef<{ snap: AppState; value: T } | null>(null);
+  const getSelection = (): T => {
+    const snap = zustandStore.getState();
+    const last = lastRef.current;
+    if (last && last.snap === snap) return last.value;
+    const value = selector(snap);
+    if (last && isEqual(last.value, value)) {
+      lastRef.current = { snap, value: last.value };
+      return last.value;
+    }
+    lastRef.current = { snap, value };
+    return value;
+  };
+  return useSyncExternalStore(zustandSubscribe, getSelection, getSelection);
+}
+
+// Stable subscribe/snapshot pair for the hooks above — store.ts re-exports
+// the same bindings on the actions facade (store.subscribe / getSnapshot).
+export function zustandSubscribe(listener: () => void): () => void {
+  return zustandStore.subscribe(() => listener());
+}
+
+export function zustandSnapshot(): AppState {
+  return zustandStore.getState();
+}

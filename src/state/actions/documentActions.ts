@@ -1,0 +1,190 @@
+// Document lifecycle actions — open/convert/create-blank/restore/legacy
+// recovery. Extracted from store.ts (Task 30 store split, tech-debt #4).
+// Bytes loading itself (openBytes) stays in the base facade (store.ts) because
+// it is the pivot every entry point funnels into; these actions receive it
+// through ctx like any other core capability.
+
+import { logAction, logCrash } from '@/engine/audit';
+import { convertFileToPdfBytes, routeForFileName } from '@/engine/convert';
+import { loadDocument } from '@/engine/pdfRenderer';
+import { HistoryManager } from '@/engine/historyManager';
+import { addRecentFile } from '@/engine/storage';
+import type { AppState, ModalId } from '../appState';
+import type { PageInfo } from '../types';
+
+export interface DocumentCtx {
+  getState: () => {
+    passwordGate: { fileName: string; bytes: Uint8Array; size: number } | null;
+  };
+  set: (patch: Partial<AppState>) => void;
+  ready: Promise<void>;
+  openBytes: (bytes: Uint8Array, fileName: string, size: number, password?: string) => Promise<void>;
+  toast: (message: string) => void;
+  openModal: (modal: ModalId, linkTargetId?: string | null) => void;
+  setHistory: (h: HistoryManager | null) => void;
+  resetDirty: () => void;
+  flushPersistNow: () => Promise<void>;
+}
+
+export function documentActions(ctx: DocumentCtx) {
+  const { getState, set, ready, openBytes, toast, openModal, setHistory, resetDirty, flushPersistNow } = ctx;
+  return {
+    async openFile(file: File): Promise<void> {
+      // Non-PDF files route through the local conversion pipeline (images,
+      // text family, Office/OpenDocument XML — see engine/convert.ts).
+      const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
+      if (!isPdf) {
+        const route = routeForFileName(file.name);
+        if (!route) {
+          toast(`${file.name}: this format cannot be converted in-browser — see the Supported formats list`);
+          return;
+        }
+        try {
+          const result = await convertFileToPdfBytes(file);
+          await openBytes(result.bytes, result.name, result.bytes.length);
+          logAction('convert-open', file.name, route);
+          toast(`Converted to PDF — ${result.note}`);
+        } catch (error) {
+          logCrash('convertOpen', error);
+          toast(`Conversion failed: ${error instanceof Error ? error.message : 'unknown error'}`);
+        }
+        return;
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      try {
+        await openBytes(bytes, file.name, file.size);
+      } catch (error) {
+        if (error instanceof Error && error.name === 'PasswordException') {
+          // Encrypted source — hand to the Unlock password gate (store the raw
+          // bytes so we can retry with a password; pdf.js renders encrypted docs).
+          set({ passwordGate: { fileName: file.name, bytes, size: file.size } });
+          openModal('password');
+          return;
+        }
+        logCrash('openFile', error);
+        toast(`Could not open file: ${error instanceof Error ? error.message : 'unknown error'}`);
+        throw error;
+      }
+    },
+
+    /** Unlock flow: open an encrypted document with the user-provided password. */
+    async openWithPassword(password: string): Promise<boolean> {
+      const gate = getState().passwordGate;
+      if (!gate) return false;
+      try {
+        await openBytes(gate.bytes, gate.fileName, gate.size, password);
+        return true;
+      } catch (error) {
+        if (error instanceof Error && error.name === 'PasswordException') {
+          toast('Wrong password — try again');
+          return false;
+        }
+        logCrash('openWithPassword', error);
+        toast('Could not open encrypted file');
+        set({ passwordGate: null });
+        return false;
+      }
+    },
+
+    cancelPasswordGate() {
+      set({ passwordGate: null });
+    },
+
+    async createBlank(): Promise<void> {
+      await ready;
+      try {
+        const { createBlankPdf } = await import('@/engine/pdfExporter');
+        const bytes = await createBlankPdf(1);
+        const { pdfDoc, pages } = await loadDocument(bytes);
+        setHistory(new HistoryManager({ annotations: [], pages }));
+        resetDirty();
+        set({
+          fileName: 'Untitled.pdf',
+          fileBytes: bytes,
+          pdfDoc,
+          pages,
+          annotations: [],
+          currentPageIndex: 0,
+          zoom: 1,
+          docLoaded: true,
+          activeSection: 'edit',
+          canUndo: false,
+          canRedo: false,
+          selectedAnnotationId: null,
+          recovery: null,
+          recentFiles: addRecentFile('Untitled.pdf', bytes.length),
+        });
+        toast('Blank document created');
+      } catch (error) {
+        logCrash('createBlank', error);
+        toast('Could not create blank document');
+      }
+    },
+
+    goHome() {
+      set({ activeSection: 'home', selectedAnnotationId: null, propertiesOpen: false });
+    },
+
+    dismissRecovery() {
+      set({ recovery: null });
+    },
+
+    async restoreSession(): Promise<void> {
+      await ready;
+      const { loadSession, clearSession } = await import('@/engine/storage');
+      const session = await loadSession();
+      if (!session) {
+        set({ recovery: null });
+        return;
+      }
+      try {
+        const bytes = new Uint8Array(session.fileBytes);
+        const { pdfDoc } = await loadDocument(bytes);
+        // Preserve session page sequence, rotations and blank insertions
+        const restoredPages: PageInfo[] = session.pages.map((p, i) => ({ ...p, index: i }));
+        setHistory(new HistoryManager({ annotations: session.annotations, pages: restoredPages }));
+        resetDirty(); // restored state is already the saved session
+        set({
+          fileName: session.fileName,
+          fileBytes: bytes,
+          pdfDoc,
+          pages: restoredPages,
+          annotations: session.annotations,
+          currentPageIndex: Math.min(session.currentPageIndex, restoredPages.length - 1),
+          zoom: session.zoom,
+          docLoaded: true,
+          activeSection: 'view',
+          recovery: null,
+          canUndo: false,
+          canRedo: false,
+        });
+        toast('Session restored');
+      } catch (error) {
+        // Password-protected autosave: loadDocument without a password throws
+        // PasswordException. Previously this path DELETED the autosaved session
+        // (data loss). Keep the session — the user can reopen the file with its
+        // password and redo, or restore again.
+        if (error instanceof Error && error.name === 'PasswordException') {
+          toast('Saved session is password-protected — reopen the file with its password');
+          set({ recovery: null });
+          return;
+        }
+        logCrash('restoreSession', error);
+        await clearSession();
+        set({ recovery: null });
+        toast('Session could not be restored');
+      }
+    },
+
+    /** Legacy hook — the persist middleware now writes every change itself
+     * (debounced + pagehide flush); this just collapses any pending write. */
+    autosave() {
+      void flushPersistNow();
+    },
+
+    /** Set the OCR language used for automatic conversion pre-passes. */
+    setOcrLanguage(ocrLanguage: string) {
+      set({ ocrLanguage });
+    },
+  };
+}
