@@ -1,6 +1,14 @@
 # Tech Debt — PdfEditor
 
-Statuses updated 2026-10-28 (original cleanup run: worklog Task 17; refresh: Task 27; Task 28 batch; Task 29 security-audit batch). Resolved items kept for history; remaining items ordered by risk-to-future-work.
+Statuses updated 2026-10-28 (original cleanup run: worklog Task 17; refresh: Task 27; Task 28 batch; Task 29 security-audit batch; Task 30 outline-export + limits + store split). Resolved items kept for history; remaining items ordered by risk-to-future-work.
+
+## Resolved (2026-10-28, Task 30)
+
+| # | Debt | Resolution | Evidence |
+|---|---|---|---|
+| 18 | **No uncompressed-size ceilings** (decompression bomb → tab OOM; self-DoS, audit SEC-B4) — page count (2000) and image bytes (25 MB) were capped but decompressed output was not | **Fixed** — `src/engine/limits.ts`: 512 MB ceiling; zip central-directory declared sizes checked pre-allocation (`assertZipTotal` + per-entry `assertDeclaredSize` in `convert.ts`/`office/docxToPdf.ts`); streaming `inflateWithCeiling()` (native DecompressionStream, mid-inflate abort) for redaction's async content streams; post-decode `assertActualSize` at the sync decode sites (redact CMap/form-XObjects, imageReplace); user-facing `DecompressionLimitError` | `scripts/test_decompression_limits.ts` 37/37 (lying-central-dir zip + 600 MB flate bomb + end-to-end redact bomb refusal); verify 5/16 |
+| — | **Ink export drew the Chaikin centerline while the canvas drew the perfect-freehand outline** (documented WYSIWYG divergence since Task 28; user: "add the ink exporter to emit the smoothed outline too") | **Fixed** — `inkOutlinePoints()` shared contour; per-vertex `displayPointToUser` mapping + y pre-flip through `drawSvgPath`'s `scale(1,-1)` anchor (rotation-true); dashed/wavy/1-point keep the centerline fallback | `e2e_ink_tools.sh` G reworked (8/8: outline ops + CTM-aware MediaBox walk + md5 determinism); NEW `scripts/check_ink_outline.ts` 10/10 (centerline wrapped by outline, rot-0 + rot-90) — verify 5/15 |
+| 4 (part 2) | **God module `store.ts`** (1389 lines: types + initialState + persist + normalize + rehydrate + core + 100-action facade in one file) | **Fixed** — split into `appState.ts` (231) + `normalize.ts` (111) + `storeCore.ts` (322) + `actions/{document,annotation,page}Actions.ts` (190/126/372) + a 305-line facade composing the groups over an injected ctx; public surface (`store`/hooks/types) unchanged; zero behavior change | tsc 0; eslint clean; full suite set green after the split (session-restore 12/12, annotate 21/21, ink 20/20, cloud-bump 8/8, compress 14/14, image-replace 13/13, flatten 8/8, ocr suites) |
 
 ## Resolved (2026-10-28, Task 29 security audit)
 
@@ -49,12 +57,12 @@ Full report with coverage evidence: `docs/SECURITY_AUDIT.md`.
 
 | # | Debt | Where | Why deferred / Notes |
 |---|---|---|---|
-| 4 (remainder) | **God components**: `store.ts` 1369, `Toolbars.tsx` 799, `PropertiesPanel.tsx` 601 | `src/components/pdfedit/`, `src/state/` | PageCanvas is done (see Resolved); apply the same extract-then-verify discipline to `store.ts` next — it needs E2E-green baseline before any extraction (exists — 9 suites); refactor only in small verified steps |
+| 4 (remainder) | **God components**: `Toolbars.tsx` 799, `PropertiesPanel.tsx` 621 | `src/components/pdfedit/` | PageCanvas (Task 28) and store.ts (Task 30) are done — apply the same extract-then-verify discipline to Toolbars (per-tab tool groups are natural modules) and PropertiesPanel (per-annotation-type property sections) next; both have E2E-green baselines |
 | 7 | **Two pdf-lib forks both shipped** (`pdf-lib` + `@cantoo/pdf-lib`) | `pdfExporter.ts` vs `protect.ts:7` | ADR-0002 forbids consolidation until a byte-level parity audit proves @cantoo equivalence for every export op |
 | 8 | **No CI** | repo | Partially mitigated by `bash scripts/verify.sh` (tsc + eslint + contract checks + main E2E in one command). True CI needs a repo host with Actions (none exists) |
 | 12 | **eslint heavily relaxed** (`no-explicit-any`, `exhaustive-deps` off) | `eslint.config.mjs:11-27` | Re-enabling `exhaustive-deps` is the valuable one but will churn canvas/event code — schedule with dedicated review |
 | 13 | **`reactStrictMode: false`** | `next.config.ts:10` | Re-enabling double-invokes effects; canvas/worker lifecycles untested against it (open-questions #2) |
 | 14 | Debug-hook full versioning (typed const, deprecation window) | `debugHook.ts` | Static guard added; full versioning only worth it if the hook surface grows |
 | 15 | **Large-doc performance untested** (>100 pages); sequential per-page OCR | `ocrLayer.ts`, Viewport | Scaling limit; measure before optimizing |
-| 18 | **No uncompressed-size ceilings** (decompression bomb → tab OOM; self-DoS only, audit SEC-B4) | `office/docxToPdf.ts` (JSZip), `convert.ts` `unzipEntries`, `redact.ts`/`imageReplace.ts` `decodePDFRawStream` | Page count (2000) and image bytes (25 MB) are capped but decompressed output is not; fix = check entry/`/Length` before decode + a global uncompressed ceiling (≈512 MB) with a user-facing error; touches several parsers — schedule as one reviewed pass |
 | 19 | **Supply-chain / guardrail polish** (audit SEC-A3/A4): no integrity hash on vendored `public/ocr/*` + `public/pdfjs/*` assets; nothing lint-blocks an ungated `installDebugHook()` call | `scripts/restore-ocr-assets.sh`, `eslint.config.mjs` | Vendored files come from pinned npm packages via the restore script (no runtime fetch); the hook is dev-gated. Fix = lockfile-verified copy step (or SRI) + a lint rule banning `installDebugHook` outside the `NODE_ENV` guard; low urgency, do together |
+| — | **Store-core leftovers observed during the Task 30 split** (behavior-preserving, not fixed): the `dirtySinceAutosave` flag has no reader (R7 leftover since the persist middleware took over autosave) and the core `listeners` Set is notified but never subscribed (subscribers use zustand's subscribe) | `src/state/storeCore.ts` | Pure dead code — removal is safe but touches the commit path; fold into the next storeCore-touching change rather than re-opening the verified split |
