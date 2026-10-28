@@ -52,6 +52,9 @@ export async function loadDocument(
       cMapUrl: '/pdfjs/cmaps/',
       cMapPacked: true,
       standardFontDataUrl: '/pdfjs/standard_fonts/',
+      // SEC-A8 note: pdfjs-dist 6 no longer has ANY eval path (zero `new
+      // Function` call sites in the build; the old isEvalSupported knob was
+      // removed upstream) — PostScript functions always run in the interpreter.
     }).promise;
 
     if (pdfDoc.numPages > MAX_PAGES) {
@@ -214,6 +217,43 @@ export async function renderPageToDataUrl(
   if (!context) throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, '2D context unavailable');
   await page.render({ canvas, canvasContext: context, viewport }).promise;
   return canvas.toDataURL(format, quality);
+}
+
+export interface PageImageData {
+  data: Uint8ClampedArray;
+  width: number;
+  height: number;
+}
+
+/**
+ * Render a page to raw RGBA pixels at the requested width — no DPR scaling,
+ * no style sizing, no raster cache (one-shot offscreen render). Exists for the
+ * grayscale / black-and-white compress pipeline, which needs direct pixel
+ * access to luma-convert and bit-pack; the JPEG path keeps using
+ * renderPageToDataUrl.
+ */
+export async function renderPageToImageData(
+  pdfDoc: PdfDocumentProxy,
+  pageIndex: number,
+  rotation: Rotation,
+  targetWidthPx = 400,
+): Promise<PageImageData> {
+  const page = await pdfDoc.getPage(pageIndex + 1);
+  const base = page.getViewport({ scale: 1, rotation });
+  if (!(base.width > 0) || !(base.height > 0)) {
+    throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, 'degenerate page box');
+  }
+  const k = clampScale(base.width * (targetWidthPx / base.width), base.height * (targetWidthPx / base.width));
+  const scale = (targetWidthPx / base.width) * k;
+  const viewport = page.getViewport({ scale, rotation });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.floor(viewport.width));
+  canvas.height = Math.max(1, Math.floor(viewport.height));
+  const context = canvas.getContext('2d', { alpha: false });
+  if (!context) throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, '2D context unavailable');
+  await page.render({ canvas, canvasContext: context, viewport }).promise;
+  const image = context.getImageData(0, 0, canvas.width, canvas.height);
+  return { data: image.data, width: image.width, height: image.height };
 }
 
 export async function extractPageText(

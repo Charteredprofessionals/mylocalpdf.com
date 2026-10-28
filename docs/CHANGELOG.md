@@ -2,6 +2,60 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.4.0] — 2026-10-28
+
+### Cloud bump-density slider & full security audit (Task 29)
+- **Revision-cloud bump density (denser/looser)**: new `bumpDensity` knob (0.5–2.5, default 1 = auto) on cloud shapes — a PropertiesPanel slider that divides the per-edge target bump size and scales the 6–20 pt clamp band with it, so the density effect is consistent at every edge length (≈2× more/fewer bumps at the extremes). One geometry source (`geometry.buildCloudArcs/cloudPathData`) drives canvas SVG and PDF export alike, so the knob is export-true. Legacy/restored clouds default to 1.0 (bit-identical to the old auto sizing). New E2E suite `e2e_cloud_bump.sh` (8 checks: panel presence, default, denser/looser render response, two-way binding, export parity) wired into `verify.sh` as 5/14.
+- **Project-wide security audit** (dynamic code execution, risky execution patterns, injection vectors) — full report in `docs/SECURITY_AUDIT.md`. Posture: low risk; zero `eval`/`new Function`/HTML-injection sinks, strict nonce CSP, allowlisted URLs at every sink.
+- **Fixed (High) — source-PDF active content no longer survives export**: lossless save/merge/extract previously deep-copied the source document's annotation `/A` actions (`/JavaScript`, `/Launch`, any-scheme `/URI`), `/AA` triggers and media/file-attachment annotations verbatim. New `src/engine/exportSanitize.ts` sanitizes every copied page (fail-closed): actions stripped unless a `/URI` passes the existing `isSafeLinkUrl` allowlist (with `/Next` chains cut), `/AA` deleted, payload subtypes removed; each strip is counted into the `sanitize-actions` audit log.
+- **Fixed (Med)** — redaction executor: O(1) open-array tracking replaces the quadratic per-token backward rescan, and a hostile never-closed `[` array now aborts fail-closed at 60 000 buffered tokens instead of OOM-ing the tab.
+- **Fixed (Low/Info)** — OCR language code allowlisted before jsDelivr URL interpolation; markdown striper skips >8 KB lines (superlinear backreference scans); session restore now enum-validates `fontFamily`/`style` and re-validates `link.url` at the trust boundary; EPUB `xml:lang` escaped; stale "mutate in place" exporter comment corrected (it masked the High finding).
+- **Verified N/A** — pdfjs-dist 6 has zero `new Function` call sites (eval path removed upstream), so the pdf.js eval-hardening item is closed by the dependency version.
+- Gate: tsc 0, full `verify.sh` PASS including the new 5/14 suite.
+
+## [3.3.0] — 2026-10-28
+
+### Parallel batch: ink, tools, cleanup, compress (Task 28)
+- **Ink smoothing (perfect-freehand)**: Pen and Marker now render as filled variable-width outlines (`getStroke()`; pen = velocity-thinned round caps, marker = butt-cap highlighter) instead of raw polylines. Annotation data model unchanged — `src/engine/ink.ts` gained `inkOutlinePath()` while `stylizeInk` stays for dashed/wavy styles and exporter parity.
+- **Revision Cloud tool** (`ShapeType 'cloud'`): closed cloud of cubic-arc bumps around a dragged bbox; single source of truth `geometry.buildCloudArcs()/cloudPathData()` drives BOTH the canvas SVG and the pdf-lib `drawSvgPath` export (0.009 pt arc fidelity; rot>0 falls back to the straight border like polygon fill). Lives on Annotate (button) and Edit (Shapes dropdown).
+- **Content eraser** (`eraser` annotation): Sejda-style raster eraser — brush strokes of opaque paper-white paint over page content, exported as white round-cap line ops so erased regions stay erased in the saved file. Distinct from the ink eraser (`eraseInkPass`), which still splits pen strokes.
+- **Garamond removed entirely** (user decision over metric-clone work): font lists/maps cleaned; restored sessions migrate `garamond→times`; imported-PDF `EBGaramond` still coerces to Times on Edit Text re-detection.
+- **DOCX→PDF rich content**: `docxChart.ts` (vector charts), `docxOmml.ts` (OMML equations linearized to readable text), `docxSmartArt.ts` (labeled node boxes) wired into `docxToPdf.ts` — previously skipped constructs now render.
+- **PageCanvas.tsx split** (tech-debt #4): 2070-line god component → 347-line orchestrator + 20 focused modules under `src/components/pdfedit/canvas/` (per-family pointer hooks, per-type renderers, previews, handles). Zero behavior change; all suites re-verified green.
+- **HistoryManager adaptive clone** (perf): snapshots clone via `structuredClone` when string-dominated (image dataUrls) and via the JSON round-trip when object-graph-dominated, chosen by a cached per-kind shape estimator (crossover ≈256 string-bytes/node); 64 MB mass budget enforced. Benched in `scripts/bench_history.ts`.
+- **Toolbar dedup (user-reported)**: Organize toolbar no longer repeats the page-bar Rotate CCW/CW buttons; Export toolbar no longer repeats the global app-bar Save PDF button (Ctrl+S / app-bar Save remain the single save action).
+- **Compress → image PDF color modes (user request)**: rasterize presets now take a color mode — Full color (JPEG), Grayscale (DeviceGray 8-bit, Flate), Black & white (DeviceGray 1-bit, Otsu threshold, Flate) — selected in the Compress modal; gray/B&W payloads are luma-converted and bit-packed in the exporter via native CompressionStream.
+- Gate: `scripts/verify.sh` → VERIFY: PASS (hook contract now 17 members; suites incl. new `e2e_compress_toolbar.sh` 14/14 — which caught a real render-breaking bug where `PDFPageLeaf.newXObject()` uniquified image names and left the `/Do` op dangling).
+
+## [3.2.0] — 2026-10-28
+
+### Toolbar regroup & session-restore hardening (Task 27)
+- **Callout moved from the Edit tab to the Annotate tab** (user request) — it now sits next to Sticky note in the comment-style tool group; Edit keeps Text / Edit text / Image / Sign / Link.
+- Fixed the React *"A component is changing an uncontrolled input to be controlled"* warning (PropertiesPanel callout color inputs): annotations restored from OLDER persisted sessions carried `undefined` for additive fields (callout `fillColor`/`textColor`/`strokeColor`/`borderWidth`, etc.) because the persist middleware migrates pass-through.
+- Root fix: `store.ts` `normalizeAnnotations()` — during session restore, every annotation's per-type additive fields are filled with the same defaults the creation code uses (callout, stamp, markup, draw, text, shape, whiteout, link, formfield, sticky). Defined values are never touched; the exporter now also can't receive `undefined` for restored annotations.
+- Belt-and-braces: PropertiesPanel callout color/width inputs and the stamp date-text input coalesce `??` fallbacks at render.
+- Full gate re-run: `scripts/verify.sh` → VERIFY: PASS (tsc strict 0, eslint clean, flatten-save 8/8, image-replace 13/13, annotate suite 21/21, zero page errors).
+
+### Flatten on save (Task 25)
+- New engine `src/engine/flatten.ts`: every source `/Annot` with an `/AP /N` appearance is painted into the page content stream on export (`cm = RectM · BBoxNorm · APMatrix`, rotation-safe), source form widgets burn their value appearances, links stay interactive, popups/hidden dropped; `/Filter`+`/DecodeParms` preserved for compressed appearances.
+- "Flatten markups" toggle in the Export toolbar, **ON by default** (Acrobat-style; user complaint was the spec). Evidence: `e2e_flatten_save.sh` 8/8 + 17-check engine harness.
+
+### In-place image XObject replacement (Task 26)
+- Acrobat "Edit Image" semantics: `src/engine/imageReplace.ts` parses page `/Resources /XObject` image entries + `q/Q` `cm` placement scans → Select-click an image to see pixel dims/placement/encoding and replace it; the exported file REPOINTS the XObject dict entry in place (content stream untouched → position/size exact) and the UI letterboxes the replacement to the original aspect (no stretch). Evidence: `e2e_image_replace.sh` 13/13 incl. export parity.
+
+### Drawboard annotation suite (Task 23)
+- 15-tool suite: text-SNAPPED review markup (Highlight/Underline/Strikeout/Squiggle snap bar-for-bar onto detected text lines), polyline/polygon click-to-place + dashed borders, 6 dynamic stamps with frozen date, and the text callout (SVG leader box→knee→tip with independent drag handles + DOM text box). Evidence: `e2e_annotate_suite.sh` 21/21.
+
+### Redact / Whiteout UX + true redaction (Tasks 20–21)
+- Redact places BLACK boxes (Adobe-style), Whiteout stays white; both are directly movable (drag body) and resizable (corner handles) without switching tools; per-box cover color with White/Black presets.
+- **True redaction**: `src/engine/redact.ts` content-stream glyph surgery (Tj/TJ rewrite with kerning compensation, Form XObject recursion) — glyphs under redact boxes are REMOVED from the export (copy/paste/search return nothing), fail-closed. Evidence: `e2e_redaction.sh` 10 checks + 7-suite harness.
+
+### Multi-language OCR (Task 22)
+- 28-language registry (`ocrLangs.ts`); `eng` pre-bundled 100% offline as default; other languages download traineddata once from jsDelivr (user-initiated) and cache in IndexedDB for offline reuse. Evidence: `e2e_ocr_langs.sh` 15/15.
+
+### Preview infrastructure (Tasks 18/19/24)
+- Dev-server supervisor (probe :3000 every 15s, self-healing restarts) replaced the fatal `db:push` boot path; persistent backup at `scripts/dev.sh.fixed` survives platform resets (`cp scripts/dev.sh.fixed .zscripts/dev.sh` to restore). Session autosave → IndexedDB with the legacy local copy superseded.
+
 ## [3.1.0] — 2026-10-27
 
 ### Fonts (Properties → text)

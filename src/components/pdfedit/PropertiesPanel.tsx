@@ -4,7 +4,9 @@
 // Spec: docs/WORKFLOW.md (right sidebar)
 
 import { ArrowUpToLine, Copy, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { store, useAppStore } from '@/state/store';
+import { analyzePageImages, compositeImageReplacement, type ImagePlacement } from '@/engine/imageReplace';
 import {
   FONT_FAMILY_CSS,
   FONT_FAMILY_LABELS,
@@ -23,9 +25,119 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 }
 
 export function PropertiesPanel() {
-  const { selectedAnnotationId, annotations, propertiesOpen } = useAppStore();
+  const { selectedAnnotationId, annotations, propertiesOpen, selectedImage, imageReplacements, fileBytes } = useAppStore();
   const ann = annotations.find((a) => a.id === selectedAnnotationId);
-  if (!propertiesOpen || !ann) return null;
+
+  // Task 26: metadata for the selected embedded image (lightbox-free lookup
+  // through the shared cached analysis). Meta is keyed by selection so a stale
+  // async result never renders for the wrong image — no synchronous reset needed.
+  const [imgMetaState, setImgMetaState] = useState<{ key: string; meta: ImagePlacement | null }>({
+    key: '',
+    meta: null,
+  });
+  const selKey = selectedImage ? `${selectedImage.pageIndex}/${selectedImage.imageName}` : '';
+  useEffect(() => {
+    let dead = false;
+    if (!selectedImage || !fileBytes) return;
+    const key = selKey;
+    void analyzePageImages(fileBytes, selectedImage.pageIndex).then((imgs) => {
+      if (!dead) setImgMetaState({ key, meta: imgs.find((i) => i.name === selectedImage.imageName) ?? null });
+    });
+    return () => {
+      dead = true;
+    };
+  }, [selKey, fileBytes]);
+  const imgMeta = imgMetaState.key === selKey ? imgMetaState.meta : null;
+
+  if (!propertiesOpen) return null;
+
+  // ---- embedded-image card (Select tool over an image region) ----
+  if (selectedImage) {
+    const replacement = imageReplacements.find(
+      (r) => r.pageIndex === selectedImage.pageIndex && r.imageName === selectedImage.imageName,
+    );
+    const box = imgMeta?.displayRect;
+    return (
+      <aside className="properties-panel pe-scroll" aria-label="Properties panel">
+        <h3>
+          Properties — image {selectedImage.imageName}
+          <button className="mini-btn" onClick={() => store.selectImage(null)} aria-label="Close properties">
+            <X size={13} />
+          </button>
+        </h3>
+        {imgMeta && (
+          <>
+            <Row label="Pixels">
+              <span className="hint">{imgMeta.width} × {imgMeta.height}</span>
+            </Row>
+            <Row label="Placement">
+              <span className="hint">
+                {Math.round(box?.x ?? 0)}, {Math.round(box?.y ?? 0)} · {Math.round(box?.width ?? 0)} ×{' '}
+                {Math.round(box?.height ?? 0)} pt
+              </span>
+            </Row>
+            <Row label="Encoding">
+              <span className="hint">
+                {imgMeta.filter || 'raw'} · {imgMeta.colorSpace} · {imgMeta.bitsPerComponent} bpc
+              </span>
+            </Row>
+          </>
+        )}
+        <Row label="Status">
+          <span className="hint" data-testid="image-replace-status">
+            {replacement ? `Replaced with ${replacement.fileName}` : 'Original'}
+          </span>
+        </Row>
+        <Row label="Replace">
+          <input
+            type="file"
+            accept="image/png,image/jpeg"
+            aria-label="Replacement image file"
+            style={{ maxWidth: 172, fontSize: 12 }}
+            onChange={async (e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (!f || !selectedImage) return;
+              try {
+                const aspect = box && box.height > 0 ? box.width / box.height : 0;
+                const dataUrl = await compositeImageReplacement(f, aspect);
+                store.addImageReplacement({
+                  pageIndex: selectedImage.pageIndex,
+                  imageName: selectedImage.imageName,
+                  bbox: box ?? { x: 0, y: 0, width: 0, height: 0 },
+                  dataUrl,
+                  fileName: f.name,
+                });
+                store.toast('Image replaced — the saved copy gets the new pixels in place');
+              } catch (err) {
+                store.toast(`Replace failed: ${err instanceof Error ? err.message : 'unknown'}`);
+              }
+            }}
+          />
+        </Row>
+        {replacement && (
+          <Row label="Reset">
+            <button
+              className="btn small"
+              data-testid="image-replace-reset"
+              onClick={() => {
+                store.removeImageReplacement(replacement.id);
+                store.toast('Replacement removed — original image restored');
+              }}
+            >
+              Restore original
+            </button>
+          </Row>
+        )}
+        <p className="hint" style={{ marginTop: 8 }}>
+          The saved PDF re-points this image's XObject in place: position and size are kept exactly,
+          and the new picture is letterboxed to the original aspect so nothing stretches.
+        </p>
+      </aside>
+    );
+  }
+
+  if (!ann) return null;
 
   const set = (patch: Partial<AnyAnnotation>) => store.updateAnnotation(ann.id, patch);
 
@@ -154,7 +266,27 @@ export function PropertiesPanel() {
               aria-label="Dashed border"
             />
           </Row>
-          {(ann.shape === 'polyline' || ann.shape === 'polygon') && (
+          {ann.shape === 'cloud' && (
+            <Row label="Bump density">
+              <input
+                type="range"
+                min={0.5}
+                max={2.5}
+                step={0.1}
+                value={ann.bumpDensity ?? 1}
+                onChange={(e) =>
+                  set({ bumpDensity: Math.max(0.5, Math.min(2.5, Number(e.target.value) || 1)) })
+                }
+                aria-label="Bump density"
+              />
+              <span className="hint">
+                {(ann.bumpDensity ?? 1) === 1
+                  ? '1.0× auto'
+                  : `${(ann.bumpDensity ?? 1).toFixed(1)}× ${(ann.bumpDensity ?? 1) > 1 ? 'denser' : 'looser'}`}
+              </span>
+            </Row>
+          )}
+          {(ann.shape === 'polyline' || ann.shape === 'polygon' || ann.shape === 'cloud') && (
             <Row label="Vertices">
               <span className="hint">{ann.points?.length ?? 0}</span>
             </Row>
@@ -198,6 +330,27 @@ export function PropertiesPanel() {
               aria-label="Stroke width"
             />
           </Row>
+        </>
+      )}
+
+      {ann.type === 'eraser' && (
+        <>
+          <Row label="Brush size">
+            <input
+              type="number"
+              className="pe-input pe-number"
+              min={2}
+              max={128}
+              value={ann.strokeWidth}
+              onChange={(e) => set({ strokeWidth: Math.max(2, Math.min(128, Number(e.target.value) || 24)) } as never)}
+              aria-label="Content eraser brush size"
+            />
+          </Row>
+          <div className="field-hint">
+            Content eraser stroke — opaque white paint that hides page content.
+            Annotations stacked above it are not erased; it only covers what is
+            painted below it.
+          </div>
         </>
       )}
 
@@ -393,7 +546,7 @@ export function PropertiesPanel() {
               <input
                 type="text"
                 className="pe-input"
-                value={ann.dateText}
+                value={ann.dateText ?? ''}
                 onChange={(e) => set({ dateText: e.target.value })}
                 aria-label="Stamp date text"
               />
@@ -415,13 +568,13 @@ export function PropertiesPanel() {
             />
           </div>
           <Row label="Text color">
-            <input type="color" value={ann.textColor} onChange={(e) => set({ textColor: e.target.value })} aria-label="Callout text color" />
+            <input type="color" value={ann.textColor ?? '#111111'} onChange={(e) => set({ textColor: e.target.value })} aria-label="Callout text color" />
           </Row>
           <Row label="Box fill">
-            <input type="color" value={ann.fillColor} onChange={(e) => set({ fillColor: e.target.value })} aria-label="Callout fill" />
+            <input type="color" value={ann.fillColor ?? '#fef9c3'} onChange={(e) => set({ fillColor: e.target.value })} aria-label="Callout fill" />
           </Row>
           <Row label="Border & leader">
-            <input type="color" value={ann.strokeColor} onChange={(e) => set({ strokeColor: e.target.value })} aria-label="Callout border color" />
+            <input type="color" value={ann.strokeColor ?? '#ca8a04'} onChange={(e) => set({ strokeColor: e.target.value })} aria-label="Callout border color" />
           </Row>
           <Row label="Border width">
             <input
@@ -430,7 +583,7 @@ export function PropertiesPanel() {
               min={0.5}
               max={6}
               step={0.5}
-              value={ann.borderWidth}
+              value={ann.borderWidth ?? 1.5}
               onChange={(e) => set({ borderWidth: Math.max(0.5, Math.min(6, Number(e.target.value) || 1.5)) })}
               aria-label="Callout border width"
             />

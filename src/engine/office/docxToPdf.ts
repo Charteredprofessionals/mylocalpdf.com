@@ -3,10 +3,23 @@
 // into a visual document model (paragraph runs with styling, tables with
 // shading/borders, embedded images) and typesets it into a multi-page PDF
 // with pagination, alignment, bullets and footers.
+// Rich content (tech-debt #11): OOXML charts are rendered as honest vector
+// charts (docxChart.ts), OMML equations linearized to readable text
+// (docxOmml.ts) and SmartArt diagrams to labeled node boxes
+// (docxSmartArt.ts) — unsupported constructs keep the old skip behavior.
 
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import JSZip from 'jszip';
 import { sanitizeForWinAnsi } from './winAnsi';
+import { parseChartXml, drawChartVector, type ParsedChart } from './docxChart';
+import { extractSmartArtNodeTexts, drawSmartArtVector, smartArtMinHeight } from './docxSmartArt';
+import { linearizeOmml } from './docxOmml';
+import { assertDeclaredSize, assertZipTotal } from '../limits';
+
+/** Defensive read of JSZip's private central-directory size (may be absent). */
+function zipEntryDeclaredSize(entry: unknown): number | undefined {
+  return (entry as { _data?: { uncompressedSize?: number } } | undefined)?._data?.uncompressedSize;
+}
 
 export interface DocxTextRun {
   text: string;
@@ -60,7 +73,23 @@ export interface DocxImage {
   alignment: 'left' | 'center' | 'right';
 }
 
-export type DocxBlock = DocxParagraph | DocxTable | DocxImage;
+export interface DocxChart {
+  type: 'chart';
+  width: number; // pt — reserved from the drawing's wp:extent (EMU → pt)
+  height: number;
+  alignment: 'left' | 'center' | 'right';
+  chart: ParsedChart;
+}
+
+export interface DocxSmartArt {
+  type: 'smartart';
+  width: number; // pt — reserved from the drawing's wp:extent (EMU → pt)
+  height: number; // grown when the node stack needs more room (see docxSmartArt)
+  alignment: 'left' | 'center' | 'right';
+  nodes: string[]; // node texts in document order
+}
+
+export type DocxBlock = DocxParagraph | DocxTable | DocxImage | DocxChart | DocxSmartArt;
 
 export interface DocxDocumentModel {
   title: string;
@@ -97,6 +126,13 @@ export async function parseDocxDocument(
 ): Promise<DocxDocumentModel> {
   const zip = await JSZip.loadAsync(arrayBuffer);
 
+  // Decompression ceilings (tech-debt #18 / audit SEC-B4): OOXML parts are
+  // inflated lazily by JSZip and it trusts the zip central directory, so a
+  // lying header would expand gigabytes inside entry.async(). Bound the
+  // declared sizes for the WHOLE package once, before any part is decoded.
+  const zipPaths = Object.keys(zip.files).filter((p) => !zip.files[p].dir);
+  assertZipTotal(zipPaths.map((p) => ({ name: p, declared: zipEntryDeclaredSize(zip.files[p]) })));
+
   const documentXmlFile = zip.file('word/document.xml');
   if (!documentXmlFile) {
     throw new Error('Invalid DOCX format: word/document.xml missing');
@@ -106,6 +142,9 @@ export async function parseDocxDocument(
   const relsFile = zip.file('word/_rels/document.xml.rels');
   const mediaMap: Record<string, string> = {};
   if (relsFile) {
+    // Declared-size assert sits OUTSIDE the lenient try below on purpose: a
+    // limit refusal must propagate, not degrade to the console.warn path.
+    assertDeclaredSize('word/_rels/document.xml.rels', zipEntryDeclaredSize(relsFile));
     try {
       const relsText = await relsFile.async('text');
       const parser = new DOMParser();
@@ -123,6 +162,10 @@ export async function parseDocxDocument(
     }
   }
 
+  // Main document part — the largest legit XML in the package and therefore
+  // the prize target for a lying central-directory header: check its declared
+  // size immediately before the decode.
+  assertDeclaredSize('word/document.xml', zipEntryDeclaredSize(documentXmlFile));
   const xmlContent = await documentXmlFile.async('text');
   const parser = new DOMParser();
   const xmlDoc = parser.parseFromString(xmlContent, 'application/xml');
@@ -163,8 +206,29 @@ export async function parseDocxDocument(
   const blocks: DocxBlock[] = [];
   const contentWidth = pageWidth - marginLeft - marginRight;
 
-  const parseParagraph = (pEl: Element): DocxParagraph | DocxImage | null => {
-    // Embedded drawing / image?
+  // wp:extent reserves a drawing's box — EMUs → points (1pt = 12700 EMU),
+  // clamped to the content width / usable page height like the image path.
+  const drawingExtentPt = (drawing: Element): { width: number; height: number } => {
+    let width = 320;
+    let height = 200; // sane defaults when the extent is missing/zero
+    const extent = drawing.getElementsByTagName('wp:extent')[0];
+    if (extent) {
+      const cx = parseInt(extent.getAttribute('cx') || '0');
+      const cy = parseInt(extent.getAttribute('cy') || '0');
+      if (cx > 0) width = cx / 12700;
+      if (cy > 0) height = cy / 12700;
+    }
+    if (width > contentWidth) {
+      height = height * (contentWidth / width);
+      width = contentWidth;
+    }
+    const maxH = pageHeight - marginTop - marginBottom;
+    if (height > maxH) height = maxH;
+    return { width, height };
+  };
+
+  const parseParagraph = async (pEl: Element): Promise<DocxParagraph | DocxImage | DocxChart | DocxSmartArt | null> => {
+    // Embedded drawing / image / chart / SmartArt?
     const drawing = pEl.getElementsByTagName('w:drawing')[0];
     if (drawing) {
       const blip = drawing.getElementsByTagName('a:blip')[0];
@@ -201,6 +265,39 @@ export async function parseDocxDocument(
             height: Math.round(imgH),
             alignment: 'center',
           };
+        }
+      }
+
+      // CHART: w:drawing → a:graphic → c:chart @r:id → word/charts/chartN.xml.
+      // The extent box is reserved here where the old code skipped it;
+      // unsupported plot kinds parse to null and keep the old skip behavior
+      // (no placeholder, no fake rendering).
+      const chartRelId = drawing.getElementsByTagName('c:chart')[0]?.getAttribute('r:id');
+      if (chartRelId && mediaMap[chartRelId]) {
+        const chartPart = zip.file(mediaMap[chartRelId]);
+        if (chartPart) {
+          assertDeclaredSize(mediaMap[chartRelId], zipEntryDeclaredSize(chartPart));
+          const parsed = parseChartXml(await chartPart.async('text'));
+          if (parsed) {
+            const { width, height } = drawingExtentPt(drawing);
+            return { type: 'chart', width, height, alignment: 'center', chart: parsed };
+          }
+        }
+      }
+
+      // SMARTART: dgm:relIds @r:dm → word/diagrams/dataN.xml (dgm:pt nodes).
+      const dmRelId = drawing.getElementsByTagName('dgm:relIds')[0]?.getAttribute('r:dm');
+      if (dmRelId && mediaMap[dmRelId]) {
+        const dataPart = zip.file(mediaMap[dmRelId]);
+        if (dataPart) {
+          assertDeclaredSize(mediaMap[dmRelId], zipEntryDeclaredSize(dataPart));
+          const nodes = extractSmartArtNodeTexts(await dataPart.async('text'));
+          if (nodes.length > 0) {
+            const { width, height } = drawingExtentPt(drawing);
+            // grow the reserved box when the node stack needs more room
+            const heightFit = Math.max(height, smartArtMinHeight(nodes.length));
+            return { type: 'smartart', width, height: heightFit, alignment: 'center', nodes };
+          }
         }
       }
     }
@@ -255,10 +352,31 @@ export async function parseDocxDocument(
     }
 
     const runs: DocxTextRun[] = [];
-    const rNodes = pEl.getElementsByTagName('w:r');
 
-    for (let r = 0; r < rNodes.length; r++) {
-      const rEl = rNodes[r];
+    // Walk paragraph content in document order — w:r text runs plus m:oMath
+    // equations interleaved at their anchor (the old loop only saw w:r, so
+    // equations were dropped entirely). Math runs are m:r elements, so the
+    // two tag names never collide. Equations that sit mid-sentence render
+    // after the preceding text runs (single-line paragraphs in practice).
+    const flowNodes = pEl.getElementsByTagName('*');
+
+    for (let r = 0; r < flowNodes.length; r++) {
+      const el = flowNodes[r];
+
+      if (el.tagName === 'm:oMath') {
+        // OMML equation → linearized text run (readable + extractable, not
+        // perfect math layout — see docxOmml.ts). Styled like the default
+        // body run the converter uses for surrounding plain text.
+        const linearized = linearizeOmml(el);
+        if (linearized) {
+          runs.push({ text: linearized, fontSize: 11, color: { r: 0.15, g: 0.15, b: 0.15 } });
+        }
+        continue;
+      }
+
+      if (el.tagName !== 'w:r') continue;
+
+      const rEl = el;
       const tEl = rEl.getElementsByTagName('w:t')[0];
       if (!tEl) continue;
 
@@ -328,7 +446,7 @@ export async function parseDocxDocument(
     const tagName = node.tagName.toLowerCase();
 
     if (tagName === 'w:p') {
-      const parsed = parseParagraph(node);
+      const parsed = await parseParagraph(node);
       if (parsed) {
         if (parsed.type === 'image') {
           const drawing = node.getElementsByTagName('w:drawing')[0];
@@ -337,6 +455,9 @@ export async function parseDocxDocument(
           if (embedId && mediaMap[embedId]) {
             const imgFile = zip.file(mediaMap[embedId]);
             if (imgFile) {
+              // Embedded media is the classic zip-bomb carrier — the declared
+              // size is checked before JSZip expands it into memory.
+              assertDeclaredSize(mediaMap[embedId], zipEntryDeclaredSize(imgFile));
               const u8 = await imgFile.async('uint8array');
               parsed.data = u8;
             }
@@ -383,7 +504,7 @@ export async function parseDocxDocument(
           const cellParagraphs: DocxParagraph[] = [];
 
           for (const p of pNodes) {
-            const parsedP = parseParagraph(p);
+            const parsedP = await parseParagraph(p);
             if (parsedP && parsedP.type === 'paragraph') {
               cellParagraphs.push(parsedP);
             }
@@ -687,6 +808,40 @@ export async function renderDocxModelToPdf(
           console.warn('Could not embed DOCX image into PDF:', imgErr);
         }
       }
+    } else if (block.type === 'chart') {
+      // reserved extent box → honest vector chart (see docxChart.ts)
+      currentY -= 8;
+      checkPageBreak(block.height + 16);
+
+      let chartX = marginLeft;
+      if (block.alignment === 'center') chartX = marginLeft + (contentWidth - block.width) / 2;
+      else if (block.alignment === 'right') chartX = pageWidth - marginRight - block.width;
+
+      drawChartVector(
+        currentPage,
+        block.chart,
+        { x: chartX, y: currentY - block.height, width: block.width, height: block.height },
+        { regular: fontRegular },
+      );
+
+      currentY -= block.height + 12;
+    } else if (block.type === 'smartart') {
+      // node list → stacked labeled boxes inside the reserved extent box
+      currentY -= 8;
+      checkPageBreak(block.height + 16);
+
+      let artX = marginLeft;
+      if (block.alignment === 'center') artX = marginLeft + (contentWidth - block.width) / 2;
+      else if (block.alignment === 'right') artX = pageWidth - marginRight - block.width;
+
+      drawSmartArtVector(
+        currentPage,
+        block.nodes,
+        { x: artX, y: currentY - block.height, width: block.width, height: block.height },
+        { regular: fontRegular },
+      );
+
+      currentY -= block.height + 12;
     }
   }
 

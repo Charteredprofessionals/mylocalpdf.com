@@ -125,7 +125,7 @@ export async function convertPdfToEpub(
     const chapterTitle = `Page ${pageNum}`;
     const chapterHtml = `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="${bookLanguage}">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="${escapeXml(bookLanguage)}">
 <head>
   <title>${chapterTitle}</title>
   <link rel="stylesheet" type="text/css" href="style.css"/>

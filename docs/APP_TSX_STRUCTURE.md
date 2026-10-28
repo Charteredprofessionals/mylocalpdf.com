@@ -722,3 +722,28 @@ import './styles/app.css';
 ---
 
 **End of App.tsx Structure Blueprint**
+
+---
+
+## ADDENDUM (Task 28, 2026-10-28) — CURRENT canvas structure
+
+The blueprint above describes the ORIGINAL App.tsx plan and is retained for history. The shipped app lives in `src/components/pdfedit/` (`PdfEditorApp.tsx` = the former "App.tsx"). Since Task 28 the former 2070-line `PageCanvas.tsx` god component is a 347-line orchestrator plus focused modules under `src/components/pdfedit/canvas/`:
+
+| Module | Responsibility |
+|---|---|
+| `PageCanvas.tsx` | Slim orchestrator: page layout, event wiring, composes hooks + layers |
+| `useShapeTools.ts` | Pointer pipelines: rect/ellipse/line/arrow/polyline/polygon/cloud drafts + vertex editing |
+| `useInkTools.ts` | Pen/marker sampling (rAF-coalesced), ink eraser pass |
+| `usePlaceTools.ts` | Click-place tools: text, sticky, image, stamp, callout, link, formfield |
+| `useTextTools.ts` | Edit-text in-place editor wiring |
+| `useManipulate.ts` | Select/move/resize/rotate handles + image selection/replacement overlay |
+| `useCropTool.ts` | Interactive crop rect |
+| `usePageRender.ts` | pdf.js raster lifecycle for the page canvas |
+| `AnnotationLayer.tsx` | Z-ordered annotation overlay root |
+| `ShapeShapes.tsx` / `InkShapes.tsx` / `MarkupBars.tsx` / `TextAndSticky.tsx` / `CalloutView.tsx` / `StampView.tsx` / `EraserAndWhiteout.tsx` / `FormAndLink.tsx` | Per-type committed-annotation renderers |
+| `previews.tsx` | Live drag previews (incl. perfect-freehand ink + cloud) |
+| `handles.tsx` | Resize/rotate/vertex/tip-knee handles |
+| `cropOverlays.tsx` | Crop UI overlays |
+| `shared.ts` | Canvas-local constants + utils |
+
+Public API note: consumers still import `{ PageCanvas }` from `./PageCanvas` — the split is internal.

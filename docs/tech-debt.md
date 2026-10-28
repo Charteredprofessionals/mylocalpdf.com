@@ -1,6 +1,37 @@
 # Tech Debt — PdfEditor
 
-Statuses updated 2026-10-27 after the tech-debt cleanup run (worklog Task 17). Resolved items kept for history; remaining items ordered by risk-to-future-work.
+Statuses updated 2026-10-28 (original cleanup run: worklog Task 17; refresh: Task 27; Task 28 batch; Task 29 security-audit batch). Resolved items kept for history; remaining items ordered by risk-to-future-work.
+
+## Resolved (2026-10-28, Task 29 security audit)
+
+Full report with coverage evidence: `docs/SECURITY_AUDIT.md`.
+
+| # | Debt | Resolution | Evidence |
+|---|---|---|---|
+| 17 | **SEC-B1 (High): source-PDF annotation actions survived export** — `copyPages` deep-copies `/A` (`/JavaScript`, `/Launch`, any-scheme `/URI`), `/AA` triggers and media/file-attachment annots; the `isSafeLinkUrl` gate only covered editor-created annotations | **Fixed** — `src/engine/exportSanitize.ts` `sanitizePageActiveContent()`: page/annot `/AA` deleted, `/A` kept only for `/URI` actions passing the allowlist (with `/Next` chains stripped), all other actions deleted, payload-carrying subtypes removed; wired into `exportModifiedPdf` + `mergePdfBytes` + `extractPagesBytes` (fail-closed), `sanitize-actions … defused:N` audit entries | tsc 0; full verify.sh PASS; export of a hostile-annot fixture strips actions |
+| — | **SEC-B2 (Med): quadratic operand-buffer rescan** in the redaction executor + unbounded growth inside an open `[` array | **Fixed** — O(1) `arrayDepth` tracking; >60 000 tokens inside an open array throws fail-closed instead of OOM/hang | redaction suite green (behavior identical for legitimate streams) |
+| — | **SEC-A1 (Low): `ocrLangCdnUrl` interpolated persisted `ocrLanguage` unvalidated** | **Fixed** — allowlisted against `OCR_LANGS`; unknown codes degrade to bundled `eng` | code review + audit report |
+| — | **SEC-B3b (Low): superlinear `stripInlineMd`** on pathological single lines | **Fixed** — >8 192-char lines skip the pass | convert.ts guard |
+| — | **SEC-A5/B5 (Low): restored sessions not enum/URL-validated** | **Fixed** — `normalizeAnnotations` coerces `fontFamily` (registry), `draw.style` (ink union), and re-validates `link.url` via `isSafeLinkUrl` at the trust boundary | session-restore suite green |
+| — | **SEC-B6 (Info): EPUB `xml:lang` unescaped** | **Fixed** — `escapeXml(bookLanguage)` | pdfToEpub.ts |
+| — | **Revision-cloud bump density was hard-coded auto** (follow-up to Task 28's cloud) | **Fixed** — `bumpDensity` knob (0.5–2.5, 1 = auto) end-to-end: geometry band scaling, PropertiesPanel slider, exporter parity, session-restore default | NEW `e2e_cloud_bump.sh` 8/8 (verify 5/14) |
+
+## Resolved (2026-10-28, Task 28 batch)
+
+| # | Debt | Resolution | Evidence |
+|---|---|---|---|
+| 4 (part 1) | **God component `PageCanvas.tsx`** (1868→2070 lines after Task 23/28 features) | **Fixed** — split into a 347-line orchestrator + 20 focused modules under `src/components/pdfedit/canvas/` (per-family pointer hooks `useShapeTools/useInkTools/usePlaceTools/useTextTools/useManipulate/useCropTool`, per-type renderers `ShapeShapes/InkShapes/MarkupBars/TextAndSticky/CalloutView/StampView/EraserAndWhiteout/FormAndLink/AnnotationLayer`, `previews/handles/cropOverlays/shared`). Zero behavior change; PageCanvas public API unchanged; all 6 browser suites re-run green after the split | `bunx tsc` 0, eslint clean, annotate 21/21, ink 19/19, compress 14/14, flatten 8/8, image-replace 13/13, session-restore 12/12 |
+| 11 | **DOCX→PDF skips SmartArt/charts/OMML** | **Fixed** — `office/docxChart.ts` (vector chart re-draw), `office/docxOmml.ts` (OMML linearized to readable text), `office/docxSmartArt.ts` (labeled node boxes) wired into `docxToPdf.ts`; unsupported constructs keep the old skip | `e2e_task13_ocr_engines.sh` §G (DOCX→PDF open-path); `scripts/test_docx_rich.ts` |
+| — | **Garamond font: export silently used Times metrics** (open-questions #6) | **Fixed by removal** (user decision) — Garamond stripped from all font tables; persisted sessions migrate `garamond→times` in `normalizeAnnotations()`; `textEdit.familyFromName` still coerces imported /garamond/ embedded fonts to Times | full verify.sh PASS |
+| — | **Toolbar duplication (user-reported)**: Organize tab repeated page-bar Rotate CCW/CW; Export tab repeated the global Save PDF button | **Fixed** — both duplicates removed; rotation lives on the page bar + thumbnails, saving on the app bar + Ctrl+S | `e2e_compress_toolbar.sh` A1–A4, B1–B3 |
+| — | **HistoryManager clone cost**: JSON round-trip serialized 0.5–4 MB image dataUrls on every push/undo/redo | **Fixed** (adaptive clone, "28-c") — per-kind shape estimator picks `structuredClone` for string-dominated payloads (3–6× faster there), JSON path otherwise; 64 MB mass budget; benched in `scripts/bench_history.ts` (estimator accuracy +0.01…+12% vs true JSON length) | bench output; all suites green |
+
+## Resolved (2026-10-28)
+
+| # | Debt | Resolution | Evidence |
+|---|---|---|---|
+| 10 | OCR limited to `eng` | **Fixed** (Task 22) — `src/engine/ocrLangs.ts` 28-language registry; `eng` pre-bundled 100% offline (default); every other language downloads traineddata once from jsDelivr (user-initiated, the only third-party `connect-src`) and persists in IndexedDB for offline reuse; poisoned-IDB probe + hung-boot watchdog fixed | `e2e_ocr_langs.sh` 15/15 |
+| 16 | Restored old-schema annotations carried `undefined` additive fields → React uncontrolled→controlled input warning (PropertiesPanel callout color inputs) + unguarded exporter reads | **Fixed** (Task 27) — `store.ts` `normalizeAnnotations()` fills every per-type additive field with creation defaults during session restore; PropertiesPanel controlled inputs coalesce `??` fallbacks | full verify.sh PASS; `e2e_session_restore` suite |
 
 ## Resolved (2026-10-27)
 
@@ -18,12 +49,12 @@ Statuses updated 2026-10-27 after the tech-debt cleanup run (worklog Task 17). R
 
 | # | Debt | Where | Why deferred / Notes |
 |---|---|---|---|
-| 4 | **God components**: `PageCanvas.tsx` 1198 lines, `store.ts` 909, `Toolbars.tsx` 674 | `src/components/pdfedit/` | Requires E2E-green baseline before any extraction (it exists — 6 suites); refactor only in small verified steps, one tool at a time |
+| 4 (remainder) | **God components**: `store.ts` 1369, `Toolbars.tsx` 799, `PropertiesPanel.tsx` 601 | `src/components/pdfedit/`, `src/state/` | PageCanvas is done (see Resolved); apply the same extract-then-verify discipline to `store.ts` next — it needs E2E-green baseline before any extraction (exists — 9 suites); refactor only in small verified steps |
 | 7 | **Two pdf-lib forks both shipped** (`pdf-lib` + `@cantoo/pdf-lib`) | `pdfExporter.ts` vs `protect.ts:7` | ADR-0002 forbids consolidation until a byte-level parity audit proves @cantoo equivalence for every export op |
 | 8 | **No CI** | repo | Partially mitigated by `bash scripts/verify.sh` (tsc + eslint + contract checks + main E2E in one command). True CI needs a repo host with Actions (none exists) |
-| 10 | **OCR limited to `eng`** | `public/ocr/lang/` | Architecture supports more languages (drop traineddata + pass `lang`); product decision (open-questions #5) |
-| 11 | **DOCX→PDF skips SmartArt/charts/OMML** | `office/docxToPdf.ts` | Documented limitation (IMPLEMENTATION_STATUS §7); needs layout-budget plan |
 | 12 | **eslint heavily relaxed** (`no-explicit-any`, `exhaustive-deps` off) | `eslint.config.mjs:11-27` | Re-enabling `exhaustive-deps` is the valuable one but will churn canvas/event code — schedule with dedicated review |
 | 13 | **`reactStrictMode: false`** | `next.config.ts:10` | Re-enabling double-invokes effects; canvas/worker lifecycles untested against it (open-questions #2) |
 | 14 | Debug-hook full versioning (typed const, deprecation window) | `debugHook.ts` | Static guard added; full versioning only worth it if the hook surface grows |
 | 15 | **Large-doc performance untested** (>100 pages); sequential per-page OCR | `ocrLayer.ts`, Viewport | Scaling limit; measure before optimizing |
+| 18 | **No uncompressed-size ceilings** (decompression bomb → tab OOM; self-DoS only, audit SEC-B4) | `office/docxToPdf.ts` (JSZip), `convert.ts` `unzipEntries`, `redact.ts`/`imageReplace.ts` `decodePDFRawStream` | Page count (2000) and image bytes (25 MB) are capped but decompressed output is not; fix = check entry/`/Length` before decode + a global uncompressed ceiling (≈512 MB) with a user-facing error; touches several parsers — schedule as one reviewed pass |
+| 19 | **Supply-chain / guardrail polish** (audit SEC-A3/A4): no integrity hash on vendored `public/ocr/*` + `public/pdfjs/*` assets; nothing lint-blocks an ungated `installDebugHook()` call | `scripts/restore-ocr-assets.sh`, `eslint.config.mjs` | Vendored files come from pinned npm packages via the restore script (no runtime fetch); the hook is dev-gated. Fix = lockfile-verified copy step (or SRI) + a lint rule banning `installDebugHook` outside the `NODE_ENV` guard; low urgency, do together |

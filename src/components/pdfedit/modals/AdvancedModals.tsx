@@ -207,6 +207,7 @@ const PRESETS = [
 export function CompressModal() {
   const { fileBytes, pdfDoc, pages, annotations, bates, watermark, headerFooter, flattenForms } = store.getSnapshot();
   const [preset, setPreset] = useState<(typeof PRESETS)[number]['id'] | 'lossless'>('balanced');
+  const [colorMode, setColorMode] = useState<'color' | 'gray' | 'bw'>('color');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ after: number; before: number } | null>(null);
 
@@ -231,12 +232,13 @@ export function CompressModal() {
       } else {
         if (!pdfDoc) return;
         const p = PRESETS.find((x) => x.id === preset)!;
-        bytes = await rasterizeToPdfBytes(pdfDoc, pages, { dpi: p.dpi, jpegQuality: p.quality });
+        bytes = await rasterizeToPdfBytes(pdfDoc, pages, { dpi: p.dpi, jpegQuality: p.quality, mode: colorMode });
       }
       setResult({ before, after: bytes.length });
-      triggerAutoDownload(`${baseName()}-${preset === 'lossless' ? 'optimized' : 'compressed'}.pdf`, bytes as unknown as BlobPart, 'application/pdf');
+      const tag = preset === 'lossless' ? 'optimized' : colorMode === 'color' ? 'compressed' : `compressed-${colorMode}`;
+      triggerAutoDownload(`${baseName()}-${tag}.pdf`, bytes as unknown as BlobPart, 'application/pdf');
       store.toast(`Compressed: ${fmtSize(before)} → ${fmtSize(bytes.length)}`);
-      logAction('compress', preset, `${fmtSize(before)} → ${fmtSize(bytes.length)}`);
+      logAction('compress', preset === 'lossless' ? 'lossless' : `${preset}:${colorMode}`, `${fmtSize(before)} → ${fmtSize(bytes.length)}`);
     } catch (error) {
       store.toast(`Compress failed: ${error instanceof Error ? error.message : 'unknown'}`);
     } finally {
@@ -267,10 +269,26 @@ export function CompressModal() {
         </select>
       </div>
       {preset !== 'lossless' && (
-        <p className="hint">
-          Rasterize mode re-renders pages as images at the chosen resolution — good for photo-heavy
-          documents. Text becomes non-selectable.
-        </p>
+        <>
+          <div className="field">
+            <label className="field-label">Image PDF color mode</label>
+            <select
+              className="pe-select"
+              value={colorMode}
+              onChange={(e) => setColorMode(e.target.value as typeof colorMode)}
+              aria-label="Image PDF color mode"
+            >
+              <option value="color">Full color — photos, diagrams (JPEG)</option>
+              <option value="gray">Grayscale — text &amp; photos, smaller</option>
+              <option value="bw">Black &amp; white (1-bit) — scanned text, smallest</option>
+            </select>
+          </div>
+          <p className="hint">
+            Image-PDF mode re-renders every page as a picture at the chosen resolution —
+            pick full color, grayscale, or 1-bit black &amp; white (best for scanned text).
+            Text becomes non-selectable.
+          </p>
+        </>
       )}
       {preset === 'lossless' && (
         <p className="hint">

@@ -11,6 +11,7 @@ import {
   CheckSquare,
   ChevronDown,
   Circle,
+  Cloud,
   Copy,
   Crop,
   Droplets,
@@ -32,11 +33,10 @@ import {
   MousePointer2,
   MessageSquareQuote,
   NotebookPen,
+  Paintbrush,
   PanelLeft,
   Pentagon,
   Plus,
-  RotateCcw,
-  RotateCw,
   ScanSearch,
   Scissors,
   ShieldCheck,
@@ -55,7 +55,7 @@ import {
 import { store, useAppStore } from '@/state/store';
 import { STAMP_PRESETS, type ShapeType, type StampPreset, type ToolType } from '@/state/types';
 import { CropMarginsPanel } from './CropMarginsPanel';
-import { exportPagesToImages, extractAllTextToTxt, extractToMarkdown, extractToRtf, rebuildDecryptedCopy, savePdfNow, convertToDocx, convertToEpub, checkPdfACompliance } from './exportActions';
+import { exportPagesToImages, extractAllTextToTxt, extractToMarkdown, extractToRtf, rebuildDecryptedCopy, convertToDocx, convertToEpub, checkPdfACompliance } from './exportActions';
 
 const MENU_GAP = 6;
 
@@ -288,6 +288,7 @@ const SHAPES: Array<{ id: ShapeType; label: string; icon: React.ReactNode }> = [
   { id: 'arrow', label: 'Arrow', icon: <ArrowUpRight size={13} /> },
   { id: 'polyline', label: 'Polyline — click points, Enter/double-click ends', icon: <TrendingUp size={13} /> },
   { id: 'polygon', label: 'Polygon — click points, click first point to close', icon: <Pentagon size={13} /> },
+  { id: 'cloud', label: 'Revision cloud — drag a box around the changed region', icon: <Cloud size={13} /> },
 ];
 
 export function EditToolbar({ onPickImage }: ToolbarProps) {
@@ -328,13 +329,6 @@ export function EditToolbar({ onPickImage }: ToolbarProps) {
           onClick={() => store.setTool('link')}
         >
           <Link2 size={15} /> Link
-        </button>
-        <button
-          className={`tool-btn ${activeTool === 'callout' ? 'active' : ''}`}
-          onClick={() => store.setTool('callout')}
-          title="Text callout — drag the box, then drag the round tip/elbow handles to point at content"
-        >
-          <MessageSquareQuote size={15} /> Callout
         </button>
       </div>
       <div className="toolbar-group">
@@ -500,6 +494,13 @@ export function AnnotateToolbar() {
         >
           <NotebookPen size={15} /> Sticky note
         </button>
+        <button
+          className={`tool-btn ${activeTool === 'callout' ? 'active' : ''}`}
+          onClick={() => store.setTool('callout')}
+          title="Text callout — drag the box, then drag the round tip/elbow handles to point at content"
+        >
+          <MessageSquareQuote size={15} /> Callout
+        </button>
       </div>
       <div className="toolbar-group">
         <button
@@ -541,27 +542,51 @@ export function AnnotateToolbar() {
         >
           <Spline size={15} /> Pen
         </button>
+        {/* Revision cloud — the shape system carries it (ShapeType 'cloud');
+            exposed here next to the freehand tools like Drawboard's cloud. */}
+        <button
+          className={`tool-btn ${activeTool === 'shape' && defaults.shapeType === 'cloud' ? 'active' : ''}`}
+          onClick={() => {
+            store.setDefaults({ shapeType: 'cloud' });
+            store.setTool('shape');
+          }}
+          title="Revision cloud — drag a box around the changed region; arcs bow toward the center (construction-drawing markup)"
+        >
+          <Cloud size={15} /> Cloud
+        </button>
         <button
           className={`tool-btn ${activeTool === 'eraser' ? 'active' : ''}`}
           onClick={() => store.setTool('eraser')}
         >
           <Eraser size={15} /> Eraser
         </button>
+        {/* Raster/pixel content eraser — AFTER the ink Eraser on purpose: the
+            two are easy to confuse. 'Eraser' splits pen ink (eraseInkPass);
+            this one paints opaque white over page content (Sejda-style). */}
+        <button
+          className={`tool-btn ${activeTool === 'contenteraser' ? 'active' : ''}`}
+          onClick={() => store.setTool('contenteraser')}
+          title="Content eraser — paint opaque white over page content to hide it (raster-level; exports as white paint)"
+        >
+          <Paintbrush size={15} /> Content eraser
+        </button>
       </div>
       <div className="toolbar-group">
-        <ColorPicker
-          value={activeTool === 'hltext' ? defaults.highlightColor : activeTool === 'draw' || activeTool === 'highlight' ? defaults.drawingColor : defaults.markupColor}
-          onChange={(v) =>
-            store.setDefaults(
-              activeTool === 'hltext'
-                ? { highlightColor: v }
-                : activeTool === 'draw' || activeTool === 'highlight'
-                  ? { drawingColor: v }
-                  : { markupColor: v },
-            )
-          }
-          title="Annotation color"
-        />
+        {activeTool !== 'contenteraser' && (
+          <ColorPicker
+            value={activeTool === 'hltext' ? defaults.highlightColor : activeTool === 'draw' || activeTool === 'highlight' ? defaults.drawingColor : defaults.markupColor}
+            onChange={(v) =>
+              store.setDefaults(
+                activeTool === 'hltext'
+                  ? { highlightColor: v }
+                  : activeTool === 'draw' || activeTool === 'highlight'
+                    ? { drawingColor: v }
+                    : { markupColor: v },
+              )
+            }
+            title="Annotation color"
+          />
+        )}
         {(activeTool === 'draw' || activeTool === 'highlight') && (
           <>
             <label className="tool-label">Width</label>
@@ -574,6 +599,21 @@ export function AnnotateToolbar() {
               style={{ accentColor: 'var(--accent)' }}
               aria-label="Stroke width"
             />
+          </>
+        )}
+        {activeTool === 'contenteraser' && (
+          <>
+            <label className="tool-label">Brush</label>
+            <input
+              type="range"
+              min={4}
+              max={64}
+              value={defaults.eraserBrush}
+              onChange={(e) => store.setDefaults({ eraserBrush: Number(e.target.value) })}
+              style={{ accentColor: 'var(--accent)' }}
+              aria-label="Content eraser brush size"
+            />
+            <span className="tool-label">{defaults.eraserBrush}pt</span>
           </>
         )}
       </div>
@@ -642,14 +682,8 @@ export function OrganizeToolbar() {
   const hasCrop = pages.some((p) => p.crop);
   return (
     <div className="toolbar" role="toolbar" aria-label="Organize tools">
-      <div className="toolbar-group">
-        <button className="tool-btn" onClick={() => store.rotatePage(currentPageIndex, 'ccw')}>
-          <RotateCcw size={15} /> Rotate CCW
-        </button>
-        <button className="tool-btn" onClick={() => store.rotatePage(currentPageIndex, 'cw')}>
-          <RotateCw size={15} /> Rotate CW
-        </button>
-      </div>
+      {/* Rotation lives on the page bar (Viewport) and thumbnail hover actions —
+          repeating it here duplicated the page-bar controls (user-reported). */}
       <div className="toolbar-group">
         <button className="tool-btn" onClick={() => store.insertBlankPage(currentPageIndex)}>
           <FilePlus2 size={15} /> Insert blank
@@ -687,12 +721,14 @@ export function OrganizeToolbar() {
 /* ------------------------------- Export ------------------------------- */
 
 export function ExportToolbar() {
-  const { saving, flattenForms } = useAppStore();
+  // No local "Save PDF" button here — the app-bar Save (and Ctrl+S) is the single
+  // save action; this tab hosts export SETTINGS and conversion targets only.
+  const { flattenForms, flattenAnnotations } = useAppStore();
   return (
     <div className="toolbar" role="toolbar" aria-label="Export tools">
       <div className="toolbar-group">
-        <button className="tool-btn active" onClick={() => void savePdfNow()} disabled={saving}>
-          <FileOutput size={15} /> {saving ? 'Saving…' : 'Save PDF'}
+        <button className={`tool-btn ${flattenAnnotations ? 'active' : ''}`} onClick={() => store.setFlattenAnnotations(!flattenAnnotations)} title="Bake the original file's annotations into page content on save (Acrobat-style flatten). Default on.">
+          <CheckSquare size={15} /> Flatten markups {flattenAnnotations ? '✓' : ''}
         </button>
         <button className={`tool-btn ${flattenForms ? 'active' : ''}`} onClick={() => store.setFlattenForms(!flattenForms)} title="Burn form fields into page content on save">
           <CheckSquare size={15} /> Flatten forms {flattenForms ? '✓' : ''}

@@ -78,7 +78,7 @@ ev "window.__pdfedit.store.select(window.__pdfedit.store.getSnapshot().annotatio
 OPTG="[...document.querySelectorAll('.properties-panel select.pe-select optgroup')]"
 [ "$(evj "$OPTG.length")" = "3" ] && ok "B1 Font select has 3 optgroups" || bad "B1 optgroups=$(evj "$OPTG.length")"
 VALS=$(evj "[...document.querySelectorAll('.properties-panel select.pe-select option')].map((o) => o.value).join(',')")
-echo "$VALS" | rg -q "calibri,arial,helvetica,verdana,times,garamond,georgia" && ok "B2 all 7 named fonts present" || bad "B2 vals=$VALS"
+echo "$VALS" | rg -q "calibri,arial,helvetica,verdana,times,georgia" && ok "B2 all 6 named fonts present" || bad "B2 vals=$VALS"
 ev "(() => { const sel = document.querySelector('.properties-panel select.pe-select'); const s = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set; s.call(sel, 'calibri'); sel.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()" >/dev/null; sleep 0.3
 F=$(evj "window.__pdfedit.store.getSnapshot().annotations[0]?.fontFamily")
 [ "$F" = "calibri" ] && ok "B3 font switch → calibri" || bad "B3 fam=$F"

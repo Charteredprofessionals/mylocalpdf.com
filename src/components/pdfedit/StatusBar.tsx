@@ -16,6 +16,7 @@ const TOOL_LABELS: Record<ToolType, string> = {
   draw: 'Pen',
   highlight: 'Highlighter',
   eraser: 'Eraser',
+  contenteraser: 'Content eraser',
   underline: 'Underline',
   strikethrough: 'Strikeout',
   hltext: 'Highlight text',
@@ -34,11 +35,18 @@ const TOOL_LABELS: Record<ToolType, string> = {
 
 export function StatusBar() {
   const {
-    pages, currentPageIndex, zoom, activeTool, fileName, lastSavedAt, backgroundTask,
+    pages, currentPageIndex, zoom, activeTool, fileName, lastSavedAt, backgroundTask, defaults,
   } = useAppStore();
   const cursor = useSyncExternalStore(subscribeCursor, getCursor, getCursor);
   const page = pages[currentPageIndex];
   const time = lastSavedAt ? new Date(lastSavedAt).toLocaleTimeString() : null;
+  // Revision cloud is a ShapeType, not a ToolType — surface it in the tool
+  // readout when the shape tool carries it (no 'cloud' key exists in
+  // TOOL_LABELS, which is Record<ToolType, string>).
+  const toolLabel =
+    activeTool === 'shape' && defaults.shapeType === 'cloud'
+      ? 'Revision cloud'
+      : TOOL_LABELS[activeTool];
 
   return (
     <footer className="status-bar" role="status">
@@ -52,7 +60,7 @@ export function StatusBar() {
         </span>
       )}
       <span className="status-item">Zoom {Math.round(zoom * 100)}%</span>
-      <span className="status-item">Tool: {TOOL_LABELS[activeTool]}</span>
+      <span className="status-item">Tool: {toolLabel}</span>
       <span className="status-item">
         {cursor.active ? `X ${cursor.x.toFixed(0)} · Y ${cursor.y.toFixed(0)} pt` : '—'}
       </span>

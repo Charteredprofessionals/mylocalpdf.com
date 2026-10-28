@@ -8,8 +8,13 @@ import {
   PDFDocument,
   StandardFonts,
   PDFName,
+  PDFRawStream,
   PDFString,
   degrees,
+  drawObject,
+  concatTransformationMatrix,
+  popGraphicsState,
+  pushGraphicsState,
   rgb,
   LineCapStyle,
   type PDFFont,
@@ -21,8 +26,18 @@ import { ERROR_CODES, PdfEditError, wrapError } from './errors';
 import { logAction } from './audit';
 import { isSafeLinkUrl } from './sanitize';
 import { applyTrueRedaction, setLastRedactStats, type RedactRect } from './redact';
-import { stylizeInk } from './ink';
+import { flattenSourceAnnotations } from './flatten';
+import { sanitizePageActiveContent } from './exportSanitize';
+import { applyImageReplacements, type ImageReplacement } from './imageReplace';
 import {
+  getSvgPathFromStroke,
+  inkOutlinePoints,
+  markerStrokeOptions,
+  penStrokeOptions,
+  stylizeInk,
+} from './ink';
+import {
+  cloudPathData,
   displayPointToUser,
   displayRectToUser,
   effectiveDims,
@@ -163,6 +178,47 @@ async function drawAnnotation(
     case 'shape': {
       const opacity = ann.opacity ?? 1;
       const dash = ann.dashed ? [6, 4] : undefined; // Drawboard dashed-border toggle
+      if (ann.shape === 'cloud') {
+        // Revision cloud — the SAME cubic-arc geometry as the canvas render
+        // (engine/geometry.ts cloudPathData). drawSvgPath interprets path data
+        // as y-down SVG deltas from its anchor (it applies scale(1,-1)), so we
+        // feed display-space deltas from the bbox top-left and anchor at the
+        // mapped top-left point — exactly the polygon fill's convention.
+        // Verified for rot 0; rotated pages fall back to the straight base
+        // polygon border (rotation-safe drawLine per edge) — the polygon
+        // export's own documented honest limit: path deltas do not survive
+        // the /Rotate remap.
+        const pts = ann.points ?? [];
+        const mapped = pts.map((q) => displayPointToUser(q.x, q.y, W, H, rot));
+        if (rot === 0 && pts.length >= 3) {
+          const minX = Math.min(...pts.map((q) => q.x));
+          const minY = Math.min(...pts.map((q) => q.y));
+          const anchor = displayPointToUser(minX, minY, W, H, rot);
+          const dPath = cloudPathData(pts, { x: minX, y: minY }, ann.bumpDensity);
+          if (dPath) {
+            page.drawSvgPath(dPath, {
+              x: anchor.x, y: anchor.y,
+              color: ann.fillColor !== 'transparent' ? colorOf(ann.fillColor) : undefined,
+              opacity,
+              borderColor: ann.strokeWidth > 0 ? colorOf(ann.strokeColor) : undefined,
+              borderWidth: ann.strokeWidth > 0 ? ann.strokeWidth : undefined,
+              borderOpacity: opacity,
+              borderDashArray: dash,
+              borderLineCap: LineCapStyle.Round,
+            });
+          }
+        } else if (mapped.length > 2) {
+          const segs = [...mapped, mapped[0]];
+          for (let i = 1; i < segs.length; i++) {
+            page.drawLine({
+              start: segs[i - 1], end: segs[i],
+              thickness: ann.strokeWidth, color: colorOf(ann.strokeColor),
+              opacity, lineCap: LineCapStyle.Round, dashArray: dash,
+            });
+          }
+        }
+        break;
+      }
       if (ann.shape === 'polyline' || ann.shape === 'polygon') {
         // vertex shapes: one line per edge (rotation-safe at every angle)
         const pts = ann.points ?? [];
@@ -249,9 +305,41 @@ async function drawAnnotation(
     case 'draw': {
       const isHighlight = ann.tool === 'highlight';
       const opacity = isHighlight ? 0.35 : 1;
-      // Identical stylizeInk pass as the canvas renderer (engine/ink.ts) —
-      // dashed strokes export as dash runs, wavy as the sine polyline, so the
-      // exported vector geometry matches the on-screen preview 1:1.
+      // Solid pen/marker strokes export as the SAME perfect-freehand filled
+      // outline the canvas renders (engine/ink.ts inkOutlinePoints) — one
+      // geometry source, so the PDF stroke matches the on-screen stroke
+      // including the variable-width taper, not just its centerline.
+      //
+      // Coordinate mapping: drawSvgPath interprets path data y-down after an
+      // internal translate(x,y)·scale(1,-1) (same convention as the cloud
+      // export above). So we map EVERY outline vertex to PDF user space with
+      // displayPointToUser (which resolves the page /Rotate + y-flip per
+      // point) and pre-negate y, anchoring at (0,0) — each vertex then lands
+      // exactly on its user-space position at any rotation. The mapping is
+      // affine and Béziers are affine-invariant, so the canvas's canonical
+      // Q-midpoint path (getSvgPathFromStroke) carries over 1:1.
+      //
+      // Dashed/wavy styles, single-point taps and degenerate outlines keep
+      // the stylizeInk centerline export below (canvas falls back the same
+      // way — see InkShapes).
+      if ((ann.style ?? 'solid') === 'solid' && ann.points.length > 1) {
+        const outline = inkOutlinePoints(
+          ann.points,
+          isHighlight ? markerStrokeOptions(ann.strokeWidth) : penStrokeOptions(ann.strokeWidth),
+        );
+        if (outline) {
+          const d = getSvgPathFromStroke(
+            outline.map(([x, y]): [number, number] => {
+              const u = displayPointToUser(x, y, W, H, rot);
+              return [u.x, -u.y];
+            }),
+          );
+          page.drawSvgPath(d, { x: 0, y: 0, color: colorOf(ann.color), opacity });
+          break;
+        }
+      }
+      // Identical stylizeInk pass as the canvas renderer's fallback — dashed
+      // strokes export as dash runs, wavy as the sine polyline.
       const styl = stylizeInk(ann.points, ann.style, ann.strokeWidth);
       const drawSeg = (a: { x: number; y: number }, b: { x: number; y: number }) => {
         const ua = displayPointToUser(a.x, a.y, W, H, rot);
@@ -268,6 +356,26 @@ async function drawAnnotation(
         // single-point dot (tap with the pen tool)
         drawSeg(styl.polyline[0], styl.polyline[0]);
       }
+      break;
+    }
+    case 'eraser': {
+      // Raster/pixel content eraser — opaque WHITE paint ops burned into the
+      // content stream at the annotation's z position, so covered content
+      // stays hidden in the saved file. Geometry mirrors the canvas render:
+      // round caps, thickness = brush diameter; a single point exports as a
+      // zero-length round-cap line (dot), like the draw export above.
+      const paint = rgb(1, 1, 1);
+      const drawEraseSeg = (a: { x: number; y: number }, b: { x: number; y: number }) => {
+        const ua = displayPointToUser(a.x, a.y, W, H, rot);
+        const ub = displayPointToUser(b.x, b.y, W, H, rot);
+        page.drawLine({
+          start: { x: ua.x, y: ua.y }, end: { x: ub.x, y: ub.y },
+          thickness: ann.strokeWidth, color: paint, opacity: 1,
+          lineCap: LineCapStyle.Round,
+        });
+      };
+      if (ann.points.length === 1) drawEraseSeg(ann.points[0], ann.points[0]);
+      for (let i = 1; i < ann.points.length; i++) drawEraseSeg(ann.points[i - 1], ann.points[i]);
       break;
     }
     case 'markup': {
@@ -531,6 +639,10 @@ export interface ExportInput {
   watermark?: WatermarkConfig;
   headerFooter?: HeaderFooterConfig;
   flattenForms?: boolean;
+  /** Task 25: bake the source file's own /Annot objects into page content (Acrobat-style). */
+  flattenAnnotations?: boolean;
+  /** Task 26: in-place image XObject replacements (dict repoint at export). */
+  imageReplacements?: ImageReplacement[];
 }
 
 /** Apply the page's display-space crop as a /CropBox in user space. */
@@ -625,8 +737,14 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
       : null;
     if (sourceForCopy) assertNotEncrypted(sourceForCopy, 'export');
 
+    let strippedActions = 0; // SEC-1 audit counter (defused source actions)
+
     if (sourceForCopy) {
-      doc = sourceForCopy; // mutate in place — preserves everything untouched
+      // This assignment is immediately replaced by the rebuilt target below —
+      // the source document object is never saved as-is. (The old "mutate in
+      // place — preserves everything untouched" comment was factually wrong
+      // and masked the SEC-1 annotation-action exposure.)
+      doc = sourceForCopy;
     } else {
       doc = await PDFDocument.create();
     }
@@ -658,8 +776,14 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
         applyCropBox(copied, p);
         copiedIndices.set(p.originalIndex, target.getPageCount());
         target.addPage(copied);
+        // SEC-1: source /Annots carry actions of ANY kind — defuse them before
+        // anything else draws on or reads from the copied page.
+        strippedActions += sanitizePageActiveContent(target, copied.node);
       }
       doc = target;
+    }
+    if (strippedActions > 0) {
+      logAction('sanitize-actions', input.fileName ?? 'export', `defused:${strippedActions}`);
     }
 
     // Form must come from the FINAL doc — widgets register in its context and
@@ -668,6 +792,33 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
     const fonts: FontCache = new Map();
     const form = doc.getForm();
     const usedFieldNames = new Set<string>();
+
+    // FLATTEN SOURCE ANNOTATIONS (Task 25) — bake the ORIGINAL file's /Annot
+    // objects (comments, highlights, shapes, FreeText … anything with an
+    // appearance stream) into the page content BEFORE our own annotations are
+    // drawn, so editor markups layer on top. Links stay interactive; AcroForm
+    // widgets are burned by form.flatten() below.
+    if (input.flattenAnnotations) {
+      const fstats = await flattenSourceAnnotations(doc);
+      if (fstats.annotsFlattened > 0 || fstats.annotsDropped > 0) {
+        logAction(
+          'flatten-annots',
+          input.fileName,
+          `flattened:${fstats.annotsFlattened} dropped:${fstats.annotsDropped} kept:${fstats.annotsKept}`,
+        );
+      }
+    }
+
+    // IMAGE XOBJECT REPLACEMENT (Task 26) — repoint each replaced image's
+    // /Resources /XObject dict entry to a freshly embedded stream BEFORE our
+    // annotations are drawn (markups stay on top). Content streams and their
+    // `cm` placements are untouched: position/size preserved exactly.
+    if (input.imageReplacements?.length) {
+      const istats = await applyImageReplacements(doc, input.imageReplacements);
+      if (istats.applied > 0 || istats.skipped > 0) {
+        logAction('image-replace-apply', input.fileName, `applied:${istats.applied} skipped:${istats.skipped}`);
+      }
+    }
 
     // Draw annotations per final page
     for (let i = 0; i < pages.length; i++) {
@@ -733,7 +884,7 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
     doc.setModificationDate(new Date());
 
     // Flatten AcroForm widgets into page content (Sejda/Acrobat "Flatten")
-    if (input.flattenForms) {
+    if (input.flattenForms || input.flattenAnnotations) {
       try {
         form.flatten();
       } catch {
@@ -789,9 +940,12 @@ export async function mergePdfBytes(
     const startIndex = base.getPageCount();
     const indices = append.getPageIndices();
     const copied = await base.copyPages(append, indices);
+    let strippedActions = 0;
     const addedPages: PageInfo[] = [];
     copied.forEach((page, i) => {
       base.addPage(page);
+      // SEC-1: the appended file's annotations are untrusted input too.
+      strippedActions += sanitizePageActiveContent(base, page.node);
       addedPages.push({
         index: startIndex + i,
         originalIndex: -1,
@@ -802,6 +956,7 @@ export async function mergePdfBytes(
         isBlank: false,
       });
     });
+    if (strippedActions > 0) logAction('sanitize-actions', appendName, `defused:${strippedActions}`);
     const bytes = await base.save({ useObjectStreams: true });
     logAction('merge', appendName, `+${copied.length} pages`);
     return { bytes, addedPages, startIndex };
@@ -822,7 +977,13 @@ export async function extractPagesBytes(
     const valid = pageIndices.filter((i) => i >= 0 && i < source.getPageCount());
     if (!valid.length) throw new PdfEditError(ERROR_CODES.INVALID_RANGE, 'Page range out of bounds');
     const copied = await target.copyPages(source, valid);
-    copied.forEach((p) => target.addPage(p));
+    let strippedActions = 0;
+    copied.forEach((p) => {
+      target.addPage(p);
+      // SEC-1: extracted pages keep the source's annotation dictionaries.
+      strippedActions += sanitizePageActiveContent(target, p.node);
+    });
+    if (strippedActions > 0) logAction('sanitize-actions', 'extract-pages', `defused:${strippedActions}`);
     return await target.save({ useObjectStreams: true });
   } catch (error) {
     throw wrapError(ERROR_CODES.SPLIT_FAILED, error, 'extractPagesBytes');
@@ -853,11 +1014,93 @@ export async function imagesToPdfBytes(
 // ---- rasterize pipeline (Compress / Unlock) ----
 
 import type { PdfDocumentProxy } from './pdfRenderer';
-import { renderPageToDataUrl } from './pdfRenderer';
+import { renderPageToDataUrl, renderPageToImageData } from './pdfRenderer';
+
+export type RasterizeColorMode = 'color' | 'gray' | 'bw';
 
 export interface RasterizeOptions {
   dpi: number; // render resolution (72 = screen, 150 = print-ish)
-  jpegQuality: number; // 0..1
+  jpegQuality: number; // 0..1 (color mode only)
+  /** color = JPEG per page (default). gray = 8-bit DeviceGray Flate. bw = 1-bit DeviceGray Flate (Otsu threshold). */
+  mode?: RasterizeColorMode;
+}
+
+/** ITU-R BT.601 luma — the same conversion scanners and image pipelines use. */
+function rgbaToGray(rgba: Uint8ClampedArray): Uint8Array {
+  const n = rgba.length >> 2;
+  const out = new Uint8Array(n);
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    out[i] = (rgba[j] * 0.299 + rgba[j + 1] * 0.587 + rgba[j + 2] * 0.114) | 0;
+  }
+  return out;
+}
+
+/**
+ * Otsu's method over the gray histogram — picks the inter-class variance
+ * maximum, so off-white/yellowed scans still split cleanly at the ink line
+ * instead of relying on a fixed 128 cut.
+ */
+function otsuThreshold(gray: Uint8Array): number {
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < gray.length; i++) hist[gray[i]]++;
+  const total = gray.length;
+  let sum = 0;
+  for (let t = 0; t < 256; t++) sum += t * hist[t];
+  let sumB = 0;
+  let wB = 0;
+  let best = 128;
+  let bestVar = -1;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t];
+    if (wB === 0) continue;
+    const wF = total - wB;
+    if (wF === 0) break;
+    sumB += t * hist[t];
+    const mB = sumB / wB;
+    const mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > bestVar) {
+      bestVar = between;
+      best = t;
+    }
+  }
+  return best;
+}
+
+/**
+ * Pack gray samples into 1-bit rows (MSB first, rows padded to byte
+ * boundaries). DeviceGray 1-bit: sample 0 = black, 1 = white — so light
+ * pixels (>= threshold) set their bit, ink stays 0.
+ */
+function grayToBitPack(gray: Uint8Array, width: number, height: number, threshold: number): Uint8Array {
+  const rowBytes = (width + 7) >> 3;
+  const out = new Uint8Array(rowBytes * height);
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * rowBytes;
+    const srcOff = y * width;
+    for (let x = 0; x < width; x++) {
+      if (gray[srcOff + x] >= threshold) {
+        out[rowOff + (x >> 3)] |= 0x80 >> (x & 7);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Flate-compress via the browser's native CompressionStream (deflate =
+ * RFC1950 zlib, exactly PDF FlateDecode). Returns null when unsupported —
+ * callers then emit uncompressed samples, which is bigger but spec-valid.
+ */
+async function flateCompress(bytes: Uint8Array): Promise<Uint8Array | null> {
+  try {
+    const CS = (globalThis as { CompressionStream?: typeof CompressionStream }).CompressionStream;
+    if (!CS) return null;
+    const stream = new Blob([bytes as unknown as BlobPart]).stream().pipeThrough(new CS('deflate'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -873,26 +1116,71 @@ export async function rasterizeToPdfBytes(
   try {
     const doc = await PDFDocument.create();
     const scale = options.dpi / 72;
+    const mode: RasterizeColorMode = options.mode ?? 'color';
     for (const p of pages) {
       const page = doc.addPage([p.width, p.height]); // physical size preserved
       if (p.isBlank || p.originalIndex < 0) continue; // blank page stays blank
       const effW = p.rotation === 90 || p.rotation === 270 ? p.height : p.width;
-      const dataUrl = await renderPageToDataUrl(
-        pdfDoc,
-        p.originalIndex,
-        p.rotation,
-        Math.max(64, Math.round(effW * scale)),
-        'image/jpeg',
-        options.jpegQuality,
-      );
-      const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
-      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      const img = await doc.embedJpg(bytes);
-      page.drawImage(img, { x: 0, y: 0, width: p.width, height: p.height });
+      const pxW = Math.max(64, Math.round(effW * scale));
+      if (mode === 'color') {
+        const dataUrl = await renderPageToDataUrl(
+          pdfDoc,
+          p.originalIndex,
+          p.rotation,
+          pxW,
+          'image/jpeg',
+          options.jpegQuality,
+        );
+        const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        const img = await doc.embedJpg(bytes);
+        page.drawImage(img, { x: 0, y: 0, width: p.width, height: p.height });
+      } else {
+        // gray / bw — raw pixel access, luma-convert, embed as DeviceGray
+        const { data, width, height } = await renderPageToImageData(
+          pdfDoc,
+          p.originalIndex,
+          p.rotation,
+          pxW,
+        );
+        const gray = rgbaToGray(data);
+        let payload: Uint8Array;
+        let bpc: number;
+        if (mode === 'bw') {
+          payload = grayToBitPack(gray, width, height, otsuThreshold(gray));
+          bpc = 1;
+        } else {
+          payload = gray;
+          bpc = 8;
+        }
+        const compressed = await flateCompress(payload);
+        const name = `ImC${p.originalIndex}`;
+        const stream = PDFRawStream.of(
+          doc.context.obj({
+            Type: 'XObject',
+            Subtype: 'Image',
+            Width: width,
+            Height: height,
+            ColorSpace: 'DeviceGray',
+            BitsPerComponent: bpc,
+            ...(compressed ? { Filter: 'FlateDecode' } : {}),
+          }),
+          compressed ?? payload,
+        );
+        // setXObject uses the EXACT name — newXObject() uniquifies the tag
+        // (key would become /ImC0-<suffix>) and the /Do op would dangle
+        page.node.setXObject(PDFName.of(name), doc.context.register(stream));
+        page.pushOperators(
+          pushGraphicsState(),
+          concatTransformationMatrix(p.width, 0, 0, p.height, 0, 0),
+          drawObject(PDFName.of(name)),
+          popGraphicsState(),
+        );
+      }
     }
     doc.setProducer('PdfEditor');
     const bytes = await doc.save({ useObjectStreams: true });
-    logAction('rasterize', 'document', `${pages.length} pages @${options.dpi}dpi`);
+    logAction('rasterize', mode, `${pages.length} pages @${options.dpi}dpi`);
     return bytes;
   } catch (error) {
     throw wrapError(ERROR_CODES.EXPORT_FAILED, error, 'rasterizeToPdfBytes');

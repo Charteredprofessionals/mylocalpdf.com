@@ -16,6 +16,7 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { wrapText } from './geometry';
 import { MAX_IMAGE_BYTES } from './sanitize';
 import { imagesToPdfBytes } from './pdfExporter';
+import { assertDeclaredSize, assertZipTotal } from './limits';
 
 export class ConvertError extends Error {}
 
@@ -232,6 +233,10 @@ function plainLines(text: string, opts: { mono?: boolean; size?: number } = {}):
 
 /** Strip inline markdown emphasis/link syntax — keep the readable text. */
 function stripInlineMd(s: string): string {
+  // SEC-B3b: backreference + lazy scans are superlinear — skip pathological
+  // lines (e.g. megabytes of '*') instead of freezing the tab. Real markdown
+  // lines are orders of magnitude below this bound.
+  if (s.length > 8192) return s;
   return s
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -416,16 +421,29 @@ export function rtfToText(rtf: string): string {
   return normalizeText(out);
 }
 
+/** Defensive read of JSZip's private central-directory size (may be absent). */
+function zipEntryDeclaredSize(entry: unknown): number | undefined {
+  return (entry as { _data?: { uncompressedSize?: number } } | undefined)?._data?.uncompressedSize;
+}
+
 async function unzipEntries(file: File, match: (path: string) => boolean): Promise<Map<string, string>> {
   const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(await file.arrayBuffer()).catch(() => {
     throw new ConvertError(`${file.name} is not a valid Office/OpenDocument container (zip)`);
   });
+  // Decompression ceilings (tech-debt #18 / audit SEC-B4): JSZip trusts the zip
+  // central directory, so a lying header turns a tiny hostile container into
+  // gigabytes of strings during entry.async('string'). The declared sizes are
+  // the only cheap pre-decode signal — bound the whole archive once, then each
+  // entry again right before its decode. Undefined = unknown = pass-through.
+  const paths = Object.keys(zip.files).filter((p) => !zip.files[p].dir);
+  assertZipTotal(paths.map((p) => ({ name: p, declared: zipEntryDeclaredSize(zip.files[p]) })));
   const result = new Map<string, string>();
-  for (const path of Object.keys(zip.files)) {
-    const entry = zip.files[path];
-    if (entry.dir) continue;
-    if (match(path)) result.set(path, await entry.async('string'));
+  for (const path of paths) {
+    if (match(path)) {
+      assertDeclaredSize(path, zipEntryDeclaredSize(zip.files[path]));
+      result.set(path, await zip.files[path].async('string'));
+    }
   }
   return result;
 }

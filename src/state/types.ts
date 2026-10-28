@@ -29,6 +29,7 @@ export type ToolType =
   | 'draw'
   | 'highlight'
   | 'eraser'
+  | 'contenteraser'
   | 'underline'
   | 'strikethrough'
   | 'hltext'
@@ -44,7 +45,9 @@ export type ToolType =
   | 'formfield'
   | 'sticky';
 
-export type ShapeType = 'rectangle' | 'ellipse' | 'line' | 'arrow' | 'polyline' | 'polygon';
+/** 'cloud' = revision cloud — a closed polygon whose every edge is a run of
+ *  arcs bulging toward the shape center (construction-drawing markup). */
+export type ShapeType = 'rectangle' | 'ellipse' | 'line' | 'arrow' | 'polyline' | 'polygon' | 'cloud';
 export type AnnotateType = 'highlight' | 'underline' | 'strikethrough' | 'pen';
 /** Drawboard-style review-tab text markups (snap to detected text lines). */
 export type MarkupStyle = 'underline' | 'strikethrough' | 'squiggle' | 'highlight';
@@ -56,7 +59,7 @@ export type FormFieldType = 'text' | 'checkbox' | 'dropdown';
 export type FontFamilyKey =
   // named — Properties → text (Sans-Serif: Clean & Modern / Serif: Classic)
   | 'calibri' | 'arial' | 'helvetica' | 'verdana'
-  | 'times' | 'garamond' | 'georgia'
+  | 'times' | 'georgia'
   // generic buckets (legacy defaults; kept for backward compatibility)
   | 'inter' | 'serif' | 'mono' | 'cursive';
 export type TextAlign = 'left' | 'center' | 'right';
@@ -99,6 +102,9 @@ export interface ShapeAnnotation extends AnnotationBase {
   opacity: number;
   /** Dashed border toggle (Drawboard parity instead of revision clouds). */
   dashed?: boolean;
+  /** Revision-cloud bump density: 1 = auto (edge/6 clamped to 6–20 pt);
+   *  0.5–2.5 — higher = smaller, more bumps (denser), lower = larger, fewer. */
+  bumpDensity?: number;
   /** polyline/polygon vertices — absolute display space (page top-left origin).
    *  x/y/width/height hold the bounding box; points live inside it. */
   points?: Array<{ x: number; y: number }>;
@@ -112,6 +118,31 @@ export interface DrawAnnotation extends AnnotationBase {
   /** Stroke style — absent/undefined = 'solid' (legacy annotations). */
   style?: InkStyle;
   points: Array<{ x: number; y: number }>; // display-space, relative to page top-left
+}
+
+/**
+ * Raster / pixel eraser stroke ("Content eraser", Sejda-style) — an opaque
+ * PAPER-COLORED (white) brush path painted over page content so text and
+ * graphics underneath visually disappear. This is the raster-level cover, NOT
+ * the ink-stroke eraser (ToolType 'eraser' + eraseInkPass, which splits pen
+ * strokes).
+ *
+ * Z-ORDER: it renders in normal annotation z-order like any annotation —
+ * annotations ABOVE it are NOT erased (they paint over it); it only covers
+ * the page content sitting below its z position. Export burns the same white
+ * paint ops into the content stream, so erased regions stay hidden in the
+ * saved file.
+ */
+export interface EraserAnnotation extends AnnotationBase {
+  type: 'eraser';
+  /** Brush centerline — display space, page top-left origin (like draw points). */
+  points: Array<{ x: number; y: number }>;
+  /** Brush diameter, display pt. */
+  strokeWidth: number;
+  /** Epoch ms at creation (raster-eraser schema field, frozen at insert). */
+  created: number;
+  /** Raster-eraser payload schema version (future brush shapes). */
+  _v: 1;
 }
 
 export interface MarkupAnnotation extends AnnotationBase {
@@ -205,6 +236,7 @@ export type AnyAnnotation =
   | TextAnnotation
   | ShapeAnnotation
   | DrawAnnotation
+  | EraserAnnotation
   | MarkupAnnotation
   | WhiteoutAnnotation
   | ImageAnnotation
@@ -329,7 +361,6 @@ export const FONT_FAMILY_CSS: Record<FontFamilyKey, string> = {
   helvetica: "'Helvetica', 'Arial', 'Liberation Sans', sans-serif",
   verdana: "'Verdana', 'DejaVu Sans', 'Geneva', sans-serif",
   times: "'Times New Roman', 'Tinos', 'Liberation Serif', serif",
-  garamond: "'Garamond', 'EB Garamond', 'Times New Roman', 'Tinos', serif",
   georgia: "'Georgia', 'DejaVu Serif', 'Times New Roman', serif",
   inter: "'Inter', 'Segoe UI', system-ui, sans-serif",
   serif: "'Times New Roman', 'Tinos', 'Noto Serif SC', serif",
@@ -344,7 +375,6 @@ export const FONT_FAMILY_LABELS: Record<FontFamilyKey, string> = {
   helvetica: 'Helvetica',
   verdana: 'Verdana',
   times: 'Times New Roman',
-  garamond: 'Garamond',
   georgia: 'Georgia',
   inter: 'Inter (default)',
   serif: 'Serif',
@@ -355,7 +385,7 @@ export const FONT_FAMILY_LABELS: Record<FontFamilyKey, string> = {
 /** Grouped order for the Font dropdown — Sans-Serif first, as specified. */
 export const FONT_GROUPS: Array<{ group: string; families: FontFamilyKey[] }> = [
   { group: 'Sans-Serif — Clean & Modern', families: ['calibri', 'arial', 'helvetica', 'verdana'] },
-  { group: 'Serif — Classic', families: ['times', 'garamond', 'georgia'] },
+  { group: 'Serif — Classic', families: ['times', 'georgia'] },
   { group: 'Other', families: ['inter', 'serif', 'mono', 'cursive'] },
 ];
 
@@ -393,8 +423,6 @@ export const FONT_FAMILY_TTF: Partial<
     italic: 'LiberationSerif-Italic.ttf', boldItalic: 'LiberationSerif-BoldItalic.ttf',
   },
 };
-// Note: Garamond has no libre metric clone in the bundle — it exports via the
-// Standard-14 Times mapping below (old-style serif look, always embeds).
 
 // Standard-14 PDF font mapping for lossless export (pdf-lib) — fallback for
 // families without an embedded TTF and for system text (watermark, Bates,
@@ -428,12 +456,6 @@ export const FONT_FAMILY_PDF: Record<
     boldItalic: 'Helvetica-BoldOblique',
   },
   times: {
-    regular: 'Times-Roman',
-    bold: 'Times-Bold',
-    italic: 'Times-Italic',
-    boldItalic: 'Times-BoldItalic',
-  },
-  garamond: {
     regular: 'Times-Roman',
     bold: 'Times-Bold',
     italic: 'Times-Italic',

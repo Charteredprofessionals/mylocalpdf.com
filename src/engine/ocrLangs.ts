@@ -33,9 +33,17 @@ export const BUNDLED_OCR_LANGS: readonly string[] = ['eng'];
 /** One-time IndexedDB cache namespace tesseract.js writes downloaded data to. */
 export const OCR_LANG_CACHE_PATH = 'pdfedit-ocr-langs';
 
-/** CDN prefix for LSTM-only integer-quantized traineddata (per language). */
+/**
+ * CDN prefix for LSTM-only integer-quantized traineddata (per language).
+ * The code is allowlisted against the registry before interpolation — the
+ * persisted `ocrLanguage` is restore-time state that a tampered IndexedDB
+ * record could set to any string, and it must never reach the URL raw
+ * (audit SEC-A1). Unknown codes degrade to 'eng' (which callers never fetch
+ * from the CDN anyway — it is bundled).
+ */
 export function ocrLangCdnUrl(code: string): string {
-  return `https://cdn.jsdelivr.net/npm/@tesseract.js-data/${code}/4.0.0_best_int`;
+  const safe = OCR_LANGS.some((l) => l.code === code) ? code : 'eng';
+  return `https://cdn.jsdelivr.net/npm/@tesseract.js-data/${safe}/4.0.0_best_int`;
 }
 
 export const isBundledOcrLang = (code: string): boolean =>

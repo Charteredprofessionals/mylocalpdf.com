@@ -172,18 +172,88 @@ for s in streams:
     try: text += zlib.decompress(s)
     except Exception: pass
 t = text.decode('latin-1')
-# pdf-lib rounds color components to 1 decimal — assert STRUCTURE instead:
-# stroke widths land as 'w' ops, stylized ink as dense l/m ops.
-check(re.search(r'\b2\.5 w\b', t), 'pen stroke width 2.5pt in content stream')
-check(re.search(r'\b8 w\b', t), 'size-dropdown stroke width 8pt in content stream')
+# pdf-lib rounds color components to 1 decimal — assert STRUCTURE instead.
+# Solid pen/marker strokes export as perfect-freehand FILLED OUTLINES
+# (m + cubic c/v/y + h + f) since the outline exporter; dashed/wavy keep the
+# stylizeInk centerline (l segments + w widths). B1 dashed = 2.5pt default
+# width; A/C1/C2 solid pen + D solid highlighter = outline paths.
+check(re.search(r'\b2\.5 w\b', t), 'dashed stroke width 2.5pt in content stream (centerline)')
+cubic_ops = len(re.findall(r'\b[cvy]\b', t))
+h_ops = len(re.findall(r'\bh\b', t))
+fill_ops = len(re.findall(r'\bf\b', t))
+check(cubic_ops >= 40, f'outline cubic ops dense (4 solid strokes): {cubic_ops}')
+check(h_ops >= 4, f'outline subpaths closed (one per solid stroke): {h_ops}')
+check(fill_ops >= 4, f'outline fills emitted: {fill_ops}')
 line_ops = len(re.findall(r'\b l\b', t))
 move_ops = len(re.findall(r'\b m\b', t))
-check(line_ops >= 40, f'vector line ops dense (wavy+smooth): {line_ops}')
-check(move_ops >= 5, f'multiple subpaths (dash runs + strokes): {move_ops}')
+check(line_ops >= 40, f'vector line ops dense (wavy+dash): {line_ops}')
+check(move_ops >= 5, f'multiple subpaths (dash runs + outlines): {move_ops}')
+# outline mapping sanity: every path coordinate — AFTER the active CTM — must
+# land inside the page MediaBox (±2pt). Path coords are pre-CTM (the exporter
+# relies on drawSvgPath's scale(1,-1)), so track q/Q/cm like a mini parser.
+mbox = None
+for mm in re.finditer(r'/MediaBox\s*\[\s*(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s*\]', t):
+    mbox = [float(v) for v in mm.groups()]
+check(mbox is not None, 'MediaBox present in export')
+if mbox:
+    x0, y0, x1, y1 = mbox
+    minx = min(x0, x1) - 2; maxx = max(x0, x1) + 2
+    miny = min(y0, y1) - 2; maxy = max(y0, y1) + 2
+    ident = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    def mul(n, o):
+        return (n[0]*o[0]+n[1]*o[2], n[0]*o[1]+n[1]*o[3], n[2]*o[0]+n[3]*o[2],
+                n[2]*o[1]+n[3]*o[3], n[4]*o[0]+n[5]*o[2]+o[4], n[4]*o[1]+n[5]*o[3]+o[5])
+    def apply(m, x, y):
+        return (m[0]*x+m[2]*y+m[4], m[1]*x+m[3]*y+m[5])
+    bad_coord = 0; pairs = 0
+    stack = []
+    ctm = ident
+    cur = None
+    for mm in re.finditer(
+        r'(-?[\d.]+)\s+(-?[\d.]+)\s+(m|l)\b'
+        r'|(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(c)\b'
+        r'|(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(v|y)\b'
+        r'|(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(cm)\b'
+        r'|(q|Q|h|f|S|n)\s*$', t, re.M):
+        g = mm.groups()
+        if g[2]:
+            px, py = apply(ctm, float(g[0]), float(g[1]))
+            if g[2] == 'm':
+                cur = 'open'
+            elif cur:
+                pairs += 1
+                if px < minx or px > maxx or py < miny or py > maxy: bad_coord += 1
+        elif g[9] and cur:
+            for i, j in ((3, 4), (5, 6), (7, 8)):
+                px, py = apply(ctm, float(g[i]), float(g[j]))
+                pairs += 1
+                if px < minx or px > maxx or py < miny or py > maxy: bad_coord += 1
+        elif g[14] and cur:
+            for i, j in ((10, 11), (12, 13)):
+                px, py = apply(ctm, float(g[i]), float(g[j]))
+                pairs += 1
+                if px < minx or px > maxx or py < miny or py > maxy: bad_coord += 1
+        elif g[21]:
+            ctm = mul((float(g[15]), float(g[16]), float(g[17]), float(g[18]), float(g[19]), float(g[20])), ctm)
+        elif g[22] == 'q':
+            stack.append(ctm)
+        elif g[22] == 'Q':
+            ctm = stack.pop() if stack else ident
+        elif g[22] == 'f':
+            cur = None
+    check(bad_coord == 0 and pairs > 50, f'path coords inside MediaBox ({pairs} pts, {bad_coord} out)')
 print(f'EXPORT-PARITY: {ok} pass / {fail} fail')
 sys.exit(1 if fail else 0)
 PYEOF
 [ $? -eq 0 ] && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
+
+# G2: export determinism — same session exports byte-identical PDFs
+EXP2=$($AB eval "(() => (async () => JSON.stringify(await window.__pdfedit.debugExportFull()))())()")
+B64_2=$(j "$EXP2" "d['b64']")
+printf '%s' "$B64" > /tmp/inkexp1.b64; printf '%s' "$B64_2" > /tmp/inkexp2.b64
+SUM1=$(python3 -c "import hashlib,base64; print(hashlib.md5(base64.b64decode(open('/tmp/inkexp1.b64').read())).hexdigest())" 2>/dev/null || echo '?')
+SUM2=$(python3 -c "import hashlib,base64; print(hashlib.md5(base64.b64decode(open('/tmp/inkexp2.b64').read())).hexdigest())" 2>/dev/null || echo '?')
+[ -n "$B64" ] && [ "$SUM1" = "$SUM2" ] && [ "$SUM1" != "?" ] && ok "G2 export deterministic (md5 $SUM1)" || bad "G2 export differs (md5 $SUM1 vs $SUM2, len ${#B64} vs ${#B64_2})"
 
 echo "=== H: session hygiene ==="
 PAGES_ERR=$($AB errors | grep -c "Error" 2>/dev/null || true)

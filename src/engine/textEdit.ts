@@ -53,7 +53,9 @@ function familyFromName(name: string): FontFamilyKey {
   // serif bucket; squashed PDF names like 'LiberationSans' / 'ArialMT' handled
   // with whitespace-tolerant patterns).
   if (/calibri|carlito/.test(n)) return 'calibri';
-  if (/garamond/.test(n)) return 'garamond';
+  // 'garamond' was removed from the shipped font set — legacy documents
+  // embedding EB Garamond/similar degrade to 'times', the closest shipped serif.
+  if (/garamond/.test(n)) return 'times';
   if (/georgia|gelasio|dejavu[\s_-]*serif/.test(n)) return 'georgia';
   if (/times|tinos|liberation[\s_-]*serif/.test(n)) return 'times';
   if (/arial|liberation[\s_-]*sans/.test(n)) return 'arial';

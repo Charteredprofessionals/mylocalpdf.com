@@ -47,6 +47,7 @@ import {
   decodePDFRawStream,
 } from 'pdf-lib';
 import { Encodings, Font as StdFont, FontNames } from '@pdf-lib/standard-fonts';
+import { DecompressionLimitError, assertActualSize, inflateWithCeiling } from './limits';
 
 export interface RedactRect {
   x: number;
@@ -313,6 +314,14 @@ function parseCMap(doc: PDFDocument, stream: PDFStream): { bytesPerCode: number;
   let text = '';
   try {
     const dec = decodePDFRawStream(stream as PDFRawStream).decode();
+    // Post-decode ceiling (tech-debt #18 / audit SEC-B4): the string below is
+    // already capped at 256 KB, but the decoded buffer itself is not, so a
+    // flate bomb in a CMap must stop here instead of flowing further. The
+    // DecompressionLimitError deliberately lands in this catch — unreadable
+    // CMaps degrade to conservative metrics (wider kill boxes: fail-safe for
+    // redaction) — while the sync decode's own allocation remains the residual
+    // risk that only the streaming path (decodeContentStreamWithCeiling) bounds.
+    assertActualSize('CMap stream', dec.length);
     text = latin1(dec, 0, Math.min(dec.length, 262144));
   } catch {
     return { bytesPerCode: 2, vertical: false, codeToCid: null };
@@ -836,6 +845,10 @@ export function executeStream(
   const out = new ByteWriter();
   let lastCopied = 0;
   const operands: Tok[] = [];
+  // SEC-B2: O(1) open-array tracking (the old backward rescan per token was
+  // quadratic on hostile streams) + a hard cap so an unclosed multi-million-
+  // token '[' array aborts the redaction instead of OOM-ing the tab.
+  let arrayDepth = 0;
   const gstack: Array<{ ctm: Mat; st: Partial<TextState> }> = [];
   let ctm: Mat = [...IDENTITY] as Mat;
   let st = freshTextState();
@@ -848,17 +861,22 @@ export function executeStream(
   for (let ti = 0; ti < toks.length; ti++) {
     const tok = toks[ti];
     if (tok.t !== 'op') {
-      // never drop tokens while an array is open — TJ arrays can be long and
-      // losing the open bracket would silently disable the rewrite
-      const inArray = (() => {
-        for (let i = operands.length - 1; i >= 0; i--) {
-          const t = operands[i];
-          if (t.t === 'arr') return t.open;
-        }
-        return false;
-      })();
+      if (tok.t === 'arr') {
+        arrayDepth = Math.max(0, arrayDepth + (tok.open ? 1 : -1));
+      }
       operands.push(tok);
-      if (operands.length > 12 && !inArray) operands.splice(0, operands.length - 12);
+      if (arrayDepth > 0) {
+        // never drop tokens while an array is open — TJ arrays can be long and
+        // losing the open bracket would silently disable the rewrite — but a
+        // hostile never-closed array must fail closed, not exhaust memory
+        if (operands.length > 60_000) {
+          throw new Error(
+            'redact: operand buffer exceeded 60k inside an open array — hostile/degenerate content stream, aborting fail-closed',
+          );
+        }
+      } else if (operands.length > 12) {
+        operands.splice(0, operands.length - 12);
+      }
       continue;
     }
     const op = tok.v;
@@ -1050,13 +1068,22 @@ export function executeStream(
                 const savedTlm = [...st.tlm] as Mat;
                 try {
                   const raw = decodePDFRawStream(obj as PDFRawStream).decode();
+                  // Post-decode ceiling (SEC-B4) — executeStream is fully
+                  // synchronous, so there is no streaming inflate here; the
+                  // cap stops a bomb form from flowing into the recursive
+                  // rewrite. Unlike an ordinary decode failure this is
+                  // RETHROWN, not downgraded to a warning: the stream IS
+                  // decodable, we only refuse its size, and silently skipping
+                  // the form would leave its glyphs unredacted (a leak).
+                  assertActualSize(`form xobject "${name}"`, raw.length);
                   const innerCtm = mul(ctm, mtx);
                   const inner = executeStream(doc, raw, res, rects, stats, depth + 1);
                   if (inner !== raw) {
                     // write the form stream back through its ref (or inline dict)
                     void replaceStream(doc, obj as PDFRawStream, inner);
                   }
-                } catch {
+                } catch (error) {
+                  if (error instanceof DecompressionLimitError) throw error; // fail closed — the page-level catch records it
                   stats.warnings.push(`form xobject "${name}" could not be processed`);
                 }
                 st.tm = savedTm;
@@ -1186,6 +1213,48 @@ function rectHitsAny(rects: RedactRect[], r: RedactRect): boolean {
 }
 
 /**
+ * Decode a page content stream under the decompression ceilings (tech-debt #18
+ * / audit SEC-B4). FlateDecode-only streams take the streaming inflate first:
+ * it refuses MID-FLIGHT once the expansion crosses the ceiling, so a lying
+ * /Length can never materialize the bomb in full. Any other filter — or a
+ * browser without DecompressionStream — keeps the original sync decode,
+ * capped post-decode so oversized buffers never reach the tokenizer.
+ */
+async function decodeContentStreamWithCeiling(stream: PDFRawStream): Promise<Uint8Array> {
+  const filter = stream.dict.lookup(PDFName.of('Filter'));
+  let flateOnly = false;
+  if (filter instanceof PDFName) {
+    flateOnly = filter.asString() === '/FlateDecode';
+  } else if (filter instanceof PDFArray && filter.size() === 1) {
+    const first = filter.lookup(0);
+    flateOnly = first instanceof PDFName && first.asString() === '/FlateDecode';
+  }
+  if (flateOnly) {
+    try {
+      const inflated = await inflateWithCeiling(stream.contents);
+      if (inflated) {
+        // Belt-and-braces: the streaming loop already caps its running total;
+        // this only guards a future caller passing a larger custom ceiling.
+        assertActualSize('page content stream', inflated.length);
+        return inflated;
+      }
+    } catch (error) {
+      if (error instanceof DecompressionLimitError) throw error; // bomb — fail the page (page-level catch records it)
+      // Corrupt flate payload: fall through to the sync decode so the failure
+      // mode (and its message) matches the pre-ceiling behavior exactly —
+      // that is what keeps legitimate files byte-for-byte on the old path.
+    }
+  }
+  const dec = decodePDFRawStream(stream).decode();
+  // Post-decode cap for non-flate filters and the no-DecompressionStream
+  // fallback: an oversized buffer must not reach executeStream's tokenizer and
+  // rewrite machinery. Honest limitation of the sync path (audit SEC-B4): the
+  // decode's own allocation spike is bounded only by the streaming path above.
+  assertActualSize('page content stream', dec.length);
+  return dec;
+}
+
+/**
  * Apply true redaction: remove every glyph/annotation/widget under the given
  * rects (page user space) from the document. Throws if a page cannot be
  * processed (fail-closed — a black box alone would silently leak text).
@@ -1221,7 +1290,7 @@ export async function applyTrueRedaction(
       stats.pagesProcessed++;
 
       for (const stream of streams) {
-        const dec = decodePDFRawStream(stream).decode();
+        const dec = await decodeContentStreamWithCeiling(stream);
         stats.bytesBefore += dec.length;
         const out = executeStream(doc, dec, resources, rects, stats, 0);
         if (out !== dec) {

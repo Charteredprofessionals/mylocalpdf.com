@@ -23,6 +23,8 @@ export async function savePdfNow(): Promise<void> {
       watermark: s.watermark ?? undefined,
       headerFooter: s.headerFooter ?? undefined,
       flattenForms: s.flattenForms,
+      flattenAnnotations: s.flattenAnnotations,
+      imageReplacements: s.imageReplacements,
     });
     const base = s.fileName.replace(/\.pdf$/i, '') || 'document';
     triggerAutoDownload(`${base}-edited.pdf`, bytes as unknown as BlobPart, 'application/pdf');

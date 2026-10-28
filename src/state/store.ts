@@ -24,9 +24,11 @@ import {
   type EditorPrefs,
 } from '@/engine/storage';
 import { eraseInkPass } from '@/engine/ink';
+import { invalidateImageAnalysis, newReplacementId, type ImageReplacement } from '@/engine/imageReplace';
 import { clearRenderCache, loadDocument, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import { cropFromMargins, effectiveDims } from '@/engine/geometry';
 import { convertFileToPdfBytes, routeForFileName } from '@/engine/convert';
+import { isSafeLinkUrl } from '@/engine/sanitize';
 import type {
   AnyAnnotation,
   BackgroundTask,
@@ -46,6 +48,7 @@ import type {
   WatermarkConfig,
   WorkflowSection,
 } from './types';
+import { STAMP_PRESETS } from './types';
 
 /** Distributive Omit — keeps the annotation union intact for addAnnotation. */
 type NewAnnotation<T> = T extends AnyAnnotation ? Omit<T, 'id'> & { id?: string } : never;
@@ -88,6 +91,9 @@ export interface ToolDefaults {
   drawingStrokeWidth: number;
   drawingStyle: 'solid' | 'dashed' | 'wavy';
   eraserSize: number;
+  /** Content eraser (raster/pixel eraser) brush diameter — distinct from
+   *  eraserSize, which is the ink-stroke eraser size. */
+  eraserBrush: number;
   highlightColor: string;
   markupColor: string;
   whiteoutColor: string; // Whiteout tool cover color
@@ -148,6 +154,12 @@ export interface AppState {
   bates: BatesNumberConfig | null;
   headerFooter: HeaderFooterConfig | null;
   flattenForms: boolean;
+  /** Task 25: flatten the source file's own /Annot objects into page content on export. */
+  flattenAnnotations: boolean;
+  /** Task 26: in-place image XObject replacements, applied at export. */
+  imageReplacements: ImageReplacement[];
+  /** Currently selected embedded image (Properties panel shows the replace card). */
+  selectedImage: { pageIndex: number; imageName: string } | null;
 
   // encrypted-source open flow (Unlock)
   passwordGate: { fileName: string; bytes: Uint8Array; size: number } | null;
@@ -204,6 +216,7 @@ const initialState: AppState = {
     drawingStrokeWidth: 2.5,
     drawingStyle: 'solid',
     eraserSize: 16,
+    eraserBrush: 24,
     highlightColor: '#fde047',
     markupColor: '#ef4444',
     whiteoutColor: '#ffffff',
@@ -225,6 +238,13 @@ const initialState: AppState = {
   bates: null,
   headerFooter: null,
   flattenForms: false,
+  // Acrobat-style: baked-in by default so saved files carry no interactive
+  // markup overlays (user request: "text is not flattened in original pdf as
+  // we saved pdf")
+  flattenAnnotations: true,
+
+  imageReplacements: [],
+  selectedImage: null,
 
   passwordGate: null,
 
@@ -252,6 +272,8 @@ interface PersistedState {
   bates: BatesNumberConfig | null;
   headerFooter: HeaderFooterConfig | null;
   flattenForms: boolean;
+  flattenAnnotations: boolean;
+  imageReplacements: ImageReplacement[];
   activeSection: WorkflowSection;
   ocrLanguage: string;
 }
@@ -275,6 +297,8 @@ function partializeState(s: AppState): PersistedState {
     bates: s.bates,
     headerFooter: s.headerFooter,
     flattenForms: s.flattenForms,
+    flattenAnnotations: s.flattenAnnotations,
+    imageReplacements: s.imageReplacements,
     activeSection: s.activeSection,
     ocrLanguage: s.ocrLanguage,
   };
@@ -354,6 +378,110 @@ const readyPromise = new Promise<void>((resolve) => {
   resolveReady = resolve;
 });
 
+/**
+ * Schema migration for restored annotations (additive-field safety net).
+ * Older builds persisted annotations before newer fields existed (e.g. callout
+ * fillColor/borderWidth). Zustand's migrate is pass-through, so restored
+ * objects can carry `undefined` for fields that are typed as required — which
+ * made color inputs flip uncontrolled→controlled (React warning) and fed
+ * `undefined` into exporter drawing calls. Fill every known-per-type field
+ * with the same defaults the creation code uses; defined values are untouched.
+ */
+/** Valid text font ids (FontFamilyKey) — restored sessions are coerced to these (SEC-A5). */
+const FONT_KEYS: readonly string[] = [
+  'calibri', 'arial', 'helvetica', 'verdana', 'times', 'georgia',
+  'inter', 'serif', 'mono', 'cursive',
+];
+
+function normalizeAnnotations(list: AnyAnnotation[]): AnyAnnotation[] {
+  return list.map((a): AnyAnnotation => {
+    switch (a.type) {
+      case 'callout':
+        return {
+          ...a,
+          text: a.text ?? '',
+          fontSize: a.fontSize ?? 14,
+          textColor: a.textColor ?? '#111111',
+          fillColor: a.fillColor ?? '#fef9c3',
+          strokeColor: a.strokeColor ?? '#ca8a04',
+          borderWidth: a.borderWidth ?? 1.5,
+        };
+      case 'stamp': {
+        const preset = STAMP_PRESETS.find((p) => p.id === (a.preset ?? 'approved')) ?? STAMP_PRESETS[0];
+        return {
+          ...a,
+          preset: a.preset ?? 'approved',
+          color: a.color ?? preset.color,
+          bg: a.bg ?? '#ffffff',
+          fontSize: a.fontSize ?? 14,
+          includeDate: a.includeDate ?? false,
+          dateText: a.dateText ?? '',
+        };
+      }
+      case 'markup':
+        return { ...a, color: a.color ?? '#ef4444', thickness: a.thickness ?? 2, lines: a.lines ?? [] };
+      case 'draw':
+        // style is enum-validated: junk from a tampered session must not reach
+        // the ink exporter's style switch (SEC-A5)
+        return { ...a, color: a.color ?? '#facc15', strokeWidth: a.strokeWidth ?? 2.5, style: a.style === 'dashed' || a.style === 'wavy' ? a.style : 'solid', points: a.points ?? [] };
+      case 'eraser':
+        // raster/pixel eraser stroke — restored old-schema sessions must not
+        // feed undefined into the renderer/exporter
+        return {
+          ...a,
+          points: a.points ?? [],
+          strokeWidth: a.strokeWidth ?? 24,
+          created: a.created ?? 0,
+          _v: a._v ?? 1,
+        };
+      case 'text':
+        return {
+          ...a,
+          text: a.text ?? '',
+          // Legacy migration: 'garamond' was removed from the font set — coerce
+          // restored out-of-union values to 'times' (closest shipped serif).
+          // Any other value outside the font registry coerces to 'inter'
+          // (SEC-A5: an unknown family would throw at export font lookup).
+          fontFamily: (a.fontFamily as string) === 'garamond'
+            ? 'times'
+            : FONT_KEYS.includes(a.fontFamily as string) ? a.fontFamily : 'inter',
+          fontSize: a.fontSize ?? 14,
+          color: a.color ?? '#111111',
+          bold: a.bold ?? false,
+          italic: a.italic ?? false,
+          align: a.align ?? 'left',
+        };
+      case 'shape': {
+        const restored = {
+          ...a,
+          strokeColor: a.strokeColor ?? '#2563eb',
+          strokeWidth: a.strokeWidth ?? 2,
+          fillColor: a.fillColor ?? 'transparent',
+          opacity: a.opacity ?? 1,
+          dashed: a.dashed ?? false,
+          points: a.points ?? [],
+        };
+        // revision clouds: bump-density knob (legacy sessions restore as 1 = auto)
+        if (a.shape === 'cloud') restored.bumpDensity = a.bumpDensity ?? 1;
+        return restored;
+      }
+      case 'whiteout':
+        return { ...a, fill: a.fill ?? '#ffffff', redact: a.redact ?? false };
+      case 'link':
+        // SEC-B5: re-validate at the trust boundary — a tampered IndexedDB
+        // session must not hold a javascript:/data: URL even though every
+        // sink re-checks before use.
+        return { ...a, url: isSafeLinkUrl(a.url ?? '') ? a.url : '' };
+      case 'formfield':
+        return { ...a, name: a.name ?? '', fieldType: a.fieldType ?? 'text', value: a.value ?? '' };
+      case 'sticky':
+        return { ...a, text: a.text ?? '', color: a.color ?? '#fde68a' };
+      default:
+        return a;
+    }
+  });
+}
+
 /** Reload the persisted document (pdfDoc is not serializable) after hydration. */
 async function rehydrateDocument(): Promise<void> {
   const s = state;
@@ -362,13 +490,14 @@ async function rehydrateDocument(): Promise<void> {
     const { pdfDoc } = await loadDocument(s.fileBytes);
     if (state.pdfDoc) return; // user opened another file meanwhile
     const restoredPages: PageInfo[] = s.pages.map((p, i) => ({ ...p, index: i }));
-    history = new HistoryManager({ annotations: s.annotations, pages: restoredPages });
+    const restoredAnnotations = normalizeAnnotations(s.annotations);
+    history = new HistoryManager({ annotations: restoredAnnotations, pages: restoredPages });
     dirtySinceAutosave = false;
     set({
       fileName: s.fileName || 'document.pdf',
       pdfDoc,
       pages: restoredPages,
-      annotations: s.annotations,
+      annotations: restoredAnnotations,
       currentPageIndex: Math.min(s.currentPageIndex, restoredPages.length - 1),
       docLoaded: true,
       activeSection: 'view',
@@ -614,7 +743,8 @@ export const store = {
 
   select(id: string | null) {
     const ann = id ? state.annotations.find((a) => a.id === id) : null;
-    set({ selectedAnnotationId: id, propertiesOpen: !!ann });
+    // annotation selection supersedes the embedded-image card (Task 26)
+    set({ selectedAnnotationId: id, propertiesOpen: !!ann, selectedImage: null });
   },
 
   /** Select WITHOUT toggling the properties sidebar. Used by the cover tools
@@ -622,7 +752,7 @@ export const store = {
    * document sideways under the pointer mid-draw — placement work must not
    * move the canvas. Handles still appear; double-click opens Properties. */
   selectSilent(id: string | null) {
-    set({ selectedAnnotationId: id });
+    set({ selectedAnnotationId: id, selectedImage: null });
   },
 
   // ---- document lifecycle ----
@@ -630,6 +760,7 @@ export const store = {
   /** Internal: load bytes into the editor (assumes decryptable/known doc). */
   async openBytes(bytes: Uint8Array, fileName: string, size: number, password?: string): Promise<void> {
     await store.ready; // hydration must land first — a late session restore must not clobber this doc
+    invalidateImageAnalysis(); // Task 26: drop any cached XObject analysis for the previous file
     const { pdfDoc, pages } = await loadDocument(bytes, undefined, password);
     history = new HistoryManager({ annotations: [], pages });
     dirtySinceAutosave = false; // fresh baseline — autosave only after first edit
@@ -646,6 +777,8 @@ export const store = {
       canUndo: false,
       canRedo: false,
       selectedAnnotationId: null,
+      imageReplacements: [],
+      selectedImage: null,
       recovery: null,
       passwordGate: null,
       recentFiles: addRecentFile(fileName, size),
@@ -1103,6 +1236,35 @@ export const store = {
 
   setFlattenForms(flattenForms: boolean) {
     set({ flattenForms });
+  },
+
+  setFlattenAnnotations(flattenAnnotations: boolean) {
+    set({ flattenAnnotations });
+    logAction('flatten-annotations', flattenAnnotations ? 'on' : 'off');
+  },
+
+  // ---- image XObject replacement (Task 26) ----
+
+  addImageReplacement(rep: Omit<ImageReplacement, 'id'>): void {
+    const id = newReplacementId();
+    const cur = store.getSnapshot().imageReplacements;
+    set({
+      imageReplacements: [
+        ...cur.filter((x) => !(x.pageIndex === rep.pageIndex && x.imageName === rep.imageName)),
+        { ...rep, id },
+      ],
+    });
+    logAction('image-replace', `p${rep.pageIndex}/${rep.imageName}`, rep.fileName);
+  },
+
+  removeImageReplacement(id: string): void {
+    set({ imageReplacements: store.getSnapshot().imageReplacements.filter((x) => x.id !== id) });
+    logAction('image-replace-reset', id);
+  },
+
+  selectImage(selectedImage: { pageIndex: number; imageName: string } | null): void {
+    // opening the panel mirrors store.select() behavior for annotations
+    set({ selectedImage, propertiesOpen: !!selectedImage });
   },
 
   // ---- crop ----

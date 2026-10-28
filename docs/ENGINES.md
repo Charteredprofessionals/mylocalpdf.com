@@ -1,4 +1,4 @@
-# Reference Engines — PdfEditor v3.1.0
+# Reference Engines — PdfEditor v3.3.0
 
 This document describes the **real processing engines** behind OCR and format conversion. These are not stubs: each engine parses input bytes, does actual recognition/transformation, and produces verifiable output files. All engines run **fully client-side** (WASM/JS in the tab) — no server round-trip.
 
@@ -106,7 +106,11 @@ renderDocxModelToPdf(model) → Promise<Uint8Array>   // paginated PDF
 
 - **Parses** (not regex-scrapes): document body XML → styled runs (rFonts, sz, b/i/u, color, highlight), numbering, tables (with cell shading + borders + spans), embedded images (rels + media), page setup (size/margins/orientation), headers/footers basics.
 - **Paginates** with a real line-breaking layout engine: width-aware wrapping, paragraph spacing, keep rules, then renders via pdf-lib with font mapping to the embedded metric-clone set.
-- **Limits**: SmartArt, charts and OMML equations are skipped (documented in `IMPLEMENTATION_STATUS.md` §7).
+- **Rich content (Task 28)**:
+  - `docxChart.ts` — parses `c:chart`/`chartSpace` XML (bar/column/line/pie families) and re-draws the plot as HONEST vector pdf-lib graphics inside the reserved extent box (`drawChartVector`); axes + labels + series colors preserved.
+  - `docxOmml.ts` — `linearizeOmml()` converts OMML equation trees to readable inline text (fractions `a/b`, superscripts `x²`, radicals `√(...)`); imperfect math layout, but the content is no longer dropped.
+  - `docxSmartArt.ts` — extracts SmartArt diagram node texts (`extractSmartArtNodeTexts`) and draws labeled node boxes (`drawSmartArtVector`, `smartArtMinHeight` grows the node stack when needed).
+- **Limits**: further exotic OOXML (themes, text effects, anchored floating objects) is still skipped (documented in `IMPLEMENTATION_STATUS.md` §7).
 
 ### 2.4 PDF/A preflight (`preflight.ts`)
 
@@ -155,4 +159,30 @@ await window.__pdfedit.debugDocxToPdf();   // DOCX → PDF
 await window.__pdfedit.debugPreflight();   // PDF/A report → window.__pdfeditPreflight
 await window.__pdfedit.debugPageText(n);   // extracted text of page n
 await window.__pdfedit.debugExportFull();  // base64 of the exported PDF
+await window.__pdfedit.debugRasterize('bw'); // Compress image-PDF pipeline ('color'|'gray'|'bw'), base64 out
 ```
+
+---
+
+## 5. Annotation ink, geometry & rasterize (Task 28)
+
+### 5.1 Ink (`ink.ts` + `perfect-freehand`)
+- Solid Pen/Marker strokes render as filled variable-width outlines: `inkOutlinePath(points, options)` runs `perfect-freehand`'s `getStroke()` and returns bbox-relative SVG path data (`M` + quadratic midpoint pairs + `Z`). Pen: `thinning 0.45`, velocity-based `simulatePressure`, round caps. Marker: `thinning 0`, butt caps, no pressure.
+- The annotation schema still stores raw sampled points — stylization happens at render time, so undo/restore/export never see pre-baked geometry.
+- `stylizeInk()` (Chaikin-smoothed centerline) is unchanged and remains the pipeline for dashed/wavy ink styles, the eraser hit-test (`distToPath`) and the PDF exporter's stroke ops.
+
+### 5.2 Revision cloud geometry (`geometry.ts`)
+- `buildCloudArcs(vertices, bumpDensity = 1)` derives the closed bump ring from the polygon vertices (per-edge bump radius `clamp((len/6)/density, band)` with the 6–20 pt band SCALED by `1/density`, arcs bulging toward the centroid); each bump is two cubic Beziers split at the apex (≤0.009 pt error vs the true arc). `bumpDensity` (0.5–2.5, default 1) is the Task 29 denser/looser knob: dividing the target size AND scaling the clamp band keeps the effect consistent at every edge length; 1 reproduces the original sizing bit-exactly.
+- `cloudPathData(vertices, origin, bumpDensity)` emits the SVG `d` string; the SAME display-space deltas feed pdf-lib `drawSvgPath` at export (y-down frame shared by SVG and the exporter's `scale(1,-1)` convention). `rotation > 0` falls back to the straight border polygon (see IMPLEMENTATION_STATUS §7). Legacy annotations without the field restore as 1.0 via `normalizeAnnotations`.
+
+### 5.3 Rasterize color modes (`pdfExporter.rasterizeToPdfBytes`)
+- `mode: 'color'` (default) embeds per-page JPEGs as before.
+- `mode: 'gray'` / `'bw'` render raw pixels (`pdfRenderer.renderPageToImageData`), luma-convert (BT.601), and embed as **DeviceGray** XObjects: 8-bit samples or 1-bit MSB-packed rows (Otsu threshold), Flate-compressed via the browser's native `CompressionStream('deflate')` (raw-sample fallback where unsupported).
+- Registered with `page.node.setXObject(PDFName.of(name), ref)` — NEVER `newXObject()`, which uniquifies the tag and leaves the `/Do` op dangling (caught by `e2e_compress_toolbar.sh`).
+
+## 6. Export active-content sanitizer (`exportSanitize.ts`, Task 29)
+
+- `sanitizePageActiveContent(doc, pageNode)` runs on EVERY page that enters an output document via `copyPages` — in `exportModifiedPdf` (before flatten + editor drawing), `mergePdfBytes` and `extractPagesBytes`. Rationale: `copyPages` deep-copies all page-reachable objects, so a hostile input PDF's annotation `/A` actions (`/JavaScript`, `/Launch`, any-scheme `/URI`), `/AA` triggers and media annots would otherwise ride into the saved file; the editor's own annotations were always allowlist-gated, source annotations were not (audit SEC-B1).
+- Policy (fail-closed): page+annot `/AA` deleted; `/A` kept ONLY for `/URI` actions whose URI passes `isSafeLinkUrl` (http(s)/mailto) with `/Next` chains stripped; all other `/A` deleted; `/FileAttachment` `/Movie` `/RichMedia` `/Screen` `/Sound` annots removed; malformed entries dropped. Internal `/Dest` links untouched.
+- Strip counts land in the audit log (`sanitize-actions … defused:N`). `PDFName.asString()` keeps the leading `/` — subtype comparisons must normalize (same gotcha as `flatten.ts`).
+- Related hardening in the same pass: redaction executor O(1) array-depth tracking + 60k fail-closed cap (SEC-B2), OCR-lang CDN allowlist (SEC-A1), session-restore enum/URL coercion (SEC-A5/B5). Open items: tech-debt #18/#19.

@@ -1,0 +1,118 @@
+// Exported-file verifier for Tasks 25/26 browser E2E.
+// Usage: bun scripts/parse_export_check.ts <file.pdf> <mode> [args...]
+// Modes:
+//   flattened            — no non-Link /Annots remain; FreeText + field text extractable; AP paint op present
+//   annots-kept          — Square/FreeText annotations still present as objects
+//   image-swap <W> <H>   — the page's single image XObject now has Width/Height == W/H, filter DCTDecode
+import { PDFDocument, PDFName, PDFDict, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { readFileSync } from 'fs';
+
+let failures = 0;
+function check(name: string, cond: boolean, detail?: string) {
+  if (cond) console.log(`PASS ${name}`);
+  else {
+    failures++;
+    console.log(`FAIL ${name}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+
+const [, , file, mode, ...args] = process.argv;
+const bytes = new Uint8Array(readFileSync(file));
+
+function bytesIncludesHex(hay: Uint8Array, hex: string): boolean {
+  const needle: number[] = [];
+  for (let i = 0; i < hex.length; i += 2) needle.push(parseInt(hex.slice(i, i + 2), 16));
+  // the AP may be flate-compressed inside the file; fall back to scanning the
+  // inflated content streams via pdf-lib
+  for (let i = 0; i <= hay.length - needle.length; i++) {
+    let hit = true;
+    for (let k = 0; k < needle.length; k++) if (hay[i + k] !== needle[k]) { hit = false; break; }
+    if (hit) return true;
+  }
+  return false;
+}
+
+async function pageAnnotations(): Promise<Array<{ subtype: string }>> {
+  const doc = await getDocument({ data: bytes.slice(), isEvalSupported: false, useSystemFonts: false }).promise;
+  const page = await doc.getPage(1);
+  const annots = await page.getAnnotations();
+  return annots.map((a: { subtype?: string }) => ({ subtype: a.subtype ?? '' }));
+}
+
+async function pageText(): Promise<string> {
+  const doc = await getDocument({ data: bytes.slice(), isEvalSupported: false, useSystemFonts: false }).promise;
+  const page = await doc.getPage(1);
+  const tc = await page.getTextContent();
+  const text = tc.items.map((it: { str?: string }) => it.str ?? '').join(' ');
+  return text;
+}
+
+async function pdfLibContentAndXObj(): Promise<{ content: string; forms: string[]; image: { w: number; h: number; filter: string } | null }> {
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const page = doc.getPage(0);
+  let content = '';
+  const contents = doc.context.lookup(page.node.get(PDFName.of('Contents')) as never);
+  const readStream = (s: unknown): string => {
+    if (s instanceof PDFRawStream) return new TextDecoder().decode(decodePDFRawStream(s).decode());
+    const g = (s as { getContents?: () => Uint8Array })?.getContents;
+    return typeof g === 'function' ? new TextDecoder().decode(g.call(s)) : '';
+  };
+  if (contents instanceof PDFRawStream) content = readStream(contents);
+  else if (contents && typeof (contents as { size?: () => number }).size === 'function') {
+    const arr = contents as unknown as { size: () => number; get: (i: number) => unknown };
+    for (let i = 0; i < arr.size(); i++) content += readStream(doc.context.lookup(arr.get(i) as never));
+  } else if (contents) content = readStream(contents);
+
+  const forms: string[] = [];
+  let image: { w: number; h: number; filter: string } | null = null;
+  const res = doc.context.lookup(page.node.get(PDFName.of('Resources')) as never) as PDFDict | undefined;
+  if (res) {
+    const xobj = doc.context.lookup(res.get(PDFName.of('XObject')) as never);
+    if (xobj instanceof PDFDict) {
+      for (const [, v] of xobj.asMap().entries()) {
+        const st = doc.context.lookup(v as never);
+        if (!(st instanceof PDFRawStream)) continue;
+        try { forms.push(new TextDecoder().decode(decodePDFRawStream(st).decode())); } catch { /* skip */ }
+        const sub = st.dict.get(PDFName.of('Subtype'));
+        if (sub && String(sub) !== '/Image') continue;
+        const w = (st.dict.get(PDFName.of('Width')) as { asNumber: () => number }).asNumber();
+        const h = (st.dict.get(PDFName.of('Height')) as { asNumber: () => number }).asNumber();
+        const f = st.dict.get(PDFName.of('Filter'));
+        image = { w, h, filter: f ? String(f) : '' };
+        break;
+      }
+    }
+  }
+  return { content, forms, image };
+}
+
+if (mode === 'flattened') {
+  const annots = await pageAnnotations();
+  const nonLink = annots.filter((a) => a.subtype !== 'Link');
+  check('no non-Link /Annots remain', nonLink.length === 0, JSON.stringify(annots));
+  const text = await pageText();
+  check('FreeText appearance text extractable', text.includes('FLATTENED FREETEXT'), text.slice(0, 120));
+  const { content, forms } = await pdfLibContentAndXObj();
+  check('AP paint op in content stream', /\/FzFlat\d+ Do/.test(content));
+  // field value is baked into the painted widget AP as a hex literal
+  // (<4649...> = "FIELDVALUE42") — pdf.js getTextContent does not descend into
+  // this particular XObject, so assert on the decoded stream bytes instead
+  check('form field value baked into appearance stream', forms.some((f) => f.includes('4649454C4456414C55453432')));
+} else if (mode === 'annots-kept') {
+  const annots = await pageAnnotations();
+  const markup = annots.filter((a) => a.subtype === 'Square' || a.subtype === 'FreeText');
+  check('Square/FreeText kept as objects', markup.length >= 2, JSON.stringify(annots));
+} else if (mode === 'image-swap') {
+  const [w, h] = args.map(Number);
+  const { image } = await pdfLibContentAndXObj();
+  check('image XObject present', !!image, JSON.stringify(image));
+  check(`new dims ${w}x${h}`, image?.w === w && image?.h === h, JSON.stringify(image));
+  check('still DCTDecode', image?.filter === '/DCTDecode', JSON.stringify(image));
+} else {
+  console.log(`FAIL unknown mode ${mode}`);
+  failures++;
+}
+
+console.log(failures === 0 ? 'EXPORT-CHECK: PASS' : `EXPORT-CHECK: ${failures} FAILURES`);
+process.exit(failures === 0 ? 0 : 1);

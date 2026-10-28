@@ -22,7 +22,7 @@
 ## Hard rules (violations have broken the app before)
 
 1. **Never add a server-side data path.** No fetch to own API, no DB, no server actions for app logic. All PDF work stays client-side (ADR-0001).
-2. **Never remove or rename `window.__pdfedit` debug hooks** (`src/components/pdfedit/debugHook.ts`) — all 6 E2E suites depend on them.
+2. **Never remove or rename `window.__pdfedit` debug hooks** (`src/components/pdfedit/debugHook.ts`) — all E2E suites depend on them (17-member contract, statically asserted by `scripts/verify.sh` step 3).
 3. **One commit = one undo step.** All state mutations that should be undoable go through `commit()` in `src/state/store.ts:226`. Never mutate `state.annotations`/`state.pages` directly outside it.
 4. **PageIndex vs originalIndex**: `pageIndex` = current position (changes on reorder/delete); `originalIndex` = immutable source page (export mapping). Never conflate (see data-model.md).
 5. **Display space is top-left origin, y-down, 72 dpi** for annotations/crops; PDF user space is bottom-left, y-up. All conversions go through `src/engine/geometry.ts` helpers.

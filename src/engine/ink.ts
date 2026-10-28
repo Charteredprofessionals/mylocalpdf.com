@@ -8,6 +8,17 @@
 // Also hosts the eraser geometry: stroke-level erase with polyline splitting,
 // so dragging the eraser through the middle of a stroke leaves two surviving
 // runs (like Drawboard's eraser on ink) instead of deleting the whole stroke.
+//
+// Pen/Marker rendering upgrade: solid pen + highlighter strokes render through
+// perfect-freehand (inkOutlinePath) as filled variable-width outlines. The raw
+// annotation points stay the stored source of truth; stylizeInk remains the
+// geometry source for dashed/wavy styles and the degenerate single-point case.
+// The PDF exporter draws the SAME filled outline for solid strokes (via
+// inkOutlinePoints), so export parity is outline-true; only dashed/wavy and
+// 1-point strokes still export through the stylizeInk centerline.
+
+import { getStroke } from 'perfect-freehand';
+import type { StrokeOptions, Vec2 } from 'perfect-freehand';
 
 import type { InkStyle } from '@/state/types';
 
@@ -127,6 +138,110 @@ export function stylizeInk(points: Pt[], style: InkStyle | undefined, strokeWidt
   if (eff === 'wavy') return { polyline: wavify(smooth, strokeWidth), segments: [] };
   if (eff === 'dashed') return { polyline: [], segments: dashify(smooth, strokeWidth) };
   return { polyline: smooth, segments: [] };
+}
+
+// ---------------------------------------------------------------------------
+// Perfect-freehand outlines — the polished render path for Pen + Marker ink.
+//
+// The stored annotation points remain the single source of truth (data model
+// unchanged); at render time they are run through getStroke() to produce a
+// filled variable-width outline, converted to an SVG path with the canonical
+// getSvgPathFromStroke pattern (M + quadratic midpoint pairs + Z). The PDF
+// exporter keeps drawing the stylized centerline from stylizeInk, so export
+// parity is centerline-based for now.
+// ---------------------------------------------------------------------------
+
+/** Pen ink: round caps, velocity-simulated pressure, moderate taper thinning. */
+export function penStrokeOptions(size: number): StrokeOptions {
+  return {
+    size,
+    thinning: 0.45,
+    smoothing: 0.5,
+    streamline: 0.5,
+    simulatePressure: true,
+    last: true,
+  };
+}
+
+/** Marker/highlighter ink: constant width, flat (butt) caps, no tapering. */
+export function markerStrokeOptions(size: number): StrokeOptions {
+  return {
+    size,
+    thinning: 0,
+    smoothing: 0.5,
+    streamline: 0.5,
+    simulatePressure: false,
+    start: { cap: false },
+    end: { cap: false },
+    last: true,
+  };
+}
+
+/** Canonical perfect-freehand → SVG path conversion (quadratic midpoint pairs). */
+export function getSvgPathFromStroke(stroke: Vec2[]): string {
+  if (stroke.length === 0) return '';
+  const r2 = (n: number): number => Math.round(n * 100) / 100;
+  const parts: Array<string | number> = ['M', r2(stroke[0][0]), r2(stroke[0][1]), 'Q'];
+  for (let i = 0; i < stroke.length; i++) {
+    const [x0, y0] = stroke[i];
+    const [x1, y1] = stroke[(i + 1) % stroke.length];
+    parts.push(r2(x0), r2(y0), r2((x0 + x1) / 2), r2((y0 + y1) / 2));
+  }
+  parts.push('Z');
+  return parts.join(' ');
+}
+
+export interface InkOutlinePath {
+  /** Filled-outline path data (M/Q pairs + Z), relative to the outline bbox origin. */
+  d: string;
+  /** Outline bounding box in annotation (page) space — includes the half-width bulge. */
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+/**
+ * Raw perfect-freehand contour for a captured stroke — the exporter-facing
+ * twin of inkOutlinePath. Returns the untransformed outline polygon (stored/
+ * display space, y-down) so the exporter can map each vertex to PDF user
+ * space itself (per-vertex mapping survives page /Rotate, which bbox-relative
+ * path deltas cannot). Returns null for degenerate inputs (fewer than 2
+ * points, or a collapsed outline) so callers can fall back to the classic
+ * stylizeInk centerline. Must be called with the SAME options the canvas
+ * renderer uses (penStrokeOptions / markerStrokeOptions) — parity by
+ * construction depends on it.
+ */
+export function inkOutlinePoints(points: Pt[], options: StrokeOptions): Vec2[] | null {
+  if (points.length < 2) return null;
+  const outline = getStroke(points, options);
+  if (outline.length < 3) return null;
+  return outline;
+}
+
+/**
+ * Build the perfect-freehand filled outline for a captured stroke and convert
+ * it to an SVG path (coordinates relative to the outline's own bbox so callers
+ * can lay it out like any other annotation geometry). Returns null for
+ * degenerate inputs (fewer than 2 points, or a collapsed outline) so callers
+ * can fall back to the classic stylizeInk polyline rendering.
+ */
+export function inkOutlinePath(points: Pt[], options: StrokeOptions): InkOutlinePath | null {
+  if (points.length < 2) return null;
+  const outline = getStroke(points, options);
+  if (outline.length < 3) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of outline) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const d = getSvgPathFromStroke(outline.map(([x, y]): Vec2 => [x - minX, y - minY]));
+  return { d, minX, minY, maxX, maxY };
 }
 
 /** Squared distance from p to segment ab (avoids a sqrt per candidate). */

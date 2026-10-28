@@ -4,7 +4,7 @@
 // engine pipeline and live state inspection from the Bug & Crash Capture tab.
 
 import { store } from '@/state/store';
-import { exportModifiedPdf } from '@/engine/pdfExporter';
+import { exportModifiedPdf, rasterizeToPdfBytes, type RasterizeColorMode } from '@/engine/pdfExporter';
 import { getLogs } from '@/engine/audit';
 
 export function installDebugHook() {
@@ -36,6 +36,8 @@ export function installDebugHook() {
         watermark: s.watermark ?? undefined,
         headerFooter: s.headerFooter ?? undefined,
         flattenForms: s.flattenForms,
+        flattenAnnotations: s.flattenAnnotations,
+        imageReplacements: s.imageReplacements,
       });
       let bin = '';
       const chunk = 0x8000;
@@ -45,6 +47,18 @@ export function installDebugHook() {
       // b64 must be REAL base64 (btoa of the latin1 string) — the docstring
       // promises base64 and E2E consumers feed it straight into atob()
       return { size: bytes.length, b64: btoa(bin), crop: s.pages.some((p) => p.crop), hf: !!s.headerFooter };
+    },
+    /** Compress-pipeline E2E: rasterize the open file with a given color mode, return base64. */
+    debugRasterize: async (mode: RasterizeColorMode, dpi = 72) => {
+      const s = store.getSnapshot();
+      if (!s.pdfDoc) return { error: 'no document open' };
+      const bytes = await rasterizeToPdfBytes(s.pdfDoc, s.pages, { dpi, jpegQuality: 0.62, mode });
+      let bin = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      return { size: bytes.length, b64: btoa(bin), mode, pages: s.pages.length };
     },
     /** Export, then round-trip through pdf.js: page-1 text + cropbox. */
     debugVerifyExport: async () => {
@@ -58,6 +72,8 @@ export function installDebugHook() {
         watermark: s.watermark ?? undefined,
         headerFooter: s.headerFooter ?? undefined,
         flattenForms: s.flattenForms,
+        flattenAnnotations: s.flattenAnnotations,
+        imageReplacements: s.imageReplacements,
       });
       const { loadDocument, extractPageText } = await import('@/engine/pdfRenderer');
       const { pdfDoc, pages } = await loadDocument(bytes);
@@ -147,7 +163,7 @@ export function installDebugHook() {
         .filter((a): a is Extract<typeof a, { type: 'markup' }> => a.type === 'markup')
         .map((a) => ({ style: a.style, snapped: a.lines?.length ?? 0, w: Math.round(a.width * 10) / 10 }));
       const vertexShapes = s.annotations
-        .filter((a): a is Extract<typeof a, { type: 'shape' }> => a.type === 'shape' && (a.shape === 'polyline' || a.shape === 'polygon'))
+        .filter((a): a is Extract<typeof a, { type: 'shape' }> => a.type === 'shape' && (a.shape === 'polyline' || a.shape === 'polygon' || a.shape === 'cloud'))
         .map((a) => ({ shape: a.shape, points: a.points?.length ?? 0, dashed: !!a.dashed }));
       const stamps = s.annotations
         .filter((a): a is Extract<typeof a, { type: 'stamp' }> => a.type === 'stamp')
@@ -155,6 +171,15 @@ export function installDebugHook() {
       const callouts = s.annotations
         .filter((a): a is Extract<typeof a, { type: 'callout' }> => a.type === 'callout')
         .map((a) => ({ tip: [Math.round(a.tipX), Math.round(a.tipY)], knee: [Math.round(a.kneeX), Math.round(a.kneeY)], box: [Math.round(a.x), Math.round(a.y), Math.round(a.width), Math.round(a.height)] }));
+      // Revision-cloud detail (ShapeType 'cloud' inside the shape system) —
+      // vertex count + dash flag so E2E can assert the cloud was placed.
+      const clouds = s.annotations
+        .filter((a): a is Extract<typeof a, { type: 'shape' }> => a.type === 'shape' && a.shape === 'cloud')
+        .map((a) => ({ points: a.points?.length ?? 0, dashed: !!a.dashed, w: Math.round(a.width), h: Math.round(a.height) }));
+      // Raster/pixel content-eraser strokes — captured point count + brush size.
+      const eraserStrokes = s.annotations
+        .filter((a): a is Extract<typeof a, { type: 'eraser' }> => a.type === 'eraser')
+        .map((a) => ({ points: a.points.length, width: a.strokeWidth }));
       return {
         total: s.annotations.length,
         byType,
@@ -163,6 +188,8 @@ export function installDebugHook() {
         vertexShapes,
         stamps,
         callouts,
+        clouds,
+        eraserStrokes,
       };
     },
     /** PDF → DOCX via the office engine — returns byte length, zip magic and the extracted plain text (auto-OCR E2E). */
@@ -290,6 +317,8 @@ export function installDebugHook() {
           watermark: s.watermark ?? undefined,
           headerFooter: s.headerFooter ?? undefined,
           flattenForms: s.flattenForms,
+          flattenAnnotations: s.flattenAnnotations,
+          imageReplacements: s.imageReplacements,
         });
         const { loadDocument, extractPageText } = await import('@/engine/pdfRenderer');
         const { pdfDoc } = await loadDocument(bytes);
@@ -312,6 +341,58 @@ export function installDebugHook() {
       } catch (error) {
         return { needle, error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
       }
+    },
+
+    /** Task 26 diagnostics: embedded images on a page (dims, filters, placement). */
+    debugPageImages: async (pageIndex: number) => {
+      const s = store.getSnapshot();
+      if (!s.fileBytes) return { error: 'no file' };
+      const { analyzePageImages } = await import('@/engine/imageReplace');
+      const images = await analyzePageImages(s.fileBytes, pageIndex);
+      return {
+        pageIndex,
+        count: images.length,
+        images: images.map((im) => ({
+          name: im.name,
+          width: im.width,
+          height: im.height,
+          bitsPerComponent: im.bitsPerComponent,
+          colorSpace: im.colorSpace,
+          filter: im.filter,
+          userRect: {
+            x: Math.round(im.userRect.x * 10) / 10,
+            y: Math.round(im.userRect.y * 10) / 10,
+            width: Math.round(im.userRect.width * 10) / 10,
+            height: Math.round(im.userRect.height * 10) / 10,
+          },
+          displayRect: {
+            x: Math.round(im.displayRect.x * 10) / 10,
+            y: Math.round(im.displayRect.y * 10) / 10,
+            width: Math.round(im.displayRect.width * 10) / 10,
+            height: Math.round(im.displayRect.height * 10) / 10,
+          },
+          placements: im.placements,
+        })),
+      };
+    },
+
+    /** Task 26 E2E: replace the image at (pageIndex, imageIndex in debugPageImages order) with a data URL. */
+    debugReplaceImage: async (pageIndex: number, imageIndex: number, dataUrl: string, fileName = 'replacement.jpg') => {
+      const s = store.getSnapshot();
+      if (!s.fileBytes) return { ok: false, error: 'no file' };
+      const { analyzePageImages } = await import('@/engine/imageReplace');
+      const images = await analyzePageImages(s.fileBytes, pageIndex);
+      const target = images[imageIndex];
+      if (!target) return { ok: false, error: `no image at index ${imageIndex} (found ${images.length})` };
+      store.addImageReplacement({
+        pageIndex,
+        imageName: target.name,
+        bbox: target.displayRect,
+        dataUrl,
+        fileName,
+      });
+      const after = store.getSnapshot().imageReplacements.length;
+      return { ok: true, imageName: target.name, replacements: after };
     },
   };
 }

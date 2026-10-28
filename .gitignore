@@ -62,3 +62,5 @@ tool-results/
 # generated e2e outputs
 scripts/e2e-export.pdf
 scripts/export-b64.json
+scripts/export_check.pdf
+scripts/.ocr_*_raw.json
