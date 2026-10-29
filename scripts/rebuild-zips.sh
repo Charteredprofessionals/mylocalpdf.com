@@ -7,7 +7,7 @@ set -eu
 cd /home/z/my-project
 ROOT_FILES="bun.lock package.json package-lock.json components.json eslint.config.mjs next.config.ts postcss.config.mjs tsconfig.json worklog.md"
 DIRS="src docs references scripts platform-tests"
-PUB_COMMON="public/fonts public/pdfjs public/ocr/lang public/fixtures public/*.pdf public/logo.svg public/robots.txt"
+PUB_COMMON="public/fonts public/pdfjs public/ocr/lang public/fixtures public/*.pdf public/logo.svg public/robots.txt public/ads.txt"
 
 rm -f download/pdf-editor-source.zip download/pdf-editor-workspace.zip
 
