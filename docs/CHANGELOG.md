@@ -2,6 +2,15 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.6.2] — 2026-10-29
+
+### Fixed — stray selection box around fresh pen/marker strokes (user-reported)
+- **Symptom**: every finished pen/marker (and shape/cover) stroke appeared wrapped in a visible box while the creating tool was still active.
+- **Root cause**: `annotationActions.addAnnotation` auto-selects the annotation it just committed (so a pinned Properties panel follows the newest stroke), and the CSS `.ann.selected` rule painted the accent outline for that selection regardless of the active tool — the ring is only meaningful where it is actionable.
+- **Fix**: scoped the ring in `app.css` to `.ann.selectable.selected` — `.selectable` is applied exactly when the active tool can interact with annotations (Select tool, or a whiteout/redact cover being adjusted under its own tool, which keeps its designed directly-editable ring + handles). Store behavior unchanged: creating tools still record the selection for the Properties panel; nothing else consumed the unscoped class (verified — sole rule in the stylesheet, zero E2E dependencies).
+- **Regression coverage**: `e2e_ink_tools.sh` section I (3 checks) — fresh pen stroke: store still auto-selects (I1), computed `outline-style` is `none` so no box paints (I2), and the same stroke under the Select tool paints the ring `solid` (I3).
+- Gate: tsc 0, eslint clean, static contracts + 219/219 asset integrity PASS; full E2E set green — task13 17/17, ocr_langs 15/15, ink 23/23 (incl. new section I), session_restore 12/12, stale_defaults 12/12, autoocr 10/10, annotate 21/21, flatten harness + flatten_save 8/8, image_replace 13/13, compress_toolbar 14/14, cloud_bump 8/8, check_ink_outline 10/10, decompression limits 37/37.
+
 ## [3.6.1] — 2026-10-29
 
 ### Fixed — NaN eraser-ring crash from stale persisted defaults (user-reported)

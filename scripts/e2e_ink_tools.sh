@@ -255,6 +255,22 @@ SUM1=$(python3 -c "import hashlib,base64; print(hashlib.md5(base64.b64decode(ope
 SUM2=$(python3 -c "import hashlib,base64; print(hashlib.md5(base64.b64decode(open('/tmp/inkexp2.b64').read())).hexdigest())" 2>/dev/null || echo '?')
 [ -n "$B64" ] && [ "$SUM1" = "$SUM2" ] && [ "$SUM1" != "?" ] && ok "G2 export deterministic (md5 $SUM1)" || bad "G2 export differs (md5 $SUM1 vs $SUM2, len ${#B64} vs ${#B64_2})"
 
+echo "=== I: fresh strokes paint NO selection ring (user report: stray box on pen/marker) ==="
+# Creating tools auto-select the just-committed stroke in the STORE (properties
+# panel follows it) but the ring must only paint where it is actionable —
+# i.e. the .selectable class (Select tool / cover-tool adjust) — never around
+# a fresh stroke while the creating tool is still active.
+$AB eval "window.__pdfedit.store.setTool('draw')" >/dev/null; sleep 0.45
+drawStroke $(python3 -c "print(int($RX+80))") $(python3 -c "print(int($RY+400))") "30 0; 30 6; 30 -6; 30 0"
+RINGSTATE=$($AB eval "(() => { const s = window.__pdfedit.store.getSnapshot(); const layer = document.querySelector('.page-wrap[data-page=\"0\"] .annotation-layer'); const anns = layer.querySelectorAll('.ann'); const last = anns[anns.length - 1]; if (!last) return JSON.stringify({ sel: !!s.selectedAnnotationId, outline: 'no-el' }); return JSON.stringify({ sel: !!s.selectedAnnotationId, outline: getComputedStyle(last).outlineStyle }); })()")
+[ "$(j "$RINGSTATE" "d['sel']")" = "True" ] && ok "I1 store still auto-selects the fresh stroke (panel-follow intact)" || bad "I1 selection: $RINGSTATE"
+[ "$(j "$RINGSTATE" "d['outline']")" = "none" ] && ok "I2 no visible box around the fresh pen stroke (outline-style none)" || bad "I2 outline: $RINGSTATE"
+# control: the SAME stroke under the Select tool IS actionable → ring paints
+$AB eval "(() => { const s = window.__pdfedit.store; s.setTool('select'); s.select(s.getSnapshot().annotations.filter(a => a.type === 'draw').slice(-1)[0].id); return 'selected'; })()" >/dev/null; sleep 0.35
+RINGSEL=$($AB eval "(() => { const layer = document.querySelector('.page-wrap[data-page=\"0\"] .annotation-layer'); const sel = layer.querySelector('.ann.selectable.selected'); return JSON.stringify({ ring: !!sel, outline: sel ? getComputedStyle(sel).outlineStyle : 'none' }); })()")
+[ "$(j "$RINGSEL" "d['outline']")" = "solid" ] && ok "I3 ring still paints in interactive context (Select tool)" || bad "I3 ring: $RINGSEL"
+$AB eval "window.__pdfedit.store.select(null)" >/dev/null
+
 echo "=== H: session hygiene ==="
 PAGES_ERR=$($AB errors | grep -c "Error" 2>/dev/null || true)
 [ "$PAGES_ERR" = "0" ] && ok "H1 zero page errors" || bad "H1 page errors present"

@@ -729,7 +729,13 @@ button {
 .ann.selectable {
   cursor: pointer;
 }
-.ann.selected {
+/* Selection ring only where it is actionable — .selectable is applied when
+ * the active tool can interact with annotations (Select tool, or a whiteout/
+ * redact cover being adjusted under its own tool). Creating tools AUTO-SELECT
+ * the annotation they just committed (annotationActions.addAnnotation, so the
+ * pinned Properties panel follows the newest stroke) — painting the ring
+ * there wrapped every fresh pen/marker stroke in a stray box. */
+.ann.selectable.selected {
   outline: 1.5px solid var(--accent);
   outline-offset: 1px;
 }

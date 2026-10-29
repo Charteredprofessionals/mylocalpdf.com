@@ -556,3 +556,18 @@ Work Log:
 
 Stage Summary:
 - The reported NaN-left console error is fixed at the root: persisted sessions from ANY older build now hydrate with complete defaults/prefs (deep-backfill merge), non-finite zoom can neither enter nor survive the session, and the eraser ring can no longer paint NaN styles even if something upstream goes wrong. Proven by a new 12-check regression suite that reproduces the exact stale-blob scenario in IndexedDB — including a live NaN zoom — and asserts finite rendered geometry in both eraser modes. Zips rebuilt.
+
+---
+Task ID: 33
+Agent: main (Z.ai)
+Task: (user-reported) "why a box appears when using pen/marker tools? solve it no need to visibly shows such boxes" — diagnose, fix, regression coverage, full gate + docs + zips
+
+Work Log:
+- DIAGNOSIS: the box is the selection outline on the annotation wrapper. Chain: useInkTools.commitUp → store.addAnnotation → annotationActions.addAnnotation commits with { selectedAnnotationId: full.id } (auto-select so a pinned Properties panel follows the newest stroke) → renderAnnotation applies the `selected` class regardless of tool → CSS `.ann.selected { outline: 1.5px solid var(--accent) }` painted the ring around every fresh pen/marker (and shape/text/stamp) stroke. Ruled out the alternatives: drawPreview/inkView render pure SVG (no border/rect), rectPreview is excluded for draw previews, `.annotation-layer.tool-active` is cursor-only; greps proved `.ann.selected` is the sole selected-style rule in the stylesheet and no E2E suite asserts the class.
+- FIX (CSS-scoped, zero store change): app.css rule scoped `.ann.selected` → `.ann.selectable.selected`. `.selectable` is applied exactly when `interactive` is true — activeTool === 'select', or whiteout/redact coverAdjust (the designed directly-editable-under-cover-tool flow keeps its ring + corner handles). Creating tools still auto-select in the STORE (Properties panel pinned-open still follows the newest stroke; undo/history untouched); the ring simply waits until an actionable context. addAnnotation/addAnnotations left byte-identical.
+- REGRESSION: e2e_ink_tools.sh NEW section I (3 checks, real mouse-drag stroke): I1 store still auto-selects the fresh stroke (selectedAnnotationId truthy), I2 computed outline-style of the last .ann is 'none' (no visible box), I3 control — the same stroke under the Select tool paints outline-style 'solid'. Suite now 23 checks, 23/23 green.
+- GATE: verify.sh --quick PASS (tsc 0, eslint clean, contracts OK, 219/219 assets). Full set green in chunked foreground runs (platform reaps long detached jobs; orphaned agent-browser/chrome daemons from repeated suites caused one tool timeout — killed between groups, per the Task-32 note): task13 17/17, ocr_langs 15/15, session_restore 12/12, stale_defaults 12/12, autoocr 10/10, annotate 21/21, cloud_bump 8/8, flatten harness ALL GREEN + flatten_save 8/8, image_replace 13/13, compress_toolbar 14/14, check_ink_outline 10/10, decompression limits 37/37.
+- DOCS: CHANGELOG [3.6.2] (user-reported fix entry); this entry.
+
+Stage Summary:
+- Fresh pen/marker strokes no longer get wrapped in a stray selection box: the selection ring now paints only where it is actionable (Select tool, or a whiteout/redact cover under its own tool), while the store-level auto-select that drives the pinned Properties panel is untouched. Proven by a new 3-check section in the ink suite (no ring on a live-drawn stroke; ring intact under Select). Full gate green. Zips rebuilt.
