@@ -1,7 +1,7 @@
 'use client';
 
-// SettingsModal — 4 tabs. Spec: docs/ARCHITECTURE.md §6
-// 1 Themes & Display  2 Mouse & Keyboard  3 Bug & Crash Capture  4 Shortcuts
+// SettingsModal — 5 tabs. Spec: docs/ARCHITECTURE.md §6
+// 1 Themes & Display  2 Mouse & Keyboard  3 Save & Export  4 Bug & Crash Capture  5 Shortcuts
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Download, Trash2 } from 'lucide-react';
@@ -13,10 +13,10 @@ import {
   getLogs,
   subscribeAudit,
 } from '@/engine/audit';
-import { triggerAutoDownload } from '@/engine/storage';
+import { triggerAutoDownload, BURN_DPI_PRESETS } from '@/engine/storage';
 import type { ThemeName } from '@/state/types';
 
-type Tab = 'themes' | 'mouse' | 'diagnostics' | 'shortcuts';
+type Tab = 'themes' | 'mouse' | 'save' | 'diagnostics' | 'shortcuts';
 
 const THEME_META: Array<{ id: ThemeName; label: string; desc: string; swatches: string[] }> = [
   { id: 'light', label: 'Light', desc: 'Bright, high contrast', swatches: ['#eef2f7', '#ffffff', '#0284c7'] },
@@ -55,6 +55,7 @@ export function SettingsModal({ initialTab = 'themes' }: { initialTab?: Tab }) {
           [
             ['themes', 'Themes & Display'],
             ['mouse', 'Mouse & Keyboard'],
+            ['save', 'Save & Export'],
             ['diagnostics', 'Bug & Crash Capture'],
             ['shortcuts', 'Keyboard Shortcuts'],
           ] as Array<[Tab, string]>
@@ -133,6 +134,53 @@ export function SettingsModal({ initialTab = 'themes' }: { initialTab?: Tab }) {
             </select>
             <span className="hint">Profiles change nudge/delete behaviour; core undo/redo stay identical.</span>
           </div>
+        </>
+      )}
+
+      {tab === 'save' && (
+        <>
+          <div className="field">
+            <label className="field-label">Text-edit burn resolution — {prefs.burnDpi} DPI</label>
+            <select
+              className="pe-select"
+              value={prefs.burnDpi}
+              onChange={(e) => store.setPrefs({ burnDpi: Number(e.target.value) })}
+              aria-label="Text-edit burn resolution"
+            >
+              {!(BURN_DPI_PRESETS as readonly number[]).includes(prefs.burnDpi) && (
+                <option value={prefs.burnDpi}>{prefs.burnDpi} DPI — custom</option>
+              )}
+              <option value={150}>150 DPI — compact files, screen-quality text</option>
+              <option value={200}>200 DPI — standard (recommended)</option>
+              <option value={300}>300 DPI — print quality</option>
+              <option value={400}>400 DPI — maximum fidelity</option>
+            </select>
+            <span className="hint">
+              Applies to pages edited with <b>Edit Text</b>: on save they are rasterized into images so
+              your edits are WYSIWYG in every viewer and the old text is unrecoverable. Untouched pages
+              keep their selectable text. Higher DPI = crisper text, larger file.
+            </span>
+          </div>
+          <div className="field">
+            <label className="field-label">Burned-page JPEG quality — {(prefs.burnJpegQuality * 100).toFixed(0)}%</label>
+            <input
+              type="range"
+              min={0.5}
+              max={1}
+              step={0.02}
+              value={prefs.burnJpegQuality}
+              onChange={(e) => store.setPrefs({ burnJpegQuality: Number(e.target.value) })}
+              aria-label="Burned-page JPEG quality"
+            />
+            <span className="hint">
+              Compression of the burned pages&apos; image. 92% is the sweet spot; dense text starts
+              showing JPEG ringing below ~75%. 100% ≈ visually lossless, biggest files.
+            </span>
+          </div>
+          <p className="hint">
+            Both settings persist to localStorage and apply to the next save (Ctrl + S), including the
+            lossless Compress path and the pre-encryption bake-in of Protect.
+          </p>
         </>
       )}
 

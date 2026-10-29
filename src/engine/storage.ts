@@ -126,13 +126,23 @@ export interface EditorPrefs {
   shortcutProfile: 'default' | 'acrobat';
   /** Flex page sidecar: hidden until the pointer nears the left edge. */
   sidebarFlex: boolean;
+  /** Raster resolution (dpi) for pages burned by the Edit-Text export pass.
+   *  96..400, snapped to the Settings select presets (150/200/300/400). */
+  burnDpi: number;
+  /** JPEG quality (0.5..1) of the burned pages' image. */
+  burnJpegQuality: number;
 }
+
+/** DPI choices surfaced in Settings → Save & Export (also the snap targets). */
+export const BURN_DPI_PRESETS = [150, 200, 300, 400] as const;
 
 const DEFAULT_PREFS: EditorPrefs = {
   wheelZoomInverted: false,
   scrollSensitivity: 1,
   shortcutProfile: 'default',
   sidebarFlex: true,
+  burnDpi: 200,
+  burnJpegQuality: 0.92,
 };
 
 export function loadPrefs(): EditorPrefs {
@@ -151,6 +161,14 @@ export function loadPrefs(): EditorPrefs {
           : DEFAULT_PREFS.scrollSensitivity,
       shortcutProfile: p?.shortcutProfile === 'acrobat' ? 'acrobat' : DEFAULT_PREFS.shortcutProfile,
       sidebarFlex: typeof p?.sidebarFlex === 'boolean' ? p.sidebarFlex : DEFAULT_PREFS.sidebarFlex,
+      burnDpi:
+        typeof p?.burnDpi === 'number' && Number.isFinite(p.burnDpi)
+          ? Math.round(Math.min(400, Math.max(96, p.burnDpi)))
+          : DEFAULT_PREFS.burnDpi,
+      burnJpegQuality:
+        typeof p?.burnJpegQuality === 'number' && Number.isFinite(p.burnJpegQuality)
+          ? Math.min(1, Math.max(0.5, p.burnJpegQuality))
+          : DEFAULT_PREFS.burnJpegQuality,
     };
   } catch {
     return { ...DEFAULT_PREFS };

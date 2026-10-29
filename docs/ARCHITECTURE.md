@@ -73,8 +73,9 @@ All visual surfaces are driven by CSS custom properties. Five variant token sets
 A single tabbed modal (opened from the Activity Rail gear icon) replaces scattered preference UIs. Tabs:
 1. **Themes & Display** — 5 theme selector cards with descriptions.
 2. **Mouse & Keyboard** — wheel-zoom direction, scroll sensitivity, shortcut-profile selector.
-3. **Bug & Crash Capture** — live diagnostic log from `src/engine/audit.ts` with Export JSON / Clear.
-4. **Keyboard Shortcuts** — the full shortcut reference (migrated here from the former standalone `KeyboardShortcutsModal`, which has been removed).
+3. **Save & Export** (Task 38) — text-edit burn resolution (DPI select: 150/200/300/400, clamped 96–400 in `loadPrefs` + `resolveBurnDpi`) and burned-page JPEG quality (0.5–1 slider); persisted via `EditorPrefs` (`pdfedito_prefs`), consumed by the export burn pass through `ExportInput.burnDpi/burnJpegQuality`.
+4. **Bug & Crash Capture** — live diagnostic log from `src/engine/audit.ts` with Export JSON / Clear.
+5. **Keyboard Shortcuts** — the full shortcut reference (migrated here from the former standalone `KeyboardShortcutsModal`, which has been removed).
 
 ## 7. Audit / Diagnostics Logger (`src/engine/audit.ts`)
 

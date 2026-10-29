@@ -2,6 +2,23 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.7.4] — 2026-10-30
+
+### Added — tunable text-edit burn quality (Settings → Save & Export)
+
+- **Request**: "tune the DPI/JPEG quality" — the v3.7.3 burn pass hardcoded 200 DPI / JPEG q0.92; both are now user-configurable and persist across sessions.
+- **Mechanism**:
+  - `EditorPrefs` gains `burnDpi` (96–400, default 200) and `burnJpegQuality` (0.5–1, default 0.92), schema-validated and clamped in `loadPrefs` like every other pref.
+  - New **Settings → Save & Export** tab (5th tab): DPI select with 150/200/300/400 presets (a custom value from tampered storage renders as an extra option instead of silently disappearing) + JPEG-quality range slider with file-size/artifact guidance.
+  - `ExportInput` gains optional `burnDpi`/`burnJpegQuality`; `burnTextEditedPages` resolves them through `resolveBurnDpi`/`resolveBurnQuality` (exported clamps, invalid/absent → 200/0.92) and the `burn-textedit` audit row now records the actual `@<dpi>dpi q<quality>`.
+  - Wired into EVERY path that can burn: Save (Ctrl+S) `savePdfNow`, the diagnostics `debugExportFull`/`debugVerifyExport` (E2E parity with real saves), Compress → Lossless optimize, and Protect's pre-encryption bake-in.
+- **Verification**:
+  - Browser E2E `e2e_burn_textedit.sh` grows to 13 checks: new **F** section seeds 300 DPI / q0.6 through `store.setPrefs` (the exact Settings path — NOT raw localStorage, which the persist middleware's `hydrateMerge` silently stomps with the IndexedDB session's stale prefs at boot) and asserts the burned image is ≈2550px wide (300 DPI letter); new **G** section resets to defaults and asserts ≈1700px (200 DPI), proving the pref actually drives the render both ways. `parse_export_check.ts burned-textedit` mode gains optional min/max width args.
+  - Bun harness `verify_burn_failopen.ts` grows to 9 checks: B4 clamp guardrails (absent/NaN/∞ → defaults; 30→96, 9999→400, rounding) and B5 (out-of-range custom options ride the same fail-open vector fallback — option handling cannot create a new failure mode).
+  - Gate: tsc 0; eslint clean; E2E sweep — burn 13/13, flatten 8/8, redaction 10/10, compress 14/14, session-restore 12/12, scanned 20/20, OCR 17/17, annotate 21/21; verify_font_export 6/6; build:static green; CSP PASS.
+- **Gotchas learned on the way** (invariants doc updated): (1) `agent-browser open` to the SAME URL is a no-op — a real reload needs an `about:blank` hop; (2) seeding raw localStorage for tests is a trap — the zustand persist middleware restores `prefs` from the IndexedDB session and `hydrateMerge` lets IDB values override localStorage at boot; always seed prefs through `store.setPrefs`.
+- DOCS: this entry; worklog Task 38; ARCHITECTURE §6 (5 tabs); troubleshooting row now mentions the settings; invariants Task-38 entries.
+
 ## [3.7.3] — 2026-10-29
 
 ### Added — text-edit burn: edited pages are flattened to image pages on export (user-requested)

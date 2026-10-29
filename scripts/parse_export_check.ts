@@ -107,8 +107,11 @@ if (mode === 'flattened') {
 } else if (mode === 'burned-textedit') {
   // Task 37: page 1 (text-edited) must be a full-page IMAGE — original and
   // replacement text both gone from the extractable layer — while page 2
-  // (untouched control) keeps its vector text.
-  const [removed, replacement, kept] = args;
+  // (untouched control) keeps its vector text. Optional 4th/5th args = min/max
+  // image width in px (DPI plumbing check: 300 dpi letter ≈ 2550, 200 ≈ 1700).
+  const [removed, replacement, kept, minWArg, maxWArg] = args;
+  const minW = minWArg ? Number(minWArg) : 1240;
+  const maxW = maxWArg ? Number(maxWArg) : Number.POSITIVE_INFINITY;
   const t1 = await pageText(1);
   check('burned page has NO extractable text at all', t1.trim() === '', JSON.stringify(t1.slice(0, 120)));
   check('original needle gone from burned page', !t1.includes(removed), t1.slice(0, 120));
@@ -120,7 +123,7 @@ if (mode === 'flattened') {
   check('burned page content paints an XObject', /\/\S+ Do/.test(content), content.slice(0, 160));
   check('burned page content has NO text ops', !/BT\b/.test(content), content.slice(0, 160));
   check('burned page carries one DCTDecode image', image?.filter === '/DCTDecode', JSON.stringify(image));
-  check('burned image resolution sane (>=150dpi for letter)', !!image && image.w >= 1240, JSON.stringify(image));
+  check(`burned image resolution sane (${minW}px <= w <= ${maxW === Number.POSITIVE_INFINITY ? '∞' : maxW})`, !!image && image.w >= minW && image.w <= maxW, JSON.stringify(image));
 } else if (mode === 'text-kept') {
   // Task 37 control: NO text-edit annotations → pure vector export, both
   // pages keep their extractable text (burn must not trigger spuriously).

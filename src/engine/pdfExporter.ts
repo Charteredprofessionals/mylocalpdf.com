@@ -692,6 +692,11 @@ export interface ExportInput {
   flattenAnnotations?: boolean;
   /** Task 26: in-place image XObject replacements (dict repoint at export). */
   imageReplacements?: ImageReplacement[];
+  /** Raster dpi for the text-edit burn pass (Settings → Save & Export).
+   *  Absent/invalid → BURN_DPI (200). Clamped 96..400. */
+  burnDpi?: number;
+  /** JPEG quality 0..1 of burned pages. Absent/invalid → BURN_JPEG_QUALITY (0.92). */
+  burnJpegQuality?: number;
 }
 
 /** Apply the page's display-space crop as a /CropBox in user space. */
@@ -966,14 +971,18 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
     // Acrobat "Cannot extract the embedded font" class of bugs) and keeps the
     // OLD text extractable under the cover. Burning renders the final page —
     // by the SAME pdf.js engine as the on-screen preview, so the result is
-    // exactly what the user saw — into a 200 DPI image page: WYSIWYG
+    // exactly what the user saw — into an image page at the user-chosen
+    // resolution (Settings → Save & Export, default 200 DPI): WYSIWYG
     // guaranteed, original glyphs of those pages dropped. Unedited pages are
     // copied through untouched. Fail-open: any render failure logs and keeps
     // the vector export rather than failing the save.
     const editedPages = collectTextEditedPages(annotations);
     if (editedPages.size > 0) {
       try {
-        doc = await burnTextEditedPages(doc, pages, editedPages, input.fileName);
+        doc = await burnTextEditedPages(
+          doc, pages, editedPages, input.fileName,
+          input.burnDpi, input.burnJpegQuality,
+        );
       } catch (burnError) {
         logAction(
           'burn-textedit-failed',
@@ -1265,9 +1274,29 @@ export async function rasterizeToPdfBytes(
 
 // ---- text-edit burn pass (WYSIWYG export of Edit-Text pages) ----
 
-/** Raster resolution for burned text-edit pages — crisp text, moderate size. */
+/** Raster resolution for burned text-edit pages — crisp text, moderate size.
+ *  These are only FALLBACKS: the user's Settings → Save & Export values
+ *  (EditorPrefs.burnDpi/burnJpegQuality) ride in through ExportInput. */
 const BURN_DPI = 200;
 const BURN_JPEG_QUALITY = 0.92;
+
+const BURN_DPI_MIN = 96;
+const BURN_DPI_MAX = 400;
+const BURN_QUALITY_MIN = 0.4;
+
+/** Clamps the ExportInput dpi (96..400, rounded); invalid → default. Exported
+ *  for the burn harness (verify_burn_failopen.ts). */
+export function resolveBurnDpi(v: number | undefined): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return BURN_DPI;
+  return Math.round(Math.min(BURN_DPI_MAX, Math.max(BURN_DPI_MIN, v)));
+}
+
+/** Clamps the ExportInput JPEG quality (0.4..1); invalid → default. Exported
+ *  for the burn harness (verify_burn_failopen.ts). */
+export function resolveBurnQuality(v: number | undefined): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return BURN_JPEG_QUALITY;
+  return Math.min(1, Math.max(BURN_QUALITY_MIN, v));
+}
 
 /**
  * Final page indices carrying Edit-Text annotations. Both halves of an edit
@@ -1307,7 +1336,11 @@ async function burnTextEditedPages(
   pages: PageInfo[],
   editedPages: Set<number>,
   fileName: string,
+  dpiOption?: number,
+  qualityOption?: number,
 ): Promise<PDFDocument> {
+  const dpi = resolveBurnDpi(dpiOption);
+  const jpegQuality = resolveBurnQuality(qualityOption);
   const intermediate = await doc.save({ useObjectStreams: true });
   const pdfjs = await getPdfJs();
   // pdf.js transfers the data buffer to its worker — hand it a copy
@@ -1340,9 +1373,9 @@ async function burnTextEditedPages(
         rendered,
         i,
         p.rotation,
-        Math.round(base.width * (BURN_DPI / 72)),
+        Math.round(base.width * (dpi / 72)),
         'image/jpeg',
-        BURN_JPEG_QUALITY,
+        jpegQuality,
       );
       const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
       const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -1355,7 +1388,7 @@ async function burnTextEditedPages(
     logAction(
       'burn-textedit',
       fileName,
-      `pages:${[...editedPages].sort((a, b) => a - b).map((n) => n + 1).join(',')} @${BURN_DPI}dpi`,
+      `pages:${[...editedPages].sort((a, b) => a - b).map((n) => n + 1).join(',')} @${dpi}dpi q${jpegQuality.toFixed(2)}`,
     );
     return out;
   } finally {

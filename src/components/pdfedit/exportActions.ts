@@ -25,6 +25,8 @@ export async function savePdfNow(): Promise<void> {
       flattenForms: s.flattenForms,
       flattenAnnotations: s.flattenAnnotations,
       imageReplacements: s.imageReplacements,
+      burnDpi: s.prefs.burnDpi,
+      burnJpegQuality: s.prefs.burnJpegQuality,
     });
     const base = s.fileName.replace(/\.pdf$/i, '') || 'document';
     triggerAutoDownload(`${base}-edited.pdf`, bytes as unknown as BlobPart, 'application/pdf');

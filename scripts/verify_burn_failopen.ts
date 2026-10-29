@@ -13,9 +13,11 @@
  *       replacement text extractable, page count preserved
  *   B3  the same export with NO flagged annotations produces identical
  *       extractable text (no behavioral change for regular saves)
+ *   B4  burn dpi/quality clamp guardrails (Task 38 settings plumbing)
+ *   B5  custom burn options ride the same fail-open path (no new failure modes)
  */
 import { PDFDocument, StandardFonts, PDFName, PDFRawStream, PDFArray, decodePDFRawStream, rgb } from 'pdf-lib';
-import { exportModifiedPdf, collectTextEditedPages } from '../src/engine/pdfExporter';
+import { exportModifiedPdf, collectTextEditedPages, resolveBurnDpi, resolveBurnQuality } from '../src/engine/pdfExporter';
 
 let failures = 0;
 function check(name: string, cond: boolean, detail?: string) {
@@ -108,6 +110,29 @@ if (bytes2) {
 const bytes3 = await exportModifiedPdf({ fileName: 'fixture.pdf', sourceBytes, pages, annotations: [] });
 const texts3 = await pageTexts(bytes3);
 check('B3 no-flag export: both texts extractable', texts3[0]?.includes('EDITME-ORIGINAL-ALPHA-42') === true && texts3[1]?.includes('KEEPME-OMEGA-77') === true);
+
+// B4 — burn dpi/quality clamps (Task 38: settings plumbing guardrails)
+check('B4a dpi default on absent/invalid', resolveBurnDpi(undefined) === 200 && resolveBurnDpi(Number.NaN) === 200 && resolveBurnDpi(Number.POSITIVE_INFINITY) === 200);
+check('B4b dpi clamped 96..400 (rounded)', resolveBurnDpi(30) === 96 && resolveBurnDpi(9999) === 400 && resolveBurnDpi(299.6) === 300);
+check('B4c quality default on absent/invalid', resolveBurnQuality(undefined) === 0.92 && resolveBurnQuality(Number.NaN) === 0.92);
+check('B4d quality clamped 0.4..1', resolveBurnQuality(0.1) === 0.4 && resolveBurnQuality(1.5) === 1 && resolveBurnQuality(0.6) === 0.6);
+
+// B5 — flagged export HONORS custom burn options in its input contract: the
+// options must not break/redirect the fail-open path (canvas-less env → same
+// vector fallback as B2, proving option handling sits inside the try block).
+const bytes5 = await exportModifiedPdf({
+  fileName: 'fixture.pdf',
+  sourceBytes,
+  pages,
+  annotations: [
+    { id: 'cov', type: 'whiteout', origin: 'textedit', pageIndex: 0, x: 60, y: 74, width: 300, height: 26, fill: '#ffffff' },
+    { id: 'rep', type: 'text', origin: 'textedit', pageIndex: 0, x: 72, y: 77, width: 300, height: 29, text: 'EDITED-REPLACEMENT-XYZ', fontSize: 18, fontFamily: 'inter', color: '#111111', bold: false, italic: false, align: 'left' },
+  ] as never,
+  burnDpi: 9999,
+  burnJpegQuality: 0.1,
+});
+const texts5 = await pageTexts(bytes5);
+check('B5 custom burn options fail open identically', texts5.length === 2 && texts5[0]?.includes('EDITME-ORIGINAL-ALPHA-42') === true && texts5[0]?.includes('EDITED-REPLACEMENT-XYZ') === true);
 
 console.log(failures === 0 ? '\nALL CHECKS PASS' : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

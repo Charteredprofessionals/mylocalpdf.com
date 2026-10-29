@@ -205,7 +205,7 @@ const PRESETS = [
 ] as const;
 
 export function CompressModal() {
-  const { fileBytes, pdfDoc, pages, annotations, bates, watermark, headerFooter, flattenForms } = store.getSnapshot();
+  const { fileBytes, pdfDoc, pages, annotations, bates, watermark, headerFooter, flattenForms, prefs } = store.getSnapshot();
   const [preset, setPreset] = useState<(typeof PRESETS)[number]['id'] | 'lossless'>('balanced');
   const [colorMode, setColorMode] = useState<'color' | 'gray' | 'bw'>('color');
   const [busy, setBusy] = useState(false);
@@ -228,6 +228,8 @@ export function CompressModal() {
           watermark: watermark ?? undefined,
           headerFooter: headerFooter ?? undefined,
           flattenForms,
+          burnDpi: prefs.burnDpi,
+          burnJpegQuality: prefs.burnJpegQuality,
         });
       } else {
         if (!pdfDoc) return;
@@ -348,6 +350,8 @@ export function ProtectModal() {
                   watermark: s.watermark ?? undefined,
                   headerFooter: s.headerFooter ?? undefined,
                   flattenForms: s.flattenForms,
+                  burnDpi: s.prefs.burnDpi,
+                  burnJpegQuality: s.prefs.burnJpegQuality,
                 });
                 const bytes = await encryptPdfBytes(edited, {
                   userPassword,

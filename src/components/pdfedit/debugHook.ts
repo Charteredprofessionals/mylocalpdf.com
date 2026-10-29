@@ -38,6 +38,8 @@ export function installDebugHook() {
         flattenForms: s.flattenForms,
         flattenAnnotations: s.flattenAnnotations,
         imageReplacements: s.imageReplacements,
+        burnDpi: s.prefs.burnDpi,
+        burnJpegQuality: s.prefs.burnJpegQuality,
       });
       let bin = '';
       const chunk = 0x8000;
@@ -74,6 +76,8 @@ export function installDebugHook() {
         flattenForms: s.flattenForms,
         flattenAnnotations: s.flattenAnnotations,
         imageReplacements: s.imageReplacements,
+        burnDpi: s.prefs.burnDpi,
+        burnJpegQuality: s.prefs.burnJpegQuality,
       });
       const { loadDocument, extractPageText } = await import('@/engine/pdfRenderer');
       const { pdfDoc, pages } = await loadDocument(bytes);
