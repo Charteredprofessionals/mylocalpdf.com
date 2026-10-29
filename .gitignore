@@ -68,3 +68,7 @@ scripts/.ocr_*_raw.json
 # regenerable delivery zips (rebuild via scripts/rebuild-zips.sh — never track:
 # 8 historical ~35MB copies bloated .git to 661MB before gc)
 /download/*.zip
+
+# temp mirror of delivery files served by the dev server for chat downloads
+# (copies of /download/* — regenerable, never track)
+/public/downloads/
