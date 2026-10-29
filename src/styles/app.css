@@ -1112,6 +1112,32 @@ button {
   white-space: nowrap;
 }
 
+/* ---------- welcome-screen ad slot (see AdsBanner.tsx) ---------- */
+/* Renders only when NEXT_PUBLIC_ADSENSE_CLIENT/SLOT are set at build time;
+   collapses entirely when offline or blocked, per MONETIZATION_GUIDE §3. */
+.ads-banner {
+  width: min(560px, 92vw);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 4px 2px;
+  min-height: 78px; /* reserve space pre-fill to avoid layout shift */
+  justify-content: flex-end;
+}
+.ads-banner .ads-caption {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--text-faint);
+  align-self: flex-start;
+  padding-left: 2px;
+}
+.ads-banner ins.adsbygoogle {
+  width: 100%;
+  background: transparent;
+}
+
 /* ---------- banners ---------- */
 .recovery-banner {
   display: flex;

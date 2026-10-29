@@ -1,0 +1,12 @@
+# ads.txt — IAB Authorized Digital Sellers declaration (https://iabtechlab.com/ads.txt)
+#
+# Currently EMPTY BY DESIGN: the app ships no ads until NEXT_PUBLIC_ADSENSE_CLIENT
+# is set at build time (see AdsBanner.tsx + ADR-0009). A file with no active
+# records is valid and harmless.
+#
+# After your AdSense account is approved, UNCOMMENT the line below and replace
+# the publisher id with your own (AdSense → Account → Settings → Account
+# information → Publisher ID, format ca-pub-XXXXXXXXXXXXXXXX — keep "pub-" and
+# drop "ca-"):
+#
+# google.com, pub-XXXXXXXXXXXXXXXX, DIRECT, f08c47fec0942fa0

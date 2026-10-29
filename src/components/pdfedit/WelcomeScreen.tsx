@@ -8,6 +8,7 @@ import { FilePlus2, FileText, FolderOpen, Image as ImageIcon, X } from 'lucide-r
 import { useAppStore, store } from '@/state/store';
 import { OPEN_ACCEPT } from '@/engine/convert';
 import { logAction } from '@/engine/audit';
+import { AdsBanner } from './AdsBanner';
 
 function fmtTime(ts: number): string {
   const diff = Date.now() - ts;
@@ -111,6 +112,10 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
           ))}
         </div>
       )}
+
+      {/* Single ad surface of the app (env-gated, renders null when ads are
+          not configured) — Welcome stage only, never over the editor. */}
+      <AdsBanner />
     </div>
   );
 }

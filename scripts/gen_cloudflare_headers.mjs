@@ -79,14 +79,42 @@ if (hashes.size === 0) {
 //  - style-src 'unsafe-inline' → Next.js inline styles
 //  - connect-src cdn.jsdelivr.net → deliberate OCR-language exception
 //    (user-initiated, then cached in IndexedDB — src/engine/ocrLangs.ts)
+//
+// OPT-IN ADS (ADR-0009): when NEXT_PUBLIC_ADSENSE_CLIENT is set at build
+// time the Welcome-screen AdSense banner ships (AdsBanner.tsx). Unlike the
+// standalone build this policy has no 'strict-dynamic', so the injected
+// AdSense loader needs an explicit script-src host; frames/images/beacons
+// of the ad iframe need the same additions proxy.ts makes. Without the env
+// var the emitted policy is byte-identical to the pre-ads build.
+const ADS_ENABLED = !!process.env.NEXT_PUBLIC_ADSENSE_CLIENT;
+const adScriptSrc = ["https://pagead2.googlesyndication.com"];
+const adFrameSrc = [
+  "https://googleads.g.doubleclick.net",
+  "https://tpc.googlesyndication.com",
+  "https://*.googlesyndication.com",
+  "https://fundingchoicesmessages.google.com",
+];
+const adImgSrc = [
+  "https://pagead2.googlesyndication.com",
+  "https://tpc.googlesyndication.com",
+  "https://googleads.g.doubleclick.net",
+  "https://www.google.com",
+];
+const adConnectSrc = [
+  "https://pagead2.googlesyndication.com",
+  "https://googleads.g.doubleclick.net",
+  "https://www.google.com",
+];
+
 const csp = [
   "default-src 'self'",
-  `script-src 'self' ${[...hashes].join(" ")} 'wasm-unsafe-eval'`,
+  `script-src 'self' ${[...hashes].join(" ")} 'wasm-unsafe-eval'${ADS_ENABLED ? " " + adScriptSrc.join(" ") : ""}`,
   "worker-src 'self' blob:",
-  "img-src 'self' data: blob:",
+  `img-src 'self' data: blob:${ADS_ENABLED ? " " + adImgSrc.join(" ") : ""}`,
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self'",
-  "connect-src 'self' https://cdn.jsdelivr.net",
+  `connect-src 'self' https://cdn.jsdelivr.net${ADS_ENABLED ? " " + adConnectSrc.join(" ") : ""}`,
+  ...(ADS_ENABLED ? [`frame-src 'self' ${adFrameSrc.join(" ")}`] : []),
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'",

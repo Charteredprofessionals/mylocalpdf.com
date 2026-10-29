@@ -13,6 +13,14 @@ import { NextResponse, type NextRequest } from 'next/server';
 //     IndexedDB and offline from then on (src/engine/ocrLangs.ts, ADR-0003
 //     amendment). This is the ONLY third-party connect-src entry; script-src
 //     stays closed — no third-party code can execute.
+//   - EXCEPTION 2 (opt-in, build-time): when NEXT_PUBLIC_ADSENSE_CLIENT is set
+//     the Welcome-screen AdSense banner ships (src/components/pdfedit/
+//     AdsBanner.tsx, ADR-0009). The loader script itself is injected from this
+//     trusted bundle and executes via the nonce + 'strict-dynamic' chain —
+//     exactly Google's recommended strict-CSP pattern — so script-src stays
+//     free of ad hosts. Only frames/images/beacons of the ad iframe need
+//     explicit hosts below. Without the env var the policy is byte-identical
+//     to the pre-ads build.
 // Directives:
 //   - script-src nonce + strict-dynamic: Next.js reads the CSP header from
 //     the request and stamps its bootstrap scripts with the nonce; injected
@@ -25,6 +33,30 @@ import { NextResponse, type NextRequest } from 'next/server';
 //   - style-src 'unsafe-inline': Next.js injects inline styles.
 // Dev-only relaxations: 'unsafe-eval' (React Refresh runtime) and ws: HMR
 // socket. The production build is validated without them.
+const ADS_ENABLED = !!process.env.NEXT_PUBLIC_ADSENSE_CLIENT;
+
+// Ad-iframe hosts (AdSense display unit + Google's certified CMP when later
+// enabled from AdSense → Privacy & messaging). Google's own advice: creative
+// code inside these iframes is governed by the iframe's own origin, not this
+// policy — do not chase nested creative hosts here.
+const adFrameSrc = [
+  'https://googleads.g.doubleclick.net',
+  'https://tpc.googlesyndication.com',
+  'https://*.googlesyndication.com',
+  'https://fundingchoicesmessages.google.com',
+];
+const adImgSrc = [
+  'https://pagead2.googlesyndication.com',
+  'https://tpc.googlesyndication.com',
+  'https://googleads.g.doubleclick.net',
+  'https://www.google.com',
+];
+const adConnectSrc = [
+  'https://pagead2.googlesyndication.com',
+  'https://googleads.g.doubleclick.net',
+  'https://www.google.com',
+];
+
 export function proxy(request: NextRequest) {
   const nonce = btoa(crypto.randomUUID());
   const isDev = process.env.NODE_ENV !== 'production';
@@ -32,11 +64,14 @@ export function proxy(request: NextRequest) {
   const csp = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' 'wasm-unsafe-eval'${isDev ? " 'unsafe-eval'" : ''}`,
-    "worker-src 'self' blob:",
-    "img-src 'self' data: blob:",
+    `worker-src 'self' blob:`,
+    `img-src 'self' data: blob:${ADS_ENABLED ? ' ' + adImgSrc.join(' ') : ''}`,
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
-    `connect-src 'self' https://cdn.jsdelivr.net${isDev ? ' ws: wss:' : ''}`,
+    `connect-src 'self' https://cdn.jsdelivr.net${ADS_ENABLED ? ' ' + adConnectSrc.join(' ') : ''}${isDev ? ' ws: wss:' : ''}`,
+    // frame-src is omitted entirely when ads are disabled: the closed
+    // default-src 'self' keeps the app unframeable/unembeddable.
+    ...(ADS_ENABLED ? [`frame-src 'self' ${adFrameSrc.join(' ')}`] : []),
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'none'",
