@@ -64,3 +64,7 @@ scripts/e2e-export.pdf
 scripts/export-b64.json
 scripts/export_check.pdf
 scripts/.ocr_*_raw.json
+
+# regenerable delivery zips (rebuild via scripts/rebuild-zips.sh — never track:
+# 8 historical ~35MB copies bloated .git to 661MB before gc)
+/download/*.zip
