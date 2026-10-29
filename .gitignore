@@ -72,3 +72,6 @@ scripts/.ocr_*_raw.json
 # temp mirror of delivery files served by the dev server for chat downloads
 # (copies of /download/* — regenerable, never track)
 /public/downloads/
+
+# wrangler local runtime state (miniflare sqlite) — regenerable, never track
+.wrangler/

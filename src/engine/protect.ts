@@ -4,9 +4,16 @@
 // the editor session stays unencrypted (pdf-lib cannot re-save encrypted
 // sources losslessly — the Unlock flow rasterizes instead, honestly labeled).
 
-import { PDFDocument } from '@cantoo/pdf-lib';
+// @cantoo/pdf-lib is loaded LAZILY inside the (async) entry points: it is the
+// AES-capable fork used by no other module, and pulling it in statically used
+// to drag the whole fork (+ its bundled fontkit) into the first-load JS even
+// though encryption is a rare, user-initiated action. Both functions stay
+// async, so callers are unaffected. Keep it this way (see ADR-0002: the two
+// pdf-lib forks must not be mixed — each load path stays single-fork).
 import { ERROR_CODES, PdfEditError, wrapError } from './errors';
 import { logAction } from './audit';
+
+const loadCantoo = () => import('@cantoo/pdf-lib').then((m) => ({ PDFDocument: m.PDFDocument }));
 
 export interface EncryptOptions {
   userPassword: string;
@@ -24,6 +31,7 @@ export async function encryptPdfBytes(
   options: EncryptOptions,
 ): Promise<Uint8Array> {
   try {
+    const { PDFDocument } = await loadCantoo();
     const doc = await PDFDocument.load(sourceBytes.slice(), { ignoreEncryption: true });
     // pdf-lib cannot decrypt+re-encrypt: encrypting an already-encrypted source
     // would double-wrap corrupted streams. Fail loudly instead.
@@ -58,6 +66,7 @@ export async function encryptPdfBytes(
 /** True when the source bytes are encrypted (standard security handler). */
 export async function isPdfEncrypted(sourceBytes: Uint8Array): Promise<boolean> {
   try {
+    const { PDFDocument } = await loadCantoo();
     const doc = await PDFDocument.load(sourceBytes.slice(), { ignoreEncryption: true });
     return doc.isEncrypted;
   } catch {

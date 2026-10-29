@@ -1,6 +1,6 @@
 # AGENTS.md — PdfEditor
 
-**App**: 100% client-side PDF editor (Next.js 16.4.3 App Router, React 19, TypeScript). One page (`src/app/page.tsx`) renders one component (`src/components/pdfedit/PdfEditorApp.tsx`). Rendering: pdf.js 6 (npm `pdfjs-dist`, assets self-hosted under `public/pdfjs/`). Export: `pdf-lib` rewrites bytes; `@cantoo/pdf-lib` fork only for AES encryption (`src/engine/protect.ts`); `@pdf-lib/fontkit` embeds subset TTFs. OCR: `tesseract.js` 7, fully self-hosted (`public/ocr/`, offline). Conversions (PDF↔DOCX/EPUB, PDF/A preflight): pure TS in `src/engine/office/`. **No backend, no DB, no network calls at runtime.**
+**App**: 100% client-side PDF editor (Next.js 16.4.3 App Router, React 19, TypeScript). One page (`src/app/page.tsx`) renders one component (`src/components/pdfedit/PdfEditorApp.tsx`); static content routes `/help`, `/about`, `/privacy` (SeoShell) + `sitemap.ts`/`robots.ts` serve SEO/AdSense review. Rendering: pdf.js 6 (npm `pdfjs-dist`, assets self-hosted under `public/pdfjs/`). Export: `pdf-lib` rewrites bytes; `@cantoo/pdf-lib` fork only for AES encryption (`src/engine/protect.ts`); `@pdf-lib/fontkit` embeds subset TTFs. OCR: `tesseract.js` 7, fully self-hosted (`public/ocr/`, offline). Conversions (PDF↔DOCX/EPUB, PDF/A preflight): pure TS in `src/engine/office/`. **No backend, no DB, no network calls at runtime.**
 
 ## Documentation index — read this when…
 
@@ -13,6 +13,7 @@
 | `docs/data-model.md` | Changing annotations, page info, store state, persistence keys |
 | `docs/api-contracts.md` | Touching `window.__pdfedit` debug hooks, storage schema, export byte contracts |
 | `docs/config-and-env.md` | Anything env/config/build-flag related (tiny — app has ~1 env var) |
+| `docs/AI_MAINTENANCE_COMPANION.md` | New to the repo — one-page architecture blueprint (rewritten 2026-10-29 to match reality) |
 | `docs/testing.md` | Before/after any change — how to verify safely |
 | `docs/tech-debt.md` | Planning cleanup; avoid "fixing" known-wonky-but-load-bearing code blindly |
 | `docs/decisions/ADR-*.md` | Before reversing any architectural decision |
@@ -26,7 +27,7 @@
 3. **One commit = one undo step.** All state mutations that should be undoable go through `commit()` in `src/state/store.ts:226`. Never mutate `state.annotations`/`state.pages` directly outside it.
 4. **PageIndex vs originalIndex**: `pageIndex` = current position (changes on reorder/delete); `originalIndex` = immutable source page (export mapping). Never conflate (see data-model.md).
 5. **Display space is top-left origin, y-down, 72 dpi** for annotations/crops; PDF user space is bottom-left, y-up. All conversions go through `src/engine/geometry.ts` helpers.
-6. **pdf-lib vs @cantoo/pdf-lib**: do not mix — encryption MUST use `@cantoo/pdf-lib` (`protect.ts:7`); everything else uses `pdf-lib`. Export path divergence breaks files.
+6. **pdf-lib vs @cantoo/pdf-lib**: do not mix — encryption MUST use `@cantoo/pdf-lib` (`protect.ts`, loaded **lazily** via `import('@cantoo/pdf-lib')` inside the async entry points — keep it that way so the AES fork stays out of first-load JS); everything else uses `pdf-lib`. Export path divergence breaks files.
 7. **CSP is nonce-based** (`src/proxy.ts`): any new inline script/style needs review; WASM (`wasm-unsafe-eval`) and `worker-src blob:` allowances are required by pdf.js + Tesseract — don't tighten without testing render+OCR.
 8. **Keep `typescript.ignoreBuildErrors: false`** (`next.config.ts`) and tsc-clean — `noImplicitAny: true` is enforced: `npx tsc --noEmit` must pass before any commit.
 9. **Self-hosted assets are contractual**: `/pdfjs/` (worker, cmaps, standard_fonts) and `/ocr/` (worker.min.js, core, lang) — Tesseract is created with `workerPath/corePath/langPath` pointing there (`src/engine/ocrRecognize.ts:52-54`). CDN fallbacks must never be re-enabled (CSP has no external hosts).
@@ -39,6 +40,8 @@ npm run dev            # or: bun run dev → http://localhost:3000 (port fixed i
 npx tsc --noEmit       # type gate (0 errors required)
 npm run lint           # eslint (must be clean)
 npm run build          # next build (standalone) — run before release
+npm run build:static   # Cloudflare Pages export → out/ (+ generated _headers CSP, sitemap, robots)
+bash scripts/rebuild-zips.sh   # regenerate download/pdf-editor-{source,workspace}.zip
 bash scripts/e2e_task13_ocr_engines.sh   # main suite: nav/fonts/OCR/convert (17 checks)
 bash scripts/e2e_task12_scanned.sh       # scanned notice + locate (20 checks)
 bash scripts/e2e_crop_margins.sh         # crop margins (18 checks)

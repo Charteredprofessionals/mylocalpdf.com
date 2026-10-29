@@ -587,3 +587,19 @@ Work Log:
 
 Stage Summary:
 - The app now ships as a first-class static site: npm run build:static → out/ deployable to Cloudflare Pages (wrangler or Git-connect) with the full security policy preserved hash-based per document. Ad monetization is wired but dormant behind two build env vars, with governance (ADR-0009) and a go-live runbook. Three indexable routes (/, /help, /privacy) + sitemap/robots/OG give the domain real content for AdSense review and search, while the editing workspace stays ad-free and CSP-closed by default. Delivery zips rebuilt; .git hygiene fixed so workspace downloads no longer choke on 661 MB of dead git objects.
+
+---
+Task ID: 35
+Agent: main (Z.ai)
+Task: (user-requested) organize workspace, optimize application, update AI-maintenance docs, refreshed delivery zips
+
+Work Log:
+- OPTIMIZATION (measured −556 KB / −22% first-load JS): chunk forensics on out/index.html showed 15 blocking scripts totaling ~2,548 KB; the AES-only `@cantoo/pdf-lib` fork rode the static chain Modals → AdvancedModals → protect.ts into first load despite encryption being a rare user action (its 777 KB chunk also carried merged editor code). protect.ts now lazy-imports the fork inside both (already-async) entry points via a shared `loadCantoo()` — zero API/signature change, sole static `@cantoo` import in src/. Deeper cuts evaluated and deliberately rejected: the remaining pdf-lib+fontkit core and pdf.js are required for first render; office/epub/OCR converters were already dynamically imported (verified via import-chain greps + chunk fingerprints — the earlier "marked" hit was fontkit's `markedGlyph` GSUB code, not the markdown lib). Remaining first-load ≈1,992 KB is architectural per ADR-0002.
+- OPTIMIZATION VERIFICATION: NEW scripts/verify_lazy_protect.ts (bun, browserless) — encrypts public/test-doc.pdf through the lazy path, plain pdf-lib reloads output as isEncrypted (AES-256 actually applied), isPdfEncrypted round-trips, clean source control = false. PASS. Plus tsc 0, eslint clean, build:static green, verify_csp_headers PASS (5 documents, directive set unchanged), first-load measured 1,992 KB.
+- WORKSPACE: removed tests/ (byte-identical duplicate of platform-tests/, zero references); removed scripts/dev.sh.fixed stale backup; consolidated 12 root download/*.png duplicates into download/screenshots/ (canonical per 2026-10-27 reorg); .wrangler/ (miniflare sqlite runtime state) untracked + gitignored; .next/cache (90 MB) cleaned; download/README.md refreshed (layout + DEPLOYMENT.md row); public/downloads/ mirror (gitignored) keeps delivery zips servable over HTTP for chat download flows.
+- AI-MAINTENANCE DOCS: docs/AI_MAINTENANCE_COMPANION.md fully REWRITTEN — the old revision described a Vite/Vitest/Playwright architecture with nonexistent dirs (toolRegistry.ts, src/engine/export/, tests/, D:\sdlc_studio path, npm run test/e2e) — a landmine for any future agent; new version documents the real Next.js 16 tree, dual-build CSP model, commit()/history + coordinate + fork rules, shell-driven E2E runbook, and defers to AGENTS.md. AGENTS.md: companion doc added to index, rule 6 now pins the lazy @cantoo load, commands gain build:static/rebuild-zips.sh, app blurb mentions SEO routes. CHANGELOG [3.7.1] with measured numbers.
+- DELIVERY: rebuild-zips.sh re-run (both zips integrity-tested), /downloads/ HTTP mirror refreshed, single commit.
+- DOCS: CHANGELOG [3.7.1]; AGENTS.md; AI_MAINTENANCE_COMPANION.md; download/README.md; this entry.
+
+Stage Summary:
+- App first-load JS is 22% lighter (2,548 → 1,992 KB) with encryption proven working through the new lazy path; the workspace shed a duplicate test dir, stale backups, 12 duplicate screenshots and wrongly-tracked wrangler state; and the AI-maintenance surface (AGENTS.md + AI_MAINTENANCE_COMPANION.md + CHANGELOG) now describes the actual shipped architecture instead of an abandoned Vite plan. Zips rebuilt and re-servable via /downloads/.

@@ -2,6 +2,28 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.7.1] — 2026-10-29
+
+### Changed — first-load JS diet, workspace organization, AI-maintenance doc overhaul
+
+**Performance — `@cantoo/pdf-lib` out of first load (−556 KB, −22%)**
+- `src/engine/protect.ts` now loads the AES-capable fork lazily: `import('@cantoo/pdf-lib')` inside the two (already async) entry points instead of a top-level static import. Encryption is a rare, user-initiated action, but the fork (+ its bundled fontkit) used to ride the static import chain `Modals → AdvancedModals → protect.ts` into the first-load bundle as its own blocking chunk. No API/signature changes — `encryptPdfBytes`/`isPdfEncrypted` stay async and all callers are untouched. Runtime-verified with `scripts/verify_lazy_protect.ts` (bun, no browser): the lazily-imported fork still applies AES-256 (plain pdf-lib reloads the output as `isEncrypted`), and detection round-trips. Verified in the static build: first-load blocking JS dropped from ~2,548 KB to ~1,992 KB (**−556 KB, −22%**); the fork's chunk left the blocking `<script>` set of `out/index.html`. Deeper chunk surgery (the remaining `pdf-lib`+fontkit core and pdf.js are required for first render; office/OCR converters were already lazy) was deliberately left alone per ADR-0002.
+
+**Workspace organization**
+- Removed `tests/` — byte-identical duplicate of `platform-tests/` (platform runtime scripts); `platform-tests/` is the canonical home (AGENTS.md already pointed there).
+- Removed stale `scripts/dev.sh.fixed` backup file (historical Task-23 notes live in worklog/CHANGELOG, not in stray files).
+- Consolidated `download/*.png` root-level duplicates into `download/screenshots/` (12 files); `download/README.md` updated to the consolidated layout and now lists `DEPLOYMENT.md`.
+- `.wrangler/` (miniflare sqlite runtime state from the smoke test) untracked and gitignored — it was never meant to be in git; cleaned `.next/cache` (90 MB regenerable).
+- Serving note: delivery files are additionally mirrored at `public/downloads/` (gitignored) so the dev/preview server can serve them over HTTP for chat-based download flows.
+
+**Docs — AI maintenance surfaces made trustworthy**
+- `docs/AI_MAINTENANCE_COMPANION.md` completely rewritten: the previous revision described a Vite/Vitest/Playwright architecture with directories that do not exist (`toolRegistry.ts`, `src/engine/export/`, `tests/`, `D:\sdlc_studio…`) — a landmine for any future agent. The new version documents the real Next.js 16 structure, the dual-build CSP model, commit()/history discipline, coordinate-system and fork rules, the real test runbook, and points to AGENTS.md as the entry point.
+- `AGENTS.md`: doc index gains the companion row; rule 6 updated for the lazy `@cantoo` load; commands gain `build:static` + `rebuild-zips.sh`; app description now mentions the SEO content routes.
+- `download/README.md` refreshed (see above).
+
+### Verification
+- tsc 0; eslint clean; `npm run build:static` green (8 routes prerendered); `verify_csp_headers` PASS — hash sets match every exported document, CSP directive set unchanged; `scripts/verify_lazy_protect.ts` PASS (encryption works through the lazy path); dev-server smoke: `/`, `/about`, `/help`, `/privacy` 200; `rebuild-zips.sh` re-run and both zips integrity-tested.
+
 ## [3.7.0] — 2026-10-29
 
 ### Added — Cloudflare deployment, opt-in ads, SEO content routes
