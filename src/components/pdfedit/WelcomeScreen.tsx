@@ -123,6 +123,8 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
       <nav className="welcome-footlinks" aria-label="Site links">
         <Link href="/help">Help &amp; guide</Link>
         <span aria-hidden="true">·</span>
+        <Link href="/about">About</Link>
+        <span aria-hidden="true">·</span>
         <Link href="/privacy">Privacy</Link>
       </nav>
     </div>

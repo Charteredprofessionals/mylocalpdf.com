@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 
-// SeoShell — static chrome for the content routes (/help, /privacy).
+// SeoShell — static chrome for the content routes (/help, /about, /privacy).
 // Server component on purpose: zero client JS beyond the Next bootstrap.
 // Styling reuses the app's design tokens (app.css) so the pages read as
 // part of the product in both themes.
@@ -30,6 +30,8 @@ export function SeoShell({ children }: { children: ReactNode }) {
 
       <footer className="seo-footer">
         <Link href="/help">Help</Link>
+        <span aria-hidden="true">·</span>
+        <Link href="/about">About</Link>
         <span aria-hidden="true">·</span>
         <Link href="/privacy">Privacy</Link>
         <span aria-hidden="true">·</span>

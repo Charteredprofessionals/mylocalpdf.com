@@ -101,6 +101,33 @@ Prerequisite: your domain's DNS must be on Cloudflare (free plan is fine).
 - `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`
   apply site-wide via `_headers`; hashed JS chunks get immutable caching.
 
+## Content pages (SEO & AdSense readiness)
+
+Besides the editor itself, the site ships three static, indexable content
+routes — they give search engines (and the AdSense review team) real content
+to evaluate, since single-page tool sites are often rejected as "thin
+content":
+
+| Route      | Purpose                                                              |
+| ---------- | -------------------------------------------------------------------- |
+| `/help`    | How-to guide + FAQ covering every tool group                          |
+| `/about`   | What the product is, how it works locally, who it is for, contact    |
+| `/privacy` | Privacy policy (local processing, local storage, ads/CMP disclosure) |
+
+They share a server-rendered chrome (`src/components/seo/SeoShell.tsx`),
+cross-link each other in a footer, link back to the editor, and are listed in
+`src/app/sitemap.ts` / `robots.txt` (both emitted by every build; the URLs use
+`NEXT_PUBLIC_SITE_URL` when set, with `https://pdfeditor.pages.dev` as the
+fallback). The welcome screen links to all three in its footer.
+
+Before going live (also listed in `docs/reports/MONETIZATION_GUIDE.md` §5):
+
+1. Replace the placeholder contact addresses in `/privacy` (privacy contact)
+   and `/about` (support contact) with your real mailbox.
+2. Set `NEXT_PUBLIC_SITE_URL=https://yourdomain.com` so canonical URLs,
+   the sitemap and robots.txt point at your production origin.
+3. Redeploy once so the regenerated `sitemap.xml` / `robots.txt` are picked up.
+
 ## Troubleshooting
 
 - **Build fails on Cloudflare with an engine/Node error** → confirm
