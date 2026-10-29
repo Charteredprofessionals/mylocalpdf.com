@@ -44,6 +44,23 @@ const eslintConfig = [...nextCoreWebVitals, ...nextTypescript, {
     "no-useless-escape": "off",
   },
 }, {
+  // debugHook imports are pinned to ONE guarded call site (tech-debt #19 /
+  // audit SEC-A4): window.__pdfedit is a dev-only surface (ADR-0007) and must
+  // never become reachable from engine code or another component.
+  files: ["src/**/*.{ts,tsx}"],
+  rules: {
+    "no-restricted-imports": ["error", {
+      patterns: [{
+        group: ["**/debugHook", "./debugHook", "../**/debugHook", "@/components/pdfedit/debugHook"],
+        message: "installDebugHook is dev-only (ADR-0007). Import it only from PdfEditorApp.tsx behind the NODE_ENV guard.",
+      }],
+    }],
+  },
+}, {
+  // The single legitimate import site — guarded at the call (verify.sh step 3 asserts it).
+  files: ["src/components/pdfedit/PdfEditorApp.tsx"],
+  rules: { "no-restricted-imports": "off" },
+}, {
   ignores: ["node_modules/**", ".next/**", "out/**", "build/**", "next-env.d.ts", "examples/**", "skills", "public/**", "tests/**", "mini-services/**"]
 }];
 

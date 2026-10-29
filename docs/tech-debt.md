@@ -1,6 +1,14 @@
 # Tech Debt — PdfEditor
 
-Statuses updated 2026-10-28 (original cleanup run: worklog Task 17; refresh: Task 27; Task 28 batch; Task 29 security-audit batch; Task 30 outline-export + limits + store split). Resolved items kept for history; remaining items ordered by risk-to-future-work.
+Statuses updated 2026-10-29 (original cleanup run: worklog Task 17; refresh: Task 27; Task 28 batch; Task 29 security-audit batch; Task 30 outline-export + limits + store split; Task 31 god-component split + supply-chain guardrails). Resolved items kept for history; remaining items ordered by risk-to-future-work.
+
+## Resolved (2026-10-29, Task 31)
+
+| # | Debt | Resolution | Evidence |
+|---|---|---|---|
+| 4 (remainder, closed) | **God components `Toolbars.tsx` (800) + `PropertiesPanel.tsx` (621)** | **Fixed** — same extract-then-verify discipline as PageCanvas (Task 28) and store.ts (Task 30): Toolbars → 16-line re-export facade + 7 modules in `src/components/pdfedit/toolbar/` (shared Dropdown/ColorPicker + one file per tab; extracted JSX proven byte-identical by diff); PropertiesPanel → 168-line orchestrator + 13 store-free per-type sections in `src/components/pdfedit/properties/` (props-threaded, all store subscriptions + `propertiesOpen` gate + `??` fallbacks kept in the orchestrator). #4 is now fully closed. | tsc 0; eslint clean; annotate 21/21, cloud_bump 8/8, compress_toolbar 14/14, task13 17/17 green on the split tree |
+| 19 | **Supply-chain / guardrail polish** (audit SEC-A3/A4): no integrity hash on vendored `public/pdfjs/*` + `public/ocr/*` assets; nothing blocked an ungated `installDebugHook()` import | **Fixed** — committed sha256 manifest `docs/asset-integrity.json` over all 219 vendored files (200 npm-sourced with `source` pointers into node_modules = lockfile authority, 19 vendor-only incl. fonts + eng traineddata); `scripts/check_vendored_assets.ts` in verify step 4 fails on hash drift, source drift, or unmanifested files in the vendored dirs (tamper probe: corrupted cmap → FAIL → restore → OK). eslint `no-restricted-imports` pins `debugHook` imports to `PdfEditorApp.tsx` (probed both ways) + verify step 3 asserts the NODE_ENV guard and zero import leaks. Regeneration documented: `bun scripts/gen_asset_manifest.ts`. | tamper probe output; eslint probe (2 errors → removed → full lint clean) |
+| — | **storeCore leftovers observed during the Task 30 split**: write-only `dirtySinceAutosave` flag (R7 leftover; persist middleware owns autosave) + never-subscribed `listeners` Set notified from `set()` | **Removed** — flag + `markDirty`/`resetDirty` plumbing unwound from `storeCore.ts`/`store.ts`/`documentActions.ts`/`pageActions.ts`; `listeners` Set + its notify deleted (zustand is the single notification path). Behavior-exact: no reader existed. | grep zero references; tsc 0; session_restore 12/12 + annotate/ink suites green |
 
 ## Resolved (2026-10-28, Task 30)
 
@@ -57,12 +65,9 @@ Full report with coverage evidence: `docs/SECURITY_AUDIT.md`.
 
 | # | Debt | Where | Why deferred / Notes |
 |---|---|---|---|
-| 4 (remainder) | **God components**: `Toolbars.tsx` 799, `PropertiesPanel.tsx` 621 | `src/components/pdfedit/` | PageCanvas (Task 28) and store.ts (Task 30) are done — apply the same extract-then-verify discipline to Toolbars (per-tab tool groups are natural modules) and PropertiesPanel (per-annotation-type property sections) next; both have E2E-green baselines |
 | 7 | **Two pdf-lib forks both shipped** (`pdf-lib` + `@cantoo/pdf-lib`) | `pdfExporter.ts` vs `protect.ts:7` | ADR-0002 forbids consolidation until a byte-level parity audit proves @cantoo equivalence for every export op |
 | 8 | **No CI** | repo | Partially mitigated by `bash scripts/verify.sh` (tsc + eslint + contract checks + main E2E in one command). True CI needs a repo host with Actions (none exists) |
 | 12 | **eslint heavily relaxed** (`no-explicit-any`, `exhaustive-deps` off) | `eslint.config.mjs:11-27` | Re-enabling `exhaustive-deps` is the valuable one but will churn canvas/event code — schedule with dedicated review |
 | 13 | **`reactStrictMode: false`** | `next.config.ts:10` | Re-enabling double-invokes effects; canvas/worker lifecycles untested against it (open-questions #2) |
 | 14 | Debug-hook full versioning (typed const, deprecation window) | `debugHook.ts` | Static guard added; full versioning only worth it if the hook surface grows |
 | 15 | **Large-doc performance untested** (>100 pages); sequential per-page OCR | `ocrLayer.ts`, Viewport | Scaling limit; measure before optimizing |
-| 19 | **Supply-chain / guardrail polish** (audit SEC-A3/A4): no integrity hash on vendored `public/ocr/*` + `public/pdfjs/*` assets; nothing lint-blocks an ungated `installDebugHook()` call | `scripts/restore-ocr-assets.sh`, `eslint.config.mjs` | Vendored files come from pinned npm packages via the restore script (no runtime fetch); the hook is dev-gated. Fix = lockfile-verified copy step (or SRI) + a lint rule banning `installDebugHook` outside the `NODE_ENV` guard; low urgency, do together |
-| — | **Store-core leftovers observed during the Task 30 split** (behavior-preserving, not fixed): the `dirtySinceAutosave` flag has no reader (R7 leftover since the persist middleware took over autosave) and the core `listeners` Set is notified but never subscribed (subscribers use zustand's subscribe) | `src/state/storeCore.ts` | Pure dead code — removal is safe but touches the commit path; fold into the next storeCore-touching change rather than re-opening the verified split |

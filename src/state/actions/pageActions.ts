@@ -1,7 +1,7 @@
 // Page/document-shape actions — rotation, reordering (audit B9 object-identity
 // mapping), crop, undo/redo, protect configs, image replacements. Extracted
 // from store.ts (Task 30 store split, tech-debt #4). Mutations flow through
-// the injected core (set / commit / markDirty / history accessors).
+// the injected core (set / commit / history accessors).
 
 import { logAction } from '@/engine/audit';
 import { cropFromMargins, effectiveDims } from '@/engine/geometry';
@@ -39,14 +39,13 @@ export interface PageCtx {
     patch?: Partial<AppState>,
     action?: string,
   ) => void;
-  markDirty: () => void;
   getHistory: () => HistoryManager | null;
   setHistory: (h: HistoryManager | null) => void;
   toast: (message: string) => void;
 }
 
 export function pageActions(ctx: PageCtx) {
-  const { getState, set, commit, markDirty, getHistory, setHistory, toast } = ctx;
+  const { getState, set, commit, getHistory, setHistory, toast } = ctx;
   return {
     // ---- page operations ----
 
@@ -175,7 +174,6 @@ export function pageActions(ctx: PageCtx) {
     replaceDocument(bytes: Uint8Array, pdfDoc: PdfDocumentProxy, pages: PageInfo[], fileName?: string) {
       const s = getState();
       setHistory(new HistoryManager({ annotations: s.annotations, pages }));
-      markDirty();
       clearRenderCache(); // new backing document — rasters are stale
       set({
         fileBytes: bytes,
@@ -198,7 +196,6 @@ export function pageActions(ctx: PageCtx) {
       if (!history) return;
       const snap = history.undo();
       if (!snap) return;
-      markDirty(); // state diverged from the last saved copy
       set({
         annotations: snap.annotations,
         pages: snap.pages,
@@ -214,7 +211,6 @@ export function pageActions(ctx: PageCtx) {
       if (!history) return;
       const snap = history.redo();
       if (!snap) return;
-      markDirty();
       set({
         annotations: snap.annotations,
         pages: snap.pages,

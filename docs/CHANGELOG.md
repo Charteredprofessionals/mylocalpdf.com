@@ -2,6 +2,16 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.6.0] — 2026-10-29
+
+### Last god components split, asset-integrity gate, dead-code sweep (Task 31)
+- **Toolbars.tsx split (tech-debt #4 closed)**: 800-line six-toolbar god component → a 16-line re-export facade + 7 modules under `src/components/pdfedit/toolbar/` (`shared.tsx` Dropdown/ColorPicker/ToolbarProps, then one file per tab: View/Edit/Annotate/Protect/Organize/Export). Extracted JSX verified byte-identical by diff (only `export` keywords added); `PdfEditorApp.tsx` untouched; `export type { ToolType }` preserved.
+- **PropertiesPanel.tsx split (tech-debt #4 closed)**: 621-line panel → a 168-line orchestrator + 13 store-free per-type section modules under `src/components/pdfedit/properties/` (`shared.tsx` Row, Text/Sticky/Shape/Draw/Eraser/Markup/Whiteout/Link/FormField/Stamp/Callout/Image sections, props-threaded `set`/`updateLive`/`commitHistory` callbacks). All store subscriptions and the `propertiesOpen` gate stay in the orchestrator; `??` coalescing fallbacks (Task 27 controlled-input fix) carried verbatim; the cloud **Bump density** slider and all 30 aria-labels unchanged (e2e_cloud_bump 8/8, e2e_annotate_suite 21/21 green on the split tree).
+- **Vendored-asset integrity (tech-debt #19, audit SEC-A3)**: committed manifest `docs/asset-integrity.json` — sha256 of all 219 vendored runtime files (public/pdfjs, public/ocr, public/fonts; 200 npm-sourced, 19 vendor-only). `scripts/check_vendored_assets.ts` (verify.sh step 4) fails the gate on hash drift, on bytes diverging from the lockfile-pinned node_modules source, or on unmanifested files in the vendored dirs; tamper probe proven (corrupted cmap → FAIL → restore → OK). Regenerate only after a reviewed dependency bump: `bun scripts/gen_asset_manifest.ts`.
+- **installDebugHook import guard (tech-debt #19, audit SEC-A4)**: eslint `no-restricted-imports` bans importing `debugHook` anywhere in `src/` except `PdfEditorApp.tsx` (the one NODE_ENV-guarded call site, probed both ways); verify.sh step 3 now also statically asserts the guard + zero import leaks.
+- **storeCore dead code removed** (Task 30 leftover note): the write-only `dirtySinceAutosave` flag (R7 leftover — persist middleware owns autosave) and the never-subscribed `listeners` Set unwound from `storeCore.ts`, `store.ts`, `documentActions.ts`, `pageActions.ts`; commit-path behavior unchanged (session_restore 12/12, annotate/ink suites green).
+- Gate: tsc 0, eslint clean, static contracts + 219/219 asset integrity PASS; full E2E set green — task13 17/17, ocr_langs 15/15, ink 20/20, session_restore 12/12, autoocr 10/10, annotate 21/21, flatten harness + flatten_save 8/8, image_replace 13/13, compress_toolbar 14/14, cloud_bump 8/8, check_ink_outline 10/10, decompression limits 37/37.
+
 ## [3.5.0] — 2026-10-28
 
 ### Outline-true ink export, decompression ceilings, store split (Task 30)

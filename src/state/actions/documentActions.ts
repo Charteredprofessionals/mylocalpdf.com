@@ -22,12 +22,11 @@ export interface DocumentCtx {
   toast: (message: string) => void;
   openModal: (modal: ModalId, linkTargetId?: string | null) => void;
   setHistory: (h: HistoryManager | null) => void;
-  resetDirty: () => void;
   flushPersistNow: () => Promise<void>;
 }
 
 export function documentActions(ctx: DocumentCtx) {
-  const { getState, set, ready, openBytes, toast, openModal, setHistory, resetDirty, flushPersistNow } = ctx;
+  const { getState, set, ready, openBytes, toast, openModal, setHistory, flushPersistNow } = ctx;
   return {
     async openFile(file: File): Promise<void> {
       // Non-PDF files route through the local conversion pipeline (images,
@@ -97,7 +96,6 @@ export function documentActions(ctx: DocumentCtx) {
         const bytes = await createBlankPdf(1);
         const { pdfDoc, pages } = await loadDocument(bytes);
         setHistory(new HistoryManager({ annotations: [], pages }));
-        resetDirty();
         set({
           fileName: 'Untitled.pdf',
           fileBytes: bytes,
@@ -143,7 +141,6 @@ export function documentActions(ctx: DocumentCtx) {
         // Preserve session page sequence, rotations and blank insertions
         const restoredPages: PageInfo[] = session.pages.map((p, i) => ({ ...p, index: i }));
         setHistory(new HistoryManager({ annotations: session.annotations, pages: restoredPages }));
-        resetDirty(); // restored state is already the saved session
         set({
           fileName: session.fileName,
           fileBytes: bytes,

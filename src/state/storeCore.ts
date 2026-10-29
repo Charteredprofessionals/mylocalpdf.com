@@ -153,19 +153,6 @@ export function setHistory(h: HistoryManager | null): void {
   history = h;
 }
 
-// R7 (audit §9.1): autosave dirty flag. The IndexedDB session copy is only
-// rewritten after a committed mutation — previously every state change
-// (zoom, hover, selection…) triggered a full file copy every 1.5 s.
-let dirtySinceAutosave = false;
-
-export function markDirty() {
-  dirtySinceAutosave = true;
-}
-
-export function resetDirty() {
-  dirtySinceAutosave = false;
-}
-
 // Hydration gate: openFile/createBlank await `store.ready` so a late-landing
 // persisted session can never clobber a document the user just opened.
 let resolveReady: () => void = () => {};
@@ -198,8 +185,6 @@ export const zustandStore = createStore<AppState>()(
   }),
 );
 
-const listeners = new Set<() => void>();
-
 // Keep the module-level mirror in sync with the zustand store — hydration
 // (and any external setState) bypasses our facade `set()`. Registered before
 // the async hydration resolves, so rehydrateDocument always sees merged state.
@@ -215,7 +200,6 @@ export function set(patch: Partial<AppState>) {
   // Single notification path: zustand (→ persist middleware → debounced IDB
   // write) and every useSyncExternalStore subscriber.
   zustandStore.setState(state);
-  listeners.forEach((l) => l());
 }
 
 /**
@@ -253,7 +237,6 @@ export function commit(
   action = 'edit',
 ) {
   if (history) history.push({ annotations, pages });
-  markDirty();
   set({
     annotations,
     pages,

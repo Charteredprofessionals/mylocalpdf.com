@@ -45,10 +45,8 @@ import {
   getHistory,
   getState,
   idbPersistStorage,
-  markDirty,
   ready,
   registerRehydrate,
-  resetDirty,
   set,
   setHistory,
   uid,
@@ -79,7 +77,6 @@ async function rehydrateDocument(): Promise<void> {
     const restoredPages: PageInfo[] = s.pages.map((p, i) => ({ ...p, index: i }));
     const restoredAnnotations = normalizeAnnotations(s.annotations);
     setHistory(new HistoryManager({ annotations: restoredAnnotations, pages: restoredPages }));
-    resetDirty();
     set({
       fileName: s.fileName || 'document.pdf',
       pdfDoc,
@@ -248,7 +245,6 @@ const base = {
     invalidateImageAnalysis(); // Task 26: drop any cached XObject analysis for the previous file
     const { pdfDoc, pages } = await loadDocument(bytes, undefined, password);
     setHistory(new HistoryManager({ annotations: [], pages }));
-    resetDirty(); // fresh baseline — autosave only after first edit
     set({
       fileName,
       fileBytes: bytes,
@@ -282,10 +278,8 @@ const ctx = {
   set,
   commit,
   uid,
-  markDirty,
   getHistory,
   setHistory,
-  resetDirty,
   ready,
   toast: toastNow,
   openModal: (modal: ModalId, linkTargetId: string | null = null) => base.openModal(modal, linkTargetId),

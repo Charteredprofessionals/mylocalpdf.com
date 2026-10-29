@@ -27,6 +27,11 @@ for method in setTool select; do
 done
 grep -q "pdfedit.scanNotice.dismissed" src/components/pdfedit/ScannedNotice.tsx \
   || { echo "  MISSING localStorage key pdfedit.scanNotice.dismissed"; FAIL=1; }
+# installDebugHook call site is pinned + dev-guarded (tech-debt #19 / audit SEC-A4)
+grep -qE "NODE_ENV.*installDebugHook" src/components/pdfedit/PdfEditorApp.tsx \
+  || { echo "  UNGUARDED installDebugHook call (expect NODE_ENV guard in PdfEditorApp.tsx)"; FAIL=1; }
+leaks=$(grep -rl "installDebugHook" src/ | grep -v "debugHook.ts" | grep -v "PdfEditorApp.tsx" | wc -l)
+[ "$leaks" -eq 0 ] || { echo "  installDebugHook imported outside PdfEditorApp.tsx (${leaks} file(s))"; FAIL=1; }
 echo "  contract OK"
 
 echo "== 4/4 self-hosted asset contract (invariants #7) =="
@@ -34,6 +39,8 @@ for path in public/pdfjs/pdf.worker.min.mjs public/ocr/worker.min.js \
             public/ocr/lang/eng.traineddata.gz public/fonts/Carlito-Regular.ttf; do
   [ -f "$path" ] || { echo "  MISSING asset: $path"; FAIL=1; }
 done
+# Integrity of ALL vendored runtime assets vs the committed manifest + npm sources (tech-debt #19)
+bun scripts/check_vendored_assets.ts || FAIL=1
 echo "  assets OK"
 
 if [ "${1:-}" != "--quick" ]; then
