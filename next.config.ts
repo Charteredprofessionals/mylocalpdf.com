@@ -1,7 +1,26 @@
 import type { NextConfig } from "next";
 
+// BUILD_TARGET=static (set by scripts/build-cloudflare.sh) switches to a
+// fully static export for Cloudflare Pages. Static hosting has no Node
+// runtime, so there is no per-request CSP nonce: the middleware (src/proxy.ts)
+// is stashed during that build and the same policy is delivered hash-based
+// via a generated out/_headers file. The default "standalone" build (this
+// sandbox / any Node host) keeps the nonce proxy — do not change one path
+// without reviewing the other.
+const isStaticExport = process.env.BUILD_TARGET === "static";
+
+const securityHeaders = [
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  {
+    key: "Permissions-Policy",
+    value: "camera=(), microphone=(), geolocation=(), payment=()",
+  },
+];
+
 const nextConfig: NextConfig = {
-  output: "standalone",
+  output: isStaticExport ? "export" : "standalone",
   poweredByHeader: false,
   // Dev-mode origin allowlist for Next internal resources (/_next/*, /__nextjs/*,
   // HMR websocket). The chat preview gateway serves the app from *.space-z.ai
@@ -27,22 +46,21 @@ const nextConfig: NextConfig = {
   // rename back to middleware.ts) — it cannot live here because it
   // must vary per request and must be present on the request headers so
   // Next.js stamps its bootstrap scripts.
-  async headers() {
-    return [
-      {
-        source: "/:path*",
-        headers: [
-          { key: "X-Content-Type-Options", value: "nosniff" },
-          { key: "X-Frame-Options", value: "DENY" },
-          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-          {
-            key: "Permissions-Policy",
-            value: "camera=(), microphone=(), geolocation=(), payment=()",
-          },
-        ],
-      },
-    ];
-  },
+  // NOTE: headers() is not supported with output:"export" — the static
+  // Cloudflare build emits the equivalent headers through the generated
+  // out/_headers file instead (see scripts/build-cloudflare.sh).
+  ...(isStaticExport
+    ? {}
+    : {
+        async headers() {
+          return [
+            {
+              source: "/:path*",
+              headers: securityHeaders,
+            },
+          ];
+        },
+      }),
 };
 
 export default nextConfig;
