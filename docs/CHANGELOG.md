@@ -2,6 +2,15 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.6.1] — 2026-10-29
+
+### Fixed — NaN eraser-ring crash from stale persisted defaults (user-reported)
+- **Symptom**: React console error "`NaN` is an invalid value for the `left` css style property" at `eraserRingGizmo` (AnnotationLayer.tsx) while hovering with an eraser tool.
+- **Root cause**: zustand persist's default merge is SHALLOW — a `defaults` object written to IndexedDB by an older build replaced `initialState.defaults` wholesale, so numeric fields added in newer versions (`eraserSize`, `eraserBrush`) came back `undefined`; `undefined * zoom = NaN` fed the ring's `left/top/width/height`. The stale object also never healed (every re-save persisted it again). Same class of bug could poison `zoom` itself: `setZoom` had no finite guard (`Math.max(0.25, NaN) = NaN`) and IDB structured clone round-trips NaN verbatim.
+- **Fix (defense in depth)**: (1) `storeCore.ts` `hydrateMerge` — new persist `merge` hook deep-backfills `defaults` and `prefs` over the fresh initial objects on EVERY hydration (fields the old build knew still win; newer fields always exist) and sanitizes a non-finite persisted `zoom` to 1. (2) `store.ts` `setZoom` rejects non-finite input instead of clamping NaN into the session. (3) `eraserRingGizmo` suppresses the ring unless all four inputs are finite (a visual gizmo must never crash-render). (4) legacy JSON session restore falls back to `zoom: 1` for a non-finite `session.zoom`.
+- **Regression suite** `scripts/e2e_stale_defaults.sh` (verify.sh 5/17, 12 checks): injects a true stale blob into IndexedDB (defaults minus the newer numeric fields + `zoom: NaN` via structured clone), reloads, asserts defaults are backfilled (eraserSize 16 / eraserBrush 24), the persisted marker value still wins, NaN zoom sanitizes to 1, and the LIVE eraser ring paints finite styles at exactly the backfilled widths in both eraser modes; also proves the healed blob re-persists complete.
+- Gate: tsc 0, eslint clean, static contracts + 219/219 asset integrity PASS; full E2E set green — task13 17/17, ocr_langs 15/15, ink 20/20, session_restore 12/12, autoocr 10/10, annotate 21/21, flatten harness + flatten_save 8/8, image_replace 13/13, compress_toolbar 14/14, cloud_bump 8/8, check_ink_outline 10/10, decompression limits 37/37, stale_defaults 12/12.
+
 ## [3.6.0] — 2026-10-29
 
 ### Last god components split, asset-integrity gate, dead-code sweep (Task 31)

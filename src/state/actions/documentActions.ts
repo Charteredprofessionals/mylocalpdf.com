@@ -148,7 +148,7 @@ export function documentActions(ctx: DocumentCtx) {
           pages: restoredPages,
           annotations: session.annotations,
           currentPageIndex: Math.min(session.currentPageIndex, restoredPages.length - 1),
-          zoom: session.zoom,
+          zoom: Number.isFinite(session.zoom) ? session.zoom : 1,
           docLoaded: true,
           activeSection: 'view',
           recovery: null,

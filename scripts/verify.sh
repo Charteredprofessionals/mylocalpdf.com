@@ -71,6 +71,8 @@ if [ "${1:-}" != "--quick" ]; then
   bun scripts/check_ink_outline.ts || FAIL=1
   echo "== 5/16 engine harness: test_decompression_limits.ts (Task 30 / tech-debt #18: zip + flate decompression ceilings) =="
   bun scripts/test_decompression_limits.ts || FAIL=1
+  echo "== 5/17 E2E: e2e_stale_defaults.sh (persisted-session merge backfill — stale defaults heal, NaN zoom sanitized, eraser ring finite) =="
+  bash scripts/e2e_stale_defaults.sh || FAIL=1
 fi
 
 if [ "$FAIL" -ne 0 ]; then echo "VERIFY: FAIL"; exit 1; fi

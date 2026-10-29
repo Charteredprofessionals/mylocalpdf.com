@@ -171,12 +171,35 @@ export function registerRehydrate(fn: () => void): void {
   rehydrateHook = fn;
 }
 
+/**
+ * Hydration merge — zustand's default merge is SHALLOW: a persisted `defaults`
+ * object written by an older build replaces initialState.defaults wholesale,
+ * so numeric fields added in newer versions (eraserSize, eraserBrush, …) come
+ * back `undefined`, and `undefined * zoom = NaN` crashes renderers with
+ * "`NaN` is an invalid value for the `left` css style property" (eraser ring
+ * gizmo). Worse, the stale object never heals — every re-save persists it
+ * again. Backfilling the two config dicts over the fresh initial objects
+ * guarantees every field a newer build knows about exists after hydration,
+ * while fields the older build DID know still win (persistence semantics
+ * unchanged). zoom gets an explicit finite check: IDB structured clone
+ * faithfully round-trips a NaN, unlike JSON.
+ */
+function hydrateMerge(persisted: unknown, current: AppState): AppState {
+  const p = (typeof persisted === 'object' && persisted !== null ? persisted : {}) as Partial<PersistedState>;
+  const merged: AppState = { ...current, ...p };
+  merged.defaults = { ...current.defaults, ...p.defaults };
+  merged.prefs = { ...current.prefs, ...p.prefs };
+  if (!Number.isFinite(merged.zoom)) merged.zoom = 1;
+  return merged;
+}
+
 export const zustandStore = createStore<AppState>()(
   persist(() => initialState, {
     name: PERSIST_NAME,
     version: PERSIST_VERSION,
     storage: idbPersistStorage,
     partialize: (s) => partializeState(s),
+    merge: hydrateMerge,
     migrate: (persisted) => persisted as PersistedState, // additive fields only
     onRehydrateStorage: () => () => {
       resolveReady();

@@ -27,6 +27,10 @@ export function eraserRingGizmo(
   ringSize: number,
   zoom: number,
 ): ReactNode {
+  // Any non-finite input would render NaN left/top/width/height styles
+  // ("NaN is an invalid value for the `left` css style property"). A visual
+  // gizmo must never crash-render — suppress it instead.
+  if (![ring.x, ring.y, ringSize, zoom].every(Number.isFinite)) return null;
   return (
     <div
       data-testid="eraser-ring"

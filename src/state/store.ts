@@ -176,6 +176,10 @@ const base = {
   },
 
   setZoom(zoom: number) {
+    // Non-finite guard: NaN/±Infinity must never poison the session — IDB
+    // structured clone round-trips a NaN verbatim, and a persisted NaN zoom
+    // would NaN every coordinate on every page (Math.max(0.25, NaN) = NaN).
+    if (!Number.isFinite(zoom)) return;
     set({ zoom: Math.min(4, Math.max(0.25, zoom)) });
   },
 
