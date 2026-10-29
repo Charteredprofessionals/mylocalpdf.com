@@ -80,6 +80,15 @@ export interface AnnotationBase {
   y: number;
   width: number;
   height: number;
+  /**
+   * Provenance tag — 'textedit' marks the whiteout cover + replacement text
+   * pair created by the Edit Text tool (useTextTools.commitTextEdit). Pages
+   * carrying ANY such annotation are RASTERIZED ("burned") on export: the
+   * saved page becomes a full-page image so the edit is WYSIWYG in every
+   * viewer and the original glyphs are gone (user request 2026-10-29 — see
+   * pdfExporter burn pass). Absent for every other tool.
+   */
+  origin?: 'textedit';
 }
 
 export interface TextAnnotation extends AnnotationBase {

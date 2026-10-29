@@ -16,7 +16,7 @@ Source of truth: `src/state/types.ts` (393 lines), `src/state/store.ts`. FACT un
 | `crop?` | `CropRect` | Display-space crop → `/CropBox` on export |
 
 ### AnnotationBase (`types.ts:43-50`) — shared by all annotations
-`id: string`, `pageIndex: number` (current sequence), `x, y, width, height` — **display space: top-left origin, y-down, 72 dpi**.
+`id: string`, `pageIndex: number` (current sequence), `x, y, width, height` — **display space: top-left origin, y-down, 72 dpi**. Optional `origin?: 'textedit'` — provenance tag written by the Edit Text commit (`useTextTools.commitTextEdit`) on BOTH the whiteout cover and the replacement text; pages carrying any tagged annotation are rasterized ("burned") into full-page images on export (Task 37, `pdfExporter burnTextEditedPages`). Never set it from other tools — the tag silently rasterizes the page.
 
 ### Annotation types (`types.ts:70-140`)
 | type | Interface | Export shape |

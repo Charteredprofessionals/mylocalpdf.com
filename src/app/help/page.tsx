@@ -59,9 +59,11 @@ export default function HelpPage() {
       <h3>Edit text and objects</h3>
       <p>
         Correct typos and change existing text, insert new text boxes, and move
-        or resize what is already on the page. Changes are applied to the
-        document&rsquo;s real content streams on export, not painted over as
-        images, which keeps the file small and the text sharp.
+        or resize what is already on the page. When you save, every page you
+        edited with the in-place text editor is flattened into a high-resolution
+        image of the edited view, so what you saw while editing is exactly what
+        every PDF viewer shows — no font warnings, no reflow surprises. Pages
+        you did not text-edit keep their original vector quality.
       </p>
 
       <h3>Redact, cover and clean up</h3>

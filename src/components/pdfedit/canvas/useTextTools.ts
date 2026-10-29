@@ -83,8 +83,12 @@ export function useTextTools(deps: TextToolsDeps) {
     const line = draft.line;
     if (newText === line.text) return; // unchanged — no-op
     const pad = 1.5;
+    // origin:'textedit' on both halves — at export the page is burned to a
+    // full-page image so the edit is WYSIWYG everywhere and the ORIGINAL
+    // glyphs (still in the content stream under the cover) are dropped.
     const cover = {
       type: 'whiteout' as const,
+      origin: 'textedit' as const,
       pageIndex: sequenceIndex,
       x: line.rect.x - pad,
       y: line.rect.y - pad,
@@ -109,6 +113,7 @@ export function useTextTools(deps: TextToolsDeps) {
       cover,
       {
         type: 'text',
+        origin: 'textedit' as const,
         pageIndex: sequenceIndex,
         x: line.rect.x + 1,
         y: line.baselineY - line.fontSize * 0.85,

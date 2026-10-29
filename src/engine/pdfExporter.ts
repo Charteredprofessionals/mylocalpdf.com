@@ -959,6 +959,30 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
       setLastRedactStats(null);
     }
 
+    // TEXT-EDIT BURN — pages carrying Edit-Text annotations (origin
+    // 'textedit') are replaced with full-page raster images of themselves.
+    // Why: the vector export draws whiteout + replacement text ON TOP of the
+    // untouched original glyphs, which stays fragile in strict viewers (the
+    // Acrobat "Cannot extract the embedded font" class of bugs) and keeps the
+    // OLD text extractable under the cover. Burning renders the final page —
+    // by the SAME pdf.js engine as the on-screen preview, so the result is
+    // exactly what the user saw — into a 200 DPI image page: WYSIWYG
+    // guaranteed, original glyphs of those pages dropped. Unedited pages are
+    // copied through untouched. Fail-open: any render failure logs and keeps
+    // the vector export rather than failing the save.
+    const editedPages = collectTextEditedPages(annotations);
+    if (editedPages.size > 0) {
+      try {
+        doc = await burnTextEditedPages(doc, pages, editedPages, input.fileName);
+      } catch (burnError) {
+        logAction(
+          'burn-textedit-failed',
+          input.fileName,
+          burnError instanceof Error ? burnError.message : String(burnError),
+        );
+      }
+    }
+
     await ensureFontFileLength1(doc); // Acrobat: FontFile2 needs /Length1
     const bytes = await doc.save({ useObjectStreams: true });
     logAction('export', input.fileName, `${pages.length} pages, ${annotations.length} annotations`);
@@ -1066,7 +1090,7 @@ export async function imagesToPdfBytes(
 // ---- rasterize pipeline (Compress / Unlock) ----
 
 import type { PdfDocumentProxy } from './pdfRenderer';
-import { renderPageToDataUrl, renderPageToImageData } from './pdfRenderer';
+import { getPdfJs, renderPageToDataUrl, renderPageToImageData } from './pdfRenderer';
 
 export type RasterizeColorMode = 'color' | 'gray' | 'bw';
 
@@ -1236,5 +1260,111 @@ export async function rasterizeToPdfBytes(
     return bytes;
   } catch (error) {
     throw wrapError(ERROR_CODES.EXPORT_FAILED, error, 'rasterizeToPdfBytes');
+  }
+}
+
+// ---- text-edit burn pass (WYSIWYG export of Edit-Text pages) ----
+
+/** Raster resolution for burned text-edit pages — crisp text, moderate size. */
+const BURN_DPI = 200;
+const BURN_JPEG_QUALITY = 0.92;
+
+/**
+ * Final page indices carrying Edit-Text annotations. Both halves of an edit
+ * (whiteout cover + replacement text) are tagged origin:'textedit' by
+ * commitTextEdit, so ANY flagged annotation marks its page for burning —
+ * including the erase-only path (empty replacement → cover only).
+ */
+export function collectTextEditedPages(annotations: AnyAnnotation[]): Set<number> {
+  const set = new Set<number>();
+  for (const a of annotations) {
+    if (a.origin === 'textedit') set.add(a.pageIndex);
+  }
+  return set;
+}
+
+/**
+ * Replace every text-edited page with a full-page raster image of itself and
+ * keep all other pages verbatim (page-level burn, not whole-document).
+ *
+ * How: materialize the fully-vector intermediate (all markups, forms,
+ * redactions already applied by the caller), re-render ONLY the flagged
+ * pages through pdf.js — the same engine that drew the on-screen preview,
+ * so the pixels match what the user saw, including fonts our subsets only
+ * approximate — and rebuild the document: flagged pages become a fresh
+ * MediaBox + one DCTDecode image; unflagged pages are copyPages'd verbatim
+ * (fonts/links/structure intact). Rebuilding (instead of mutating /Contents
+ * in place) is what drops the ORIGINAL glyphs: orphaned content streams and
+ * the edited pages' font programs never reach the output.
+ *
+ * The new page box is the pdf.js scale-1 viewport (CropBox + effective
+ * rotation baked into the image), so cropped and rotated pages burn 1:1.
+ * Callers must fail-open: this throws on canvas/render failure (e.g.
+ * non-browser environments) and the export keeps its vector form.
+ */
+async function burnTextEditedPages(
+  doc: PDFDocument,
+  pages: PageInfo[],
+  editedPages: Set<number>,
+  fileName: string,
+): Promise<PDFDocument> {
+  const intermediate = await doc.save({ useObjectStreams: true });
+  const pdfjs = await getPdfJs();
+  // pdf.js transfers the data buffer to its worker — hand it a copy
+  const renderTask = pdfjs.getDocument({
+    data: new Uint8Array(intermediate),
+    cMapUrl: '/pdfjs/cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: '/pdfjs/standard_fonts/',
+  });
+  const rendered = await renderTask.promise;
+
+  try {
+    const out = await PDFDocument.create();
+    for (let i = 0; i < pages.length; i++) {
+      const p = pages[i];
+      if (!editedPages.has(i) || p.isBlank || p.originalIndex < 0) {
+        const [copied] = await out.copyPages(doc, [i]);
+        out.addPage(copied);
+        continue;
+      }
+      const rpage = await rendered.getPage(i + 1);
+      // scale-1 viewport = the exact display box the editor showed
+      // (CropBox-applied, effective rotation applied)
+      const base = rpage.getViewport({ scale: 1, rotation: p.rotation });
+      if (!(base.width > 0) || !(base.height > 0)) {
+        throw new Error(`burn: degenerate page box on page ${i + 1}`);
+      }
+      // renderPageToDataUrl clamps to browser canvas limits internally
+      const dataUrl = await renderPageToDataUrl(
+        rendered,
+        i,
+        p.rotation,
+        Math.round(base.width * (BURN_DPI / 72)),
+        'image/jpeg',
+        BURN_JPEG_QUALITY,
+      );
+      const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const img = await out.embedJpg(bytes);
+      const page = out.addPage([base.width, base.height]);
+      page.drawImage(img, { x: 0, y: 0, width: base.width, height: base.height });
+    }
+    out.setProducer('PdfEditor');
+    out.setModificationDate(new Date());
+    logAction(
+      'burn-textedit',
+      fileName,
+      `pages:${[...editedPages].sort((a, b) => a - b).map((n) => n + 1).join(',')} @${BURN_DPI}dpi`,
+    );
+    return out;
+  } finally {
+    // destroy the LOADING TASK (PDFDocumentProxy has no destroy) — tears the
+    // one-shot worker transport down; never fails the burn itself
+    try {
+      await renderTask.destroy();
+    } catch {
+      // already destroyed / worker gone
+    }
   }
 }

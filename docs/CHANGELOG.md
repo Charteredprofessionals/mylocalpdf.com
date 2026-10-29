@@ -2,6 +2,22 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.7.3] — 2026-10-29
+
+### Added — text-edit burn: edited pages are flattened to image pages on export (user-requested)
+
+- **Request**: "after text edit in reflow, export/save should burn the changes in pdf as image pdf" — after Edit Text (edit existing text in place), the saved file must carry the edits as pixels, immune to the viewer-font fragility the vector overlay path had (the v3.7.2 Acrobat font-extract bug was exactly that class), with the ORIGINAL text gone rather than merely covered.
+- **Mechanism** (`pdfExporter.ts`):
+  - `commitTextEdit` now tags both halves of an edit (whiteout cover + replacement text) with `origin: 'textedit'` (`AnnotationBase.origin?`, also survives session persistence/undo/duplicate via the existing spread-based actions).
+  - New burn pass inside `exportModifiedPdf`, running AFTER true redaction and BEFORE the final save: if any annotation on a page is flagged, the fully-vector intermediate is re-rendered through **pdf.js — the same engine as the on-screen preview** — and each flagged page is replaced by a fresh page holding one 200 DPI / q0.92 DCTDecode image of itself. Unedited pages are `copyPages`'d verbatim (fonts/links/structure intact), so burning is **page-level, not whole-document**: the rest of the file keeps its text layer.
+  - Rebuilding the output (instead of mutating `/Contents` in place) is what drops the original glyphs of edited pages — orphaned content streams and their font programs never reach the saved file; copy/search find nothing on burned pages.
+  - The new page box is the pdf.js scale-1 viewport (CropBox + effective rotation applied), so cropped and rotated pages burn 1:1 with the preview. `ensureFontFileLength1` runs on the final doc (burned pages carry no fonts; untouched pages stay healed).
+  - **Fail-open**: if pdf.js/canvas render fails (e.g. exotic browsers, memory), the export logs `burn-textedit-failed` and keeps the full-vector form — saving never breaks because of the burn.
+- **Known tradeoffs** (documented, accepted): burned pages lose select/search text (inherent to an image page); link annotations on a burned page become pixels; compress presets that rasterize the whole document already behaved this way.
+- **Verification**: browser E2E `scripts/e2e_burn_textedit.sh` (8 checks, new fixture `public/test-textedit.pdf`): no-flag control export keeps both pages' vector text; flagged export → burned page has ZERO extractable text, paints one DCTDecode image ≥150 dpi, no `BT` ops, while the control page keeps vector text; undo recomputes burn from live state; zero page errors. Bun harness `scripts/verify_burn_failopen.ts` (5 checks): detection + canvas-less fail-open contract (export succeeds, vector fallback complete).
+- **Gate**: tsc 0; eslint clean; regressions — verify_font_export 6/6, flatten-save 8/8, redaction 10/10, scanned/Edit-Text 20/20, main suite 17/17; `parse_export_check.ts` gains `burned-textedit` + `text-kept` modes; build:static green; CSP PASS.
+- DOCS: this entry; worklog Task 37; change-impact pdfExporter row; invariants Task-37 gotcha; troubleshooting row.
+
 ## [3.7.2] — 2026-10-29
 
 ### Fixed — Acrobat "Cannot extract the embedded font 'Carlito-Bold-<n>'" after text edit + save (user-reported)
