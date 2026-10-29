@@ -10,10 +10,26 @@ import "./globals.css";
 const IS_STATIC_EXPORT = process.env.BUILD_TARGET === "static";
 
 export const metadata: Metadata = {
-  title: "PdfEditor — Fast, Private PDF Editing",
+  metadataBase: new URL(
+    process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, '') ??
+      'https://pdfeditor.pages.dev',
+  ),
+  title: {
+    default: 'PdfEditor — Fast, Private PDF Editing',
+    template: '%s — PdfEditor',
+  },
   description:
-    "Offline-first PDF editor: text, shapes, annotations, whiteout redaction, signatures, form fields, page organization and lossless export — 100% in your browser.",
-  applicationName: "PdfEditor",
+    'Offline-first PDF editor: text, shapes, annotations, whiteout redaction, signatures, form fields, page organization and lossless export — 100% in your browser.',
+  applicationName: 'PdfEditor',
+  openGraph: {
+    type: 'website',
+    siteName: 'PdfEditor',
+    title: 'PdfEditor — Fast, Private PDF Editing',
+    description:
+      'Edit, annotate, redact, sign and organize PDFs for free — 100% in your browser, your files never leave your device.',
+    url: '/',
+  },
+  robots: { index: true, follow: true },
 };
 
 export const viewport: Viewport = {

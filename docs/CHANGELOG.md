@@ -2,6 +2,30 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.7.0] — 2026-10-29
+
+### Added — Cloudflare deployment, opt-in ads, SEO content routes
+
+**Cloudflare Pages static deployment** (runbook: `download/DEPLOYMENT.md`)
+- `BUILD_TARGET=static` branch in `next.config.ts` (`output: "export"`, `headers()` dropped) + `layout.tsx` gating of `headers()`/nonce so all routes prerender.
+- `npm run build:static` (`scripts/build-cloudflare.sh`): stashes the nonce proxy (incompatible with export), builds, regenerates `out/_headers`, restores the proxy via EXIT trap.
+- `scripts/gen_cloudflare_headers.mjs`: hash-based CSP per exported document (/, /help, /privacy — pretty-URL, .html and trailing-slash request paths; 404 literal path), same directive set as the nonce proxy, plus immutable caching for `/_next/static/*`. CSP stays scoped to document routes so worker/asset responses carry no CSP (matches proxy matcher).
+- `scripts/verify_csp_headers.mjs`: independent cross-check that every inline script of every exported document is covered (and no stale hashes) — PASS required.
+
+**Opt-in ad monetization** (ADR-0009; guide §4–5)
+- `AdsBanner.tsx`: single env-gated AdSense display unit on the Welcome screen only; renders null with zero network/DOM impact until `NEXT_PUBLIC_ADSENSE_CLIENT` + `NEXT_PUBLIC_ADSENSE_SLOT` are set at build time; collapses offline/blocked; no inline scripts (CSP-friendly in both build modes).
+- CSP plumbing gated on the same env in `src/proxy.ts` (nonce + strict-dynamic — script-src stays closed, Google's recommended strict-CSP pattern) and in the static `_headers` generator (explicit `pagead2.googlesyndication.com` script host + frame/img/connect hosts + `fundingchoicesmessages.google.com` for Google's certified CMP).
+- `public/ads.txt` (commented until a publisher id exists).
+
+**SEO content routes** (AdSense approval readiness)
+- `/help`: original, indexable how-to guide (quick start, tool groups, 6-question FAQ, CTAs) — server component, zero client JS.
+- `/privacy`: local-first privacy policy — local-only processing, IndexedDB inventory, full network-request disclosure (app delivery, optional jsDelivr OCR packs, ads/CMP), no-sale statement; contact address is a placeholder to replace before publishing.
+- `app/sitemap.ts` + `app/robots.ts` (replaces `public/robots.txt`; Sitemap URL follows `NEXT_PUBLIC_SITE_URL`), OpenGraph metadata + title template + `metadataBase` in the root layout, canonicals per page.
+- Welcome screen: subtle Help/Privacy footer links; `SeoShell` static chrome + `.seo-*` styles on existing design tokens.
+
+### Changed
+- Delivery zips regenerated (Task 17 layout); `download/*.zip` untracked via `.gitignore` and `.git` gc'd (661 MB → 85 MB) after workspace download failures caused by dead object accumulation.
+
 ## [3.6.2] — 2026-10-29
 
 ### Fixed — stray selection box around fresh pen/marker strokes (user-reported)

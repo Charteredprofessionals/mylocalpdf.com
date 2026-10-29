@@ -53,10 +53,13 @@ Builds without the vars are byte-identical to the ad-free product.
 ## 5. Going Live with AdSense — Runbook
 
 1. **Apply**: adsense.google.com → Add site (`yourdomain.com` from the Cloudflare
-   deployment) → submit payment details. Approval typically takes days–2 weeks
-   and needs indexable content (add a small landing/about section or help page
-   if rejected for "low value content" — a single-page tool app is often
-   rejected on first pass).
+   deployment) → submit payment details. Approval typically takes days–2 weeks.
+   **Approval assets are already shipped**: `/help` (original how-to guide +
+   FAQ), `/privacy` (policy disclosing ads/CMP), sitemap.xml, robots.txt and
+   OpenGraph metadata — plus a cross-linked footer on the welcome screen.
+   Before submitting: replace the placeholder contact address in `/privacy`
+   and set `NEXT_PUBLIC_SITE_URL` to your domain so canonicals/sitemap/robots
+   point at it.
 2. **Create the ad unit**: AdSense → Ads → By ad unit → Display ads →
    horizontal/responsive. Copy the `data-ad-slot` number and your
    `ca-pub-…` publisher id into the two env vars above, redeploy.

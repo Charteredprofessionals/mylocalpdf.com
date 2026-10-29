@@ -4,6 +4,7 @@
 // Open PDF (picker + drag-drop), Create Blank, Image→PDF, Recent files (LRU 10).
 
 import { useRef, useState } from 'react';
+import Link from 'next/link';
 import { FilePlus2, FileText, FolderOpen, Image as ImageIcon, X } from 'lucide-react';
 import { useAppStore, store } from '@/state/store';
 import { OPEN_ACCEPT } from '@/engine/convert';
@@ -116,6 +117,14 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
       {/* Single ad surface of the app (env-gated, renders null when ads are
           not configured) — Welcome stage only, never over the editor. */}
       <AdsBanner />
+
+      {/* Content routes — indexable pages (SEO/AdSense readiness) + quick
+          access to the privacy policy from the entry screen. */}
+      <nav className="welcome-footlinks" aria-label="Site links">
+        <Link href="/help">Help &amp; guide</Link>
+        <span aria-hidden="true">·</span>
+        <Link href="/privacy">Privacy</Link>
+      </nav>
     </div>
   );
 }
