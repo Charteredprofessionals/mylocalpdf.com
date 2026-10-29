@@ -2,6 +2,22 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.7.2] — 2026-10-29
+
+### Fixed — Acrobat "Cannot extract the embedded font 'Carlito-Bold-<n>'" after text edit + save (user-reported)
+
+- **Symptom**: after editing text and saving on a laptop, Adobe Acrobat warned "Cannot extract the embedded font 'Carlito-Bold-9742'. Some characters may not display or print correctly." pdf.js-based viewers (and the in-app canvas) rendered the same file fine.
+- **Root cause** (two pdf-lib defects, both reproduced in a minimal harness):
+  1. **Missing `/Length1`**: pdf-lib embeds custom TTFs as `/FontFile2` streams carrying only `/Filter /FlateDecode` — the spec-required `/Length1` (uncompressed byte length of the font program, PDF 32000-1 §7.4) is never written. pdf.js is lenient; **Acrobat strictly requires it to extract the font program**, fails, warns, and substitutes a fallback font.
+  2. **Random subset name**: the embedder names `BaseFont`/`FontDescriptor.FontName` via `context.addRandomSuffix(postscriptName)` → `Carlito-Bold-9742` (the exact name in the user's dialog, proving the failing font was our export's embed, not the source document's).
+- **Fix** (`pdfExporter.ts`):
+  - New `ensureFontFileLength1(doc)` — runs before every font-carrying save (`exportModifiedPdf`, `mergePdfBytes`, `extractPagesBytes`): `await doc.flush()` first (pdf-lib defers font embedding to save-time; flush is idempotent — `PDFFont.embed()` is `modified`-guarded), then for each FontDescriptor's `/FontFile2` inflate the stream with the native `DecompressionStream('deflate')` and stamp `Length1` = true uncompressed size. Also heals third-party source files re-saved through merge/split. FontFile3 (CFF) takes no /Length1 per spec — untouched.
+  - `getFont()` passes `customName` (TTF file stem, e.g. `Carlito-Bold`) so BaseFont is a clean PostScript name; the cache keys per face, so each name appears exactly once per document.
+- **Regression harness** `scripts/verify_font_export.ts` (bun, qpdf-backed, 6 checks): control reproduces BOTH defects on unpatched pdf-lib output (A1/A1b); patched output asserts /Length1 present (A2), equals the inflated size (A3), BaseFont is exactly `/Carlito-Bold` (A4), and `qpdf --check` exits 0 with no errors/warnings (A5). ALL PASS.
+- **Gate**: tsc 0; eslint clean; fast harnesses green (flatten ALL GREEN, redact ALL PASS, decompression limits 37/37); browser E2E — task13 17/17 (fonts B-suite + conversions + console health), annotate 21/21 (export round-trip through the new embed path); `build:static` green; `verify_csp_headers` PASS.
+- **Heal path for already-exported files**: re-save the affected PDF once through the updated app — the helper stamps the missing /Length1 on any FontFile2 it finds, so old exports open warning-free in Acrobat afterwards.
+- DOCS: troubleshooting symptom row, invariants Task-36 gotcha (flush-before-patch is load-bearing), change-impact Fonts row (stale `e2e_fonts.sh` reference replaced with the real harness); this entry + worklog Task 36.
+
 ## [3.7.1] — 2026-10-29
 
 ### Changed — first-load JS diet, workspace organization, AI-maintenance doc overhaul

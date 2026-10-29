@@ -7,7 +7,9 @@
 import {
   PDFDocument,
   StandardFonts,
+  PDFDict,
   PDFName,
+  PDFNumber,
   PDFRawStream,
   PDFString,
   degrees,
@@ -93,6 +95,47 @@ function assertNotEncrypted(doc: PDFDocument, ctx: string): void {
   }
 }
 
+/** Inflate a zlib (RFC 1950) payload with the native browser DecompressionStream. */
+async function inflateZlib(bytes: Uint8Array): Promise<Uint8Array> {
+  const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/**
+ * pdf-lib writes /FontFile2 (TrueType font program) streams WITHOUT the
+ * spec-required /Length1 key (uncompressed byte length — PDF 32000-1 §7.4).
+ * pdf.js tolerates the omission, but Adobe Acrobat fails to extract the font
+ * and warns: “Cannot extract the embedded font '<name>'. Some characters may
+ * not display or print correctly.” — reported on text-edit exports embedding
+ * our Carlito subsets (2026-10-29). Stamp /Length1 by inflating each Flate
+ * FontFile2 stream natively and measuring it. Also heals the same defect in
+ * third-party source documents we re-save (merge/split). FontFile3 (CFF) does
+ * not take /Length1 per spec, so it is left alone. Idempotent, cheap no-op
+ * when the document has no font programs. Exported for the regression harness
+ * (scripts/verify_font_export.ts).
+ */
+export async function ensureFontFileLength1(doc: PDFDocument): Promise<void> {
+  if (typeof DecompressionStream !== 'function') return; // very old browser — keep prior behavior
+  // pdf-lib defers font/image embedding to save-time (flush()); materialize
+  // the embedders now so the FontFile2 streams exist to be patched. flush()
+  // is idempotent (embed() is guarded by a `modified` flag) and save() calls
+  // it again harmlessly.
+  await doc.flush();
+  const fontFile2 = PDFName.of('FontFile2');
+  for (const [, object] of doc.context.enumerateIndirectObjects()) {
+    if (!(object instanceof PDFDict)) continue;
+    const stream = object.lookup(fontFile2); // resolves the FontDescriptor's FontFile2 ref
+    if (!(stream instanceof PDFRawStream)) continue;
+    if (stream.dict.get(PDFName.of('Length1'))) continue; // already spec-compliant
+    try {
+      const uncompressed = await inflateZlib(stream.contents);
+      stream.dict.set(PDFName.of('Length1'), PDFNumber.of(uncompressed.byteLength));
+    } catch {
+      // not zlib-flated / corrupt — leave untouched rather than guess
+    }
+  }
+}
+
 async function getFont(
   cache: FontCache,
   doc: PDFDocument,
@@ -105,13 +148,19 @@ async function getFont(
   // Named families embed their metric-compatible TrueType face (public/fonts/)
   // so exported text matches the canvas preview 1:1 — Standard-14 only covers
   // Helvetica/Times/Courier shapes. Subset keeps output PDFs small.
+  // customName pins a clean BaseFont/FontDescriptor.FontName (e.g. Carlito-Bold);
+  // pdf-lib otherwise appends a random “-<n>” suffix (addRandomSuffix), which is
+  // noise in font pickers and confusion when debugging viewer warnings.
   const ttf = FONT_FAMILY_TTF[family]?.[variant];
   const cacheKey = ttf ? `ttf:${ttf}` : FONT_FAMILY_PDF[family][variant];
   const cached = cache.get(cacheKey);
   if (cached) return cached;
 
   const font = ttf
-    ? await doc.embedFont(await fetchTtf(ttf), { subset: true })
+    ? await doc.embedFont(await fetchTtf(ttf), {
+        subset: true,
+        customName: ttf.replace(/\.ttf$/, ''),
+      })
     : await doc.embedFont(FONT_FAMILY_PDF[family][variant] as StandardFonts);
   cache.set(cacheKey, font);
   return font;
@@ -910,6 +959,7 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
       setLastRedactStats(null);
     }
 
+    await ensureFontFileLength1(doc); // Acrobat: FontFile2 needs /Length1
     const bytes = await doc.save({ useObjectStreams: true });
     logAction('export', input.fileName, `${pages.length} pages, ${annotations.length} annotations`);
     return bytes;
@@ -957,6 +1007,7 @@ export async function mergePdfBytes(
       });
     });
     if (strippedActions > 0) logAction('sanitize-actions', appendName, `defused:${strippedActions}`);
+    await ensureFontFileLength1(base); // copied pages may carry source font programs
     const bytes = await base.save({ useObjectStreams: true });
     logAction('merge', appendName, `+${copied.length} pages`);
     return { bytes, addedPages, startIndex };
@@ -984,6 +1035,7 @@ export async function extractPagesBytes(
       strippedActions += sanitizePageActiveContent(target, p.node);
     });
     if (strippedActions > 0) logAction('sanitize-actions', 'extract-pages', `defused:${strippedActions}`);
+    await ensureFontFileLength1(target); // copied pages may carry source font programs
     return await target.save({ useObjectStreams: true });
   } catch (error) {
     throw wrapError(ERROR_CODES.SPLIT_FAILED, error, 'extractPagesBytes');
