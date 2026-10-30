@@ -7,6 +7,7 @@
 
 import type { AnyAnnotation, DrawAnnotation } from '@/state/types';
 import { Row, type SetAnnotation } from './shared';
+import { NumberInput } from '../controls';
 
 interface DrawPropsProps {
   ann: DrawAnnotation;
@@ -39,15 +40,13 @@ export function DrawProps({ ann, set }: DrawPropsProps) {
         </Row>
       )}
       <Row label="Stroke width">
-        <input
-          type="number"
-          className="pe-input pe-number"
+        <NumberInput
           min={1}
           max={24}
           step={0.5}
           value={ann.strokeWidth}
-          onChange={(e) => set({ strokeWidth: Math.max(1, Math.min(24, Number(e.target.value) || 2.5)) } as never)}
-          aria-label="Stroke width"
+          onChange={(n) => set({ strokeWidth: Math.max(1, Math.min(24, n)) } as never)}
+          ariaLabel="Stroke width"
         />
       </Row>
     </>

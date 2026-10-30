@@ -8,6 +8,7 @@
 
 import { STAMP_PRESETS, type AnyAnnotation, type StampAnnotation } from '@/state/types';
 import { Row, type SetAnnotation } from './shared';
+import { NumberInput } from '../controls';
 
 interface StampPropsProps {
   ann: StampAnnotation;
@@ -39,14 +40,12 @@ export function StampProps({ ann, set }: StampPropsProps) {
         <input type="color" value={ann.bg} onChange={(e) => set({ bg: e.target.value })} aria-label="Stamp background" />
       </Row>
       <Row label="Font size">
-        <input
-          type="number"
-          className="pe-input pe-number"
+        <NumberInput
           min={8}
           max={36}
           value={ann.fontSize}
-          onChange={(e) => set({ fontSize: Math.max(8, Math.min(36, Number(e.target.value) || 14)) })}
-          aria-label="Stamp font size"
+          onChange={(n) => set({ fontSize: Math.max(8, Math.min(36, n)) })}
+          ariaLabel="Stamp font size"
         />
       </Row>
       <Row label="Date line">

@@ -7,6 +7,7 @@
 
 import type { AnyAnnotation, EraserAnnotation } from '@/state/types';
 import { Row, type SetAnnotation } from './shared';
+import { NumberInput } from '../controls';
 
 interface EraserPropsProps {
   ann: EraserAnnotation;
@@ -17,14 +18,12 @@ export function EraserProps({ ann, set }: EraserPropsProps) {
   return (
     <>
       <Row label="Brush size">
-        <input
-          type="number"
-          className="pe-input pe-number"
+        <NumberInput
           min={2}
           max={128}
           value={ann.strokeWidth}
-          onChange={(e) => set({ strokeWidth: Math.max(2, Math.min(128, Number(e.target.value) || 24)) } as never)}
-          aria-label="Content eraser brush size"
+          onChange={(n) => set({ strokeWidth: Math.max(2, Math.min(128, n)) } as never)}
+          ariaLabel="Content eraser brush size"
         />
       </Row>
       <div className="field-hint">

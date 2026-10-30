@@ -36,6 +36,7 @@ Cross-cutting couplings first, then per-area table. FACT unless tagged.
 | **Toolbars/dropdowns** | All menus | portalized Dropdown must re-anchor on content resize (ResizeObserver), section switching in store, exportActions wiring | suites touching affected menu |
 | **types.ts PageInfo/pages ops** | Reorder/rotate/delete/insert, export mapping | `originalIndex` preservation, ThumbnailSidebar DnD, reorganizer modal, exporter page mapping | `e2e_flex_sidebar_convert.sh` (sidebar DnD) + manual: **no dedicated organize suite exists** (testing.md gaps) |
 | **Tailwind/app.css** | Every visual | `globals.css` → tailwind, `app.css` custom classes (z-index ladder for overlays), theme variables (`ThemeName`: light/sepia/nordic/dark/oled) | visual smoke + affected suite |
+| **Modal shell / shared form controls** (`modals/Modal.tsx`, `controls.tsx`) | Focus behavior of EVERY dialog; typing comfort of every numeric field | New modals inherit entry-control initial focus (keep `onClose` cheap — inline is fine); any numeric input MUST use `<NumberInput>` from `controls.tsx` — a raw `value={n}` + `Number(e.target.value) \|\| k` handler reintroduces the clear-snap-back fight (Task 40) | `scripts/e2e_input_focus.sh` |
 
 ## Environment/config coupling
 

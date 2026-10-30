@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { store } from '@/state/store';
 import { Modal } from './Modal';
+import { NumberInput } from '../controls';
 import { parseRanges } from './DocumentModals';
 import { extractPagesBytes, exportModifiedPdf, rasterizeToPdfBytes } from '@/engine/pdfExporter';
 import { encryptPdfBytes } from '@/engine/protect';
@@ -150,14 +151,13 @@ export function SplitModal() {
       {mode === 'every' && (
         <div className="field">
           <label className="field-label">Pages per file</label>
-          <input
+          <NumberInput
             className="pe-input"
-            type="number"
             min={1}
             max={500}
             value={every}
-            onChange={(e) => setEvery(Number(e.target.value) || 1)}
-            aria-label="Pages per file"
+            onChange={setEvery}
+            ariaLabel="Pages per file"
           />
         </div>
       )}
@@ -508,13 +508,13 @@ export function HeaderFooterModal() {
         </div>
         <div className="field">
           <label className="field-label">Font size</label>
-          <input className="pe-input" type="number" min={6} max={36} value={cfg.fontSize}
-            onChange={(e) => patch({ fontSize: Number(e.target.value) || 10 })} aria-label="Font size" />
+          <NumberInput className="pe-input" min={6} max={36} value={cfg.fontSize}
+            onChange={(n) => patch({ fontSize: n || 10 })} ariaLabel="Font size" />
         </div>
         <div className="field">
           <label className="field-label">Margin (pt)</label>
-          <input className="pe-input" type="number" min={6} max={120} value={cfg.margin}
-            onChange={(e) => patch({ margin: Number(e.target.value) || 24 })} aria-label="Margin" />
+          <NumberInput className="pe-input" min={6} max={120} value={cfg.margin}
+            onChange={(n) => patch({ margin: n || 24 })} ariaLabel="Margin" />
         </div>
         <div className="field">
           <label className="field-label">Color</label>
@@ -525,13 +525,13 @@ export function HeaderFooterModal() {
       <div className="hf-grid">
         <div className="field">
           <label className="field-label">From page</label>
-          <input className="pe-input" type="number" min={1} max={pages.length} value={cfg.startPage}
-            onChange={(e) => patch({ startPage: Number(e.target.value) || 1 })} aria-label="From page" />
+          <NumberInput className="pe-input" min={1} max={pages.length} value={cfg.startPage}
+            onChange={(n) => patch({ startPage: n || 1 })} ariaLabel="From page" />
         </div>
         <div className="field">
           <label className="field-label">To page (0 = last)</label>
-          <input className="pe-input" type="number" min={0} max={pages.length} value={cfg.endPage}
-            onChange={(e) => patch({ endPage: Number(e.target.value) || 0 })} aria-label="To page" />
+          <NumberInput className="pe-input" min={0} max={pages.length} value={cfg.endPage}
+            onChange={(n) => patch({ endPage: n })} ariaLabel="To page" />
         </div>
       </div>
     </Modal>

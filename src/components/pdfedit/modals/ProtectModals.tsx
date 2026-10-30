@@ -7,6 +7,7 @@ import { Download, Sparkles } from 'lucide-react';
 import type { Worker as OcrWorker } from 'tesseract.js';
 import { store } from '@/state/store';
 import { Modal } from './Modal';
+import { NumberInput } from '../controls';
 import { isSafeLinkUrl } from '@/engine/sanitize';
 import { extractPageText, renderPageToDataUrl } from '@/engine/pdfRenderer';
 import { triggerAutoDownload } from '@/engine/storage';
@@ -62,7 +63,7 @@ export function WatermarkModal() {
       </div>
       <div className="prop-row">
         <label>Font size</label>
-        <input type="number" className="pe-input pe-number" min={10} max={140} value={fontSize} onChange={(e) => setFontSize(Number(e.target.value) || 48)} />
+        <NumberInput min={10} max={140} value={fontSize} onChange={(n) => setFontSize(n || 48)} ariaLabel="Watermark font size" />
       </div>
       <div className="prop-row">
         <label>Color</label>
@@ -136,17 +137,17 @@ export function BatesModal() {
         <label>Prefix</label>
         <input className="pe-input" value={prefix} onChange={(e) => setPrefix(e.target.value)} style={{ width: 90 }} aria-label="Bates prefix" />
         <label>Start</label>
-        <input type="number" className="pe-input pe-number" min={0} value={startNumber} onChange={(e) => setStartNumber(Number(e.target.value) || 1)} aria-label="Start number" />
+        <NumberInput min={0} value={startNumber} onChange={(n) => setStartNumber(n || 1)} ariaLabel="Start number" />
       </div>
       <div className="prop-row">
         <label>Suffix</label>
         <input className="pe-input" value={suffix} onChange={(e) => setSuffix(e.target.value)} style={{ width: 90 }} aria-label="Bates suffix" />
         <label>Digits</label>
-        <input type="number" className="pe-input pe-number" min={1} max={10} value={minDigits} onChange={(e) => setMinDigits(Number(e.target.value) || 4)} aria-label="Minimum digits" />
+        <NumberInput min={1} max={10} value={minDigits} onChange={(n) => setMinDigits(n || 4)} ariaLabel="Minimum digits" />
       </div>
       <div className="prop-row">
         <label>Font size</label>
-        <input type="number" className="pe-input pe-number" min={6} max={28} value={fontSize} onChange={(e) => setFontSize(Number(e.target.value) || 10)} />
+        <NumberInput min={6} max={28} value={fontSize} onChange={(n) => setFontSize(n || 10)} ariaLabel="Bates font size" />
         <label>Color</label>
         <input type="color" value={color} onChange={(e) => setColor(e.target.value)} aria-label="Bates color" />
       </div>

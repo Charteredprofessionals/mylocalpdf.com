@@ -667,3 +667,19 @@ Work Log:
 
 Stage Summary:
 - Delivery no longer depends on sandbox lifetime: `download/pdf-editor-workspace.zip` (36,446,810 B, 606 files incl. upload/) and `download/pdf-editor-source.zip` (14,048,623 B, 568 files) are tracked at v3.7.4; every future recycle restores them and the IDE Download button / HTTP mirror / split parts give three independent retrieval paths.
+
+---
+## Task 40 — (user-reported) "after entering a number, we need to click again to type again" — modal input focus/state audit + fix
+
+Task: audit the app for the reported interaction-failure class (Split tool given as the example) and fix every instance.
+
+Work Log:
+- REPRO: SplitModal "Pages per file" — one keystroke moved focus to the modal's X button. Root cause was NOT the input but the shared Modal shell: the initial-focus `useEffect` keyed on `[onClose]` + an inline `onClose` per render = effect re-ran on every keystroke, and `focusables()[0]` (header X button) stole focus. Systemic: every modal with a controlled input (Split, Extract, HeaderFooter, Watermark, Bates, Password, Settings…). E2E never caught it because agent-browser `type <sel>` re-focuses per action — only real keyboard flows hit the steal.
+- FIX A (Modal.tsx): apply initial focus only when the card doesn't already contain `document.activeElement`, and prefer INPUT/SELECT/TEXTAREA as the target (dialogs open ready-to-type). Re-render re-runs become no-ops; focus dropped by DOM removal (mode switches) is still recovered into the dialog.
+- FIX B (new `controls.tsx` `<NumberInput>`): raw-string-while-focused editing — the display mirrors keystrokes exactly, only `Number.isFinite` values are forwarded to the store, the raw buffer drops on blur. Replaced `Number(e.target.value) || k` at all 16 numeric sites (Split 1, HeaderFooter 4, Watermark 1, Bates 3, properties 7) with prior clamp/fallback semantics preserved as stored-value shaping. Empty/partial input commits nothing (the old code snapped cleared fields back to the fallback).
+- TESTS: new `scripts/e2e_input_focus.sh` — 11 checks (click once + keyboard-type "12"/"3" asserting focus persists and value=123; clear → stays empty; blur → stored value shows; extract modal focuses the range input on open; live parse hint; header/footer patch variant). Gate: tsc 0; eslint clean; sweep ALL GREEN (annotate 21, compress 14, session-restore 12, flatten 8, redaction 10, crop-margins 18, burn 13, scanned 20, ocr 17); verify_font_export + verify_burn_failopen PASS; build:static green; CSP PASS.
+- AUDIT NOTES (same class, checked and CLEAN): canvas text/callout inline editors use `dataset.focused` ref guards (focus once per edit session); CropMarginsPanel already used string-state margins (the model for NumberInput); ExtractPagesModal range input is text with render-time parse only; no unstable keys around inputs; toolbar controls are selects/checkboxes/toggles.
+
+Stage Summary:
+- One keystroke in any modal input now stays in that input; cleared number fields stay empty until a finite value is typed; every dialog opens with focus already on a typeable control. The failure class is regression-locked by e2e_input_focus.sh, and change-impact.md now states the NumberInput rule for future inputs.
+- DOCS: CHANGELOG [3.7.5]; change-impact.md "Modal shell / shared form controls" row; this entry.

@@ -7,6 +7,7 @@
 
 import type { AnyAnnotation, MarkupAnnotation } from '@/state/types';
 import { Row, type SetAnnotation } from './shared';
+import { NumberInput } from '../controls';
 
 interface MarkupPropsProps {
   ann: MarkupAnnotation;
@@ -21,15 +22,13 @@ export function MarkupProps({ ann, set }: MarkupPropsProps) {
       </Row>
       {ann.style !== 'highlight' && (
         <Row label="Thickness">
-          <input
-            type="number"
-            className="pe-input pe-number"
+          <NumberInput
             min={1}
             max={8}
             step={0.5}
             value={ann.thickness}
-            onChange={(e) => set({ thickness: Math.max(1, Math.min(8, Number(e.target.value) || 2)) })}
-            aria-label="Markup thickness"
+            onChange={(n) => set({ thickness: Math.max(1, Math.min(8, n)) })}
+            ariaLabel="Markup thickness"
           />
         </Row>
       )}

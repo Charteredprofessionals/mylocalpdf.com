@@ -8,6 +8,7 @@
 
 import type { AnyAnnotation, CalloutAnnotation } from '@/state/types';
 import { Row, type SetAnnotation } from './shared';
+import { NumberInput } from '../controls';
 
 interface CalloutPropsProps {
   ann: CalloutAnnotation;
@@ -39,26 +40,22 @@ export function CalloutProps({ ann, set, updateLive, commitHistory }: CalloutPro
         <input type="color" value={ann.strokeColor ?? '#ca8a04'} onChange={(e) => set({ strokeColor: e.target.value })} aria-label="Callout border color" />
       </Row>
       <Row label="Border width">
-        <input
-          type="number"
-          className="pe-input pe-number"
+        <NumberInput
           min={0.5}
           max={6}
           step={0.5}
           value={ann.borderWidth ?? 1.5}
-          onChange={(e) => set({ borderWidth: Math.max(0.5, Math.min(6, Number(e.target.value) || 1.5)) })}
-          aria-label="Callout border width"
+          onChange={(n) => set({ borderWidth: Math.max(0.5, Math.min(6, n)) })}
+          ariaLabel="Callout border width"
         />
       </Row>
       <Row label="Font size">
-        <input
-          type="number"
-          className="pe-input pe-number"
+        <NumberInput
           min={8}
           max={36}
           value={ann.fontSize}
-          onChange={(e) => set({ fontSize: Math.max(8, Math.min(36, Number(e.target.value) || 12)) })}
-          aria-label="Callout font size"
+          onChange={(n) => set({ fontSize: Math.max(8, Math.min(36, n)) })}
+          ariaLabel="Callout font size"
         />
       </Row>
       <div className="field-hint">

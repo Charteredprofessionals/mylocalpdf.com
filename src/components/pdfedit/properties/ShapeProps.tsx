@@ -9,6 +9,7 @@
 
 import type { AnyAnnotation, ShapeAnnotation } from '@/state/types';
 import { Row, type SetAnnotation } from './shared';
+import { NumberInput } from '../controls';
 
 interface ShapePropsProps {
   ann: ShapeAnnotation;
@@ -22,13 +23,11 @@ export function ShapeProps({ ann, set }: ShapePropsProps) {
         <input type="color" value={ann.strokeColor} onChange={(e) => set({ strokeColor: e.target.value })} aria-label="Stroke color" />
       </Row>
       <Row label="Stroke width">
-        <input
-          type="number"
-          className="pe-input pe-number"
+        <NumberInput
           min={0}
           max={24}
           value={ann.strokeWidth}
-          onChange={(e) => set({ strokeWidth: Number(e.target.value) || 1 })}
+          onChange={(n) => set({ strokeWidth: n || 1 })}
         />
       </Row>
       <Row label="Fill">

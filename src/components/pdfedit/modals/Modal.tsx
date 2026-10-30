@@ -30,8 +30,20 @@ export function Modal({
           'button, input, select, textarea, [tabindex]:not([tabindex="-1"])',
         ),
       ).filter((el) => !el.hasAttribute('disabled') && el.offsetParent !== null);
-    const first = focusables()[0];
-    first?.focus();
+    // Initial focus: prefer a text-entry control, and never steal focus that
+    // already lives inside the card. Task 40: the old unconditional focus()
+    // re-ran whenever [onClose] changed — every modal passes an inline
+    // onClose, i.e. a fresh identity on EVERY parent render, so one keystroke
+    // in any controlled input re-ran this effect and yanked focus out of the
+    // field ("type one digit, click again to type the next"). The guard makes
+    // re-runs no-ops while the user types; focus lost to DOM removal (mode
+    // switches) is still recovered into the dialog.
+    const list = focusables();
+    const entry = list.find(
+      (el) =>
+        el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA',
+    );
+    if (!card.contains(document.activeElement)) (entry ?? list[0])?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();

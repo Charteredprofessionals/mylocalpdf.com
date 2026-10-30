@@ -2,6 +2,18 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.7.5] — 2026-10-30
+
+### Fixed — modal inputs no longer steal focus mid-typing; number fields no longer fight the typist (user-reported)
+
+- **Request**: "audit for edge cases failure bugs like when we use split tools — after entering a number, we need to click again to type again".
+- **Root cause (systemic)**: `Modal.tsx`'s initial-focus effect depended on `[onClose]`, and every modal passes an inline `onClose={() => store.closeModal()}` — a fresh function identity on every parent render. One keystroke in any controlled input → setState → re-render → effect re-ran → `focusables()[0].focus()` yanked focus out of the field (first focusable = the header X button). EVERY modal with an input was affected (Split, Extract, Header/Footer, Watermark, Bates, Password, Settings, …). Browser E2E never caught it: selector-targeted `type` re-focuses per action — only real keyboard flows hit the steal.
+  - Fix: initial focus is applied only when nothing inside the card is focused yet (`card.contains(document.activeElement)` guard) and prefers a text-entry control (INPUT/SELECT/TEXTAREA) over the first button, so dialogs open ready-to-type; re-renders can no longer steal focus, while focus dropped by DOM removal (mode switches) is still recovered into the dialog.
+- **Second class, same symptom**: numeric inputs used `value={n}` + `onChange={e => set(Number(e.target.value) || k)}` — clearing the field snapped back to the fallback mid-edit and clamps rewrote the value under the caret. New shared `<NumberInput>` (`src/components/pdfedit/controls.tsx`): raw text lives in local state while focused (display mirrors keystrokes exactly), only finite numbers are forwarded, buffer drops on blur. All 16 sites migrated: Split "pages per file", Header/Footer ×4, Watermark font size, Bates ×3, properties panels ×8 (text size, markup thickness, stamp size, eraser brush, shape stroke, callout border + font, draw stroke). Prior clamp/fallback semantics are preserved as stored-value shaping; an empty/partial field commits nothing.
+- **Verification**: new `scripts/e2e_input_focus.sh` 11/11 (multi-digit focus persistence, no snap-back on clear, blur commits, entry-control initial focus, live range parse, patch-based field variant); full sweep ALL GREEN — annotate 21, compress 14, session-restore 12, flatten 8, redaction 10, crop-margins 18, burn 13, scanned 20, OCR engines 17; bun harnesses verify_font_export + verify_burn_failopen PASS; tsc 0; eslint clean; build:static green; CSP PASS.
+- **Invariant recorded** (`docs/change-impact.md` new row): any future numeric input MUST use `<NumberInput>` — a raw `Number(...) || k` handler reintroduces the fight; new modals inherit entry-control initial focus.
+- DOCS: this entry; worklog Task 40; change-impact row.
+
 ## [3.7.4] — 2026-10-30
 
 ### Added — tunable text-edit burn quality (Settings → Save & Export)

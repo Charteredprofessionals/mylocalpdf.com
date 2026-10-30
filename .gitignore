@@ -79,3 +79,6 @@ scripts/.ocr_*_raw.json
 
 # wrangler local runtime state (miniflare sqlite) — regenerable, never track
 .wrangler/
+
+# split-part fallbacks for chat delivery (regenerable via split from the tracked zips)
+/download/parts/

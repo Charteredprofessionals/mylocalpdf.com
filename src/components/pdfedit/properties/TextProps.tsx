@@ -13,6 +13,7 @@ import {
   type TextAnnotation,
 } from '@/state/types';
 import { Row, type SetAnnotation } from './shared';
+import { NumberInput } from '../controls';
 
 interface TextPropsProps {
   ann: TextAnnotation;
@@ -41,13 +42,11 @@ export function TextProps({ ann, set, updateLive, commitHistory }: TextPropsProp
         </select>
       </Row>
       <Row label="Size">
-        <input
-          type="number"
-          className="pe-input pe-number"
+        <NumberInput
           min={6}
           max={96}
           value={ann.fontSize}
-          onChange={(e) => set({ fontSize: Number(e.target.value) || 12 })}
+          onChange={(n) => set({ fontSize: n || 12 })}
         />
       </Row>
       <Row label="Color">
