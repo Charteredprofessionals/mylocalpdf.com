@@ -299,6 +299,10 @@ export function installDebugHook() {
             w: Math.round(l.rect.width * 10) / 10,
             h: Math.round(l.rect.height * 10) / 10,
           },
+          fontFamily: l.fontFamily,
+          fontSize: Math.round(l.fontSize * 10) / 10,
+          bold: l.bold,
+          italic: l.italic,
         })),
       };
     },

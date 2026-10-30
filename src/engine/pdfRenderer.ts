@@ -137,6 +137,18 @@ export function clearRenderCache(): void {
   rasterCachePixels = 0;
 }
 
+/**
+ * Monotonic id of the currently loaded document — bumped inside loadDocument
+ * before the new doc reaches any component. Component-level caches keyed by
+ * page index alone (thumbnails, text lines, …) MUST include this: PageCanvas
+ * instances survive a document switch (key is sequenceIndex-based), so a
+ * bare `${originalIndex}:${rotation}` key serves the PREVIOUS document's
+ * data for the new one (Task 41: stale Edit-Text lines across files).
+ */
+export function currentDocEpoch(): number {
+  return docEpoch;
+}
+
 export async function renderPageToCanvas(
   pdfDoc: PdfDocumentProxy,
   { canvas, pageIndex, zoom, rotation }: RenderTarget,

@@ -1,17 +1,18 @@
 'use client';
 
 // useTextTools — edit-existing-text (B4) + the "add new text" half of the
-// dual-mode Text tool. Owns the text-line cache (per originalIndex:rotation),
-// the Sejda locate-mode overlays, the in-place line editor draft and the
-// throttled hover hit-test. Extracted verbatim from PageCanvas.tsx.
+// dual-mode Text tool. Owns the text-line cache (per docEpoch +
+// originalIndex:rotation), the Sejda locate-mode overlays, the in-place line
+// editor draft and the throttled hover hit-test. Extracted verbatim from
+// PageCanvas.tsx.
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { store } from '@/state/store';
 import { getPageTextLines, hitTestLine, sampleLineColors, type TextLine } from '@/engine/textEdit';
 import { logAction } from '@/engine/audit';
-import type { PdfDocumentProxy } from '@/engine/pdfRenderer';
+import { currentDocEpoch, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import type { ToolDefaults } from '@/state/store';
-import type { PageInfo, ToolType } from '@/state/types';
+import type { AnyAnnotation, PageInfo, ToolType } from '@/state/types';
 import { LOCATE_MAX, type DragState, type PageEff, type Pt } from './shared';
 
 interface TextToolsDeps {
@@ -36,28 +37,64 @@ export function useTextTools(deps: TextToolsDeps) {
   // tool is active (capped so pathologically dense pages stay smooth)
   const [locateLines, setLocateLines] = useState<TextLine[]>([]);
   const linesCache = useRef<Map<string, TextLine[]>>(new Map());
-  const linesLoading = useRef<Set<string>>(new Set());
+  // In-flight extraction PROMISES (not just a flag): the hover pipeline and
+  // the click handler race on the same key. A flag that makes the click's
+  // call return [] while the hover's extraction is still running means the
+  // click reads "no editable text" and the user must CLICK AGAIN (Task 41 —
+  // the exact report). Sharing the promise lets both callers wait for one
+  // extraction.
+  const linesPending = useRef<Map<string, Promise<TextLine[]>>>(new Map());
   const lastHoverTs = useRef(0);
   const skipCommitRef = useRef(false);
+
+  // Task 41: PageCanvas instances survive a document switch (their key is
+  // sequenceIndex-based), so every per-document cache in this hook MUST be
+  // scoped to the doc epoch — otherwise Edit Text serves the PREVIOUS
+  // document's lines for the new one (stale outlines, wrong editor text,
+  // covers placed over unrelated content). Reset-during-render also closes
+  // any editor/hover the old document left open.
+  const docEpoch = currentDocEpoch();
+  const [prevEpoch, setPrevEpoch] = useState(docEpoch);
+  if (prevEpoch !== docEpoch) {
+    setPrevEpoch(docEpoch);
+    setHoverLine(null);
+    setEditDraft(null);
+    setLocateLines([]);
+  }
+  // Ref resets can't run during render (react-hooks/refs) — a layout effect
+  // flushes before the browser paints/processes the next pointer event, so
+  // no click can observe the old document's caches.
+  useLayoutEffect(() => {
+    linesCache.current = new Map();
+    linesPending.current = new Map();
+  }, [docEpoch]);
 
   // ---------- edit-existing-text helpers (B4) ----------
 
   const ensureLines = useCallback(async (): Promise<TextLine[]> => {
     if (page.isBlank) return [];
-    const key = `${page.originalIndex}:${page.rotation}`;
+    // epoch read at call time: a line extraction that resolves AFTER a
+    // document switch lands under the old epoch key and can never serve the
+    // new document (belt-and-braces with the reset above).
+    const epoch = currentDocEpoch();
+    const key = `${epoch}:${page.originalIndex}:${page.rotation}`;
     const cached = linesCache.current.get(key);
     if (cached) return cached;
-    if (linesLoading.current.has(key)) return [];
-    linesLoading.current.add(key);
-    try {
-      const lines = await getPageTextLines(pdfDoc, page.originalIndex, page.rotation);
-      linesCache.current.set(key, lines);
-      return lines;
-    } catch {
-      return [];
-    } finally {
-      linesLoading.current.delete(key);
-    }
+    const inflight = linesPending.current.get(key);
+    if (inflight) return inflight;
+    const p = (async () => {
+      try {
+        const lines = await getPageTextLines(pdfDoc, page.originalIndex, page.rotation);
+        linesCache.current.set(key, lines);
+        return lines;
+      } catch {
+        return [];
+      } finally {
+        linesPending.current.delete(key);
+      }
+    })();
+    linesPending.current.set(key, p);
+    return p;
   }, [pdfDoc, page.originalIndex, page.rotation, page.isBlank]);
 
   // Sejda locate mode: pre-detect lines as soon as a text tool activates so
@@ -73,6 +110,29 @@ export function useTextTools(deps: TextToolsDeps) {
       cancelled = true;
     };
   }, [activeTool, ensureLines]);
+
+  /**
+   * Existing Edit-Text annotations on THIS page that sit on the same visual
+   * line as `rect` — i.e. a previous replacement that must be swapped out
+   * when the line is edited again. Overlap must cover ≥40% of the smaller
+   * rect's height so the tail of a tall replacement text (height 1.6×fontSize
+   * reaches ~2.5pt into the NEXT line at 13.5pt leading) never nukes a
+   * neighbouring line's edit.
+   */
+  const texteditOverlappingLine = (rect: TextLine['rect']): AnyAnnotation[] => {
+    const s = store.getSnapshot();
+    const h = (a: AnyAnnotation) => Math.min(a.height, rect.height) * 0.4;
+    return s.annotations.filter(
+      (a) =>
+        a.origin === 'textedit' &&
+        a.pageIndex === sequenceIndex &&
+        a.x < rect.x + rect.width &&
+        a.x + a.width > rect.x &&
+        a.y < rect.y + rect.height &&
+        a.y + a.height > rect.y &&
+        Math.min(a.y + a.height, rect.y + rect.height) - Math.max(a.y, rect.y) >= h(a),
+    );
+  };
 
   const commitTextEdit = (raw: string) => {
     const draft = editDraft;
@@ -96,8 +156,13 @@ export function useTextTools(deps: TextToolsDeps) {
       height: line.rect.height + pad * 2,
       fill: draft.background,
     };
+    // Re-edit of an already-edited line: swap the STALE pair out in the same
+    // history step instead of stacking a second replacement over the first.
+    const stale = texteditOverlappingLine(line.rect);
+    const staleIds = stale.map((a) => a.id);
     if (!newText.trim()) {
-      store.addAnnotation(cover); // erase original text
+      if (staleIds.length) store.replaceAnnotations(staleIds, [cover]);
+      else store.addAnnotation(cover); // erase original text
       store.setTool('select');
       logAction('erase-text', `page ${sequenceIndex + 1}`);
       return;
@@ -109,10 +174,10 @@ export function useTextTools(deps: TextToolsDeps) {
         Math.max(line.rect.width + line.fontSize * 2, newText.length * line.fontSize * 0.55),
       ),
     );
-    store.addAnnotations([
+    const pair = [
       cover,
       {
-        type: 'text',
+        type: 'text' as const,
         origin: 'textedit' as const,
         pageIndex: sequenceIndex,
         x: line.rect.x + 1,
@@ -125,9 +190,11 @@ export function useTextTools(deps: TextToolsDeps) {
         color: draft.color,
         bold: line.bold,
         italic: line.italic,
-        align: 'left',
+        align: 'left' as const,
       },
-    ]);
+    ];
+    if (staleIds.length) store.replaceAnnotations(staleIds, pair);
+    else store.addAnnotations(pair);
     store.setTool('select');
     logAction('edit-text', `page ${sequenceIndex + 1}`);
   };
@@ -139,10 +206,25 @@ export function useTextTools(deps: TextToolsDeps) {
       store.toast('Text is too small to edit. Please zoom in and try again');
       return;
     }
-    const colors = sampleLineColors(canvasRef.current, hit.rect, zoom)
-      ?? { text: '#111111', background: '#ffffff' };
+    // Sample with the canvas's TRUE device scale (device px per PDF unit),
+    // not `zoom`: the backing store is zoom*dpr*clampScale, so on Retina
+    // laptops a zoom-scaled rect reads the top-left quarter of the line —
+    // wrong colors for the cover (Task 41).
+    const canvas = canvasRef.current;
+    const deviceScale = canvas && eff.w > 0 ? canvas.width / (eff.w * zoom) : 0;
+    const sampled = deviceScale > 0 ? sampleLineColors(canvas, hit.rect, deviceScale) : undefined;
+    // Re-click on an already-edited line: the line cache still holds the
+    // ORIGINAL glyphs (they live under the cover), so prefill the editor
+    // with the CURRENT replacement text + its color — editing then swaps the
+    // stale pair (commitTextEdit) instead of typing over the old original.
+    const existing = texteditOverlappingLine(hit.rect).find((a) => a.type === 'text');
+    const draftLine: TextLine = existing ? { ...hit, text: (existing as { text: string }).text } : hit;
+    const colors = {
+      text: (existing as { color?: string } | undefined)?.color ?? sampled?.text ?? '#111111',
+      background: sampled?.background ?? '#ffffff',
+    };
     skipCommitRef.current = false;
-    setEditDraft({ line: hit, color: colors.text, background: colors.background });
+    setEditDraft({ line: draftLine, color: colors.text, background: colors.background });
   };
 
   // "add new text" half of the dual-mode Text tool (empty-space click)

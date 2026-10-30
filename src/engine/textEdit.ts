@@ -58,6 +58,7 @@ function familyFromName(name: string): FontFamilyKey {
   if (/garamond/.test(n)) return 'times';
   if (/georgia|gelasio|dejavu[\s_-]*serif/.test(n)) return 'georgia';
   if (/times|tinos|liberation[\s_-]*serif/.test(n)) return 'times';
+  if (/palatino|book antiqua|bookman/.test(n)) return 'times';
   if (/arial|liberation[\s_-]*sans/.test(n)) return 'arial';
   if (/helvetica/.test(n)) return 'helvetica';
   if (/verdana|dejavu[\s_-]*sans/.test(n)) return 'verdana';
@@ -65,6 +66,28 @@ function familyFromName(name: string): FontFamilyKey {
   if (/serif|book|roman|minion|cambria/.test(n)) return 'serif';
   if (/courier|mono|consolas|menlo|roboto.?mono/i.test(n)) return 'mono';
   if (/script|cursive|hand|signatra|dancing/i.test(n)) return 'cursive';
+  return 'inter';
+}
+
+/**
+ * Family for one run. The original font name (when recoverable) is the most
+ * specific signal; familyFromName's 'inter' return means NOTHING matched —
+ * only then do we fall back to pdf.js's own generic classification from
+ * getTextContent().styles ('serif' | 'sans-serif' | 'monospace'), which is
+ * available even for opaque subset ids like 'g_d0_f1'. Task 41: legal docs
+ * with embedded subsets used to degrade to Inter (sans) and the replacement
+ * text visibly clashed with the serif body.
+ */
+function familyFromRun(
+  fontName: string,
+  realName: string,
+  generic: string | undefined,
+): FontFamilyKey {
+  const fromName = familyFromName(realName || fontName);
+  if (fromName !== 'inter') return fromName;
+  if (generic === 'serif') return 'times';
+  if (generic === 'sans-serif') return 'arial';
+  if (generic === 'monospace') return 'mono';
   return 'inter';
 }
 
@@ -97,6 +120,14 @@ export async function getPageTextLines(
   const page = await pdfDoc.getPage(originalIndex + 1);
   const viewport = page.getViewport({ scale: 1, rotation });
   const content = await page.getTextContent();
+
+  // pdf.js's own generic classification per font id (works even when the
+  // original font name is an opaque subset id like 'g_d0_f1').
+  const genericFamily = new Map<string, string>();
+  for (const [id, st] of Object.entries(content.styles ?? {})) {
+    const fam = (st as { fontFamily?: string } | undefined)?.fontFamily;
+    if (fam) genericFamily.set(id, fam);
+  }
 
   const runs: RawRun[] = [];
   for (const raw of content.items) {
@@ -131,20 +162,32 @@ export async function getPageTextLines(
   }
   if (!runs.length) return [];
 
-  // Resolve real font names where possible (populated after first render)
-  const realNames = new Map<string, string>();
+  // Resolve real font names + style flags where possible (populated after
+  // first render). The exported font object carries `bold`/`italic` flags
+  // that are far more reliable than parsing the (often subset-prefixed or
+  // missing) name.
+  interface FontMeta {
+    real: string;
+    bold: boolean | null;
+    italic: boolean | null;
+  }
+  const fontMeta = new Map<string, FontMeta>();
   for (const run of runs) {
-    if (realNames.has(run.fontName)) continue;
+    if (fontMeta.has(run.fontName)) continue;
     let real = '';
+    let bold: boolean | null = null;
+    let italic: boolean | null = null;
     try {
       const obj = (page as unknown as {
-        commonObjs?: { get?: (k: string) => { name?: string; loadedName?: string } };
+        commonObjs?: { get?: (k: string) => { name?: string; loadedName?: string; bold?: boolean; italic?: boolean } };
       }).commonObjs?.get?.(run.fontName);
       real = obj?.name ?? obj?.loadedName ?? '';
+      if (typeof obj?.bold === 'boolean') bold = obj.bold;
+      if (typeof obj?.italic === 'boolean') italic = obj.italic;
     } catch {
       // font object not resolved — fall back to the internal id
     }
-    realNames.set(run.fontName, real);
+    fontMeta.set(run.fontName, { real, bold, italic });
   }
 
   // Group runs into lines: same perpendicular offset (up axis), tolerance
@@ -174,7 +217,9 @@ export async function getPageTextLines(
     let prevEnd = 0;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     let fontSize = 0;
-    let fontName = '';
+    // Dominant run (largest advance) decides the line's style — more
+    // representative than "last run with a resolvable name".
+    let dominant: RawRun | null = null;
     for (const run of g.runs) {
       const gap = along(run) - prevEnd;
       if (prevEnd > 0 && gap > run.fontSize * 0.22 && !/\s$/.test(text) && !/^\s/.test(run.text)) {
@@ -183,7 +228,7 @@ export async function getPageTextLines(
       text += run.text;
       prevEnd = along(run) + run.advance;
       fontSize = Math.max(fontSize, run.fontSize);
-      if (!fontName || realNames.get(run.fontName)) fontName = realNames.get(run.fontName) || run.fontName;
+      if (!dominant || run.advance > dominant.advance) dominant = run;
 
       // corners of this run's box (baseline start/end + ascent/descent)
       const asc = run.fontSize * 0.92;
@@ -202,6 +247,8 @@ export async function getPageTextLines(
       }
     }
     if (!text.trim()) continue;
+    const meta = dominant ? fontMeta.get(dominant.fontName) : undefined;
+    const fontName = meta?.real || dominant?.fontName || '';
     const style = styleFromName(fontName);
     lines.push({
       text,
@@ -213,9 +260,13 @@ export async function getPageTextLines(
       },
       baselineY: g.runs[0].baselineY,
       fontSize,
-      fontFamily: familyFromName(fontName),
-      bold: style.bold,
-      italic: style.italic,
+      fontFamily: familyFromRun(
+        dominant?.fontName ?? '',
+        meta?.real ?? '',
+        dominant ? genericFamily.get(dominant.fontName) : undefined,
+      ),
+      bold: meta?.bold ?? style.bold,
+      italic: meta?.italic ?? style.italic,
     });
   }
   return lines;
@@ -284,21 +335,23 @@ export function snappedBarRect(
 
 /**
  * Sample text + background colors for a line rect from the RENDERED page
- * canvas. Text color = darkest pixel cluster; background = most common light
- * color at the rect edges. Returns undefined for blank pages / no canvas.
+ * canvas. `deviceScale` is the canvas's DEVICE pixels per PDF user unit
+ * (canvas.width / (pageW * zoom) — includes dpr and clampScale). Text color =
+ * darkest pixel cluster; background = most common light color at the rect
+ * edges. Returns undefined for blank pages / no canvas.
  */
 export function sampleLineColors(
   canvas: HTMLCanvasElement | null,
   rect: { x: number; y: number; width: number; height: number },
-  zoom: number,
+  deviceScale: number,
 ): { text: string; background: string } | undefined {
   if (!canvas || !canvas.width || !canvas.height) return undefined;
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) return undefined;
-  const px = Math.max(0, Math.floor(rect.x * zoom));
-  const py = Math.max(0, Math.floor(rect.y * zoom));
-  const pw = Math.min(canvas.width - px, Math.max(1, Math.ceil(rect.width * zoom)));
-  const ph = Math.min(canvas.height - py, Math.max(1, Math.ceil(rect.height * zoom)));
+  const px = Math.max(0, Math.floor(rect.x * deviceScale));
+  const py = Math.max(0, Math.floor(rect.y * deviceScale));
+  const pw = Math.min(canvas.width - px, Math.max(1, Math.ceil(rect.width * deviceScale)));
+  const ph = Math.min(canvas.height - py, Math.max(1, Math.ceil(rect.height * deviceScale)));
   if (pw <= 0 || ph <= 0) return undefined;
   let data: Uint8ClampedArray;
   try {

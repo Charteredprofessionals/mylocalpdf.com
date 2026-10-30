@@ -39,6 +39,27 @@ export function annotationActions(ctx: AnnotationCtx) {
       return fulls;
     },
 
+    /**
+     * Atomic remove+insert in ONE history step (Task 41). Re-editing an
+     * already-edited text line used to STACK a second whiteout+text pair over
+     * the first — double-printed text in the editor and in the burned export.
+     * The Edit-Text commit now swaps the stale pair for the new one with a
+     * single undo step that restores the pre-edit state exactly.
+     */
+    replaceAnnotations(
+      removeIds: string[],
+      addList: Array<NewAnnotation<AnyAnnotation>>,
+    ): AnyAnnotation[] {
+      const remove = new Set(removeIds);
+      const fulls = addList.map((ann) => ({ ...ann, id: ann.id ?? uid() })) as AnyAnnotation[];
+      commit(
+        [...getState().annotations.filter((a) => !remove.has(a.id)), ...fulls],
+        getState().pages,
+        fulls.length ? { selectedAnnotationId: fulls[fulls.length - 1].id } : {},
+      );
+      return fulls;
+    },
+
     /** Live update without history (drag move / resize in progress). */
     updateAnnotationLive(id: string, patch: Partial<AnyAnnotation> | Record<string, unknown>) {
       set({
