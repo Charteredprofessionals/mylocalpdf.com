@@ -65,8 +65,12 @@ scripts/export-b64.json
 scripts/export_check.pdf
 scripts/.ocr_*_raw.json
 
-# regenerable delivery zips (rebuild via scripts/rebuild-zips.sh — never track:
-# 8 historical ~35MB copies bloated .git to 661MB before gc)
+# regenerable delivery zips (rebuild via scripts/rebuild-zips.sh)
+# EXCEPTION (Task 39): the CURRENT version's two zips are force-tracked
+# (git add -f) so sandbox recycles restore them — untracked copies here get
+# wiped between sessions, which broke user downloads twice. Replace the
+# tracked blobs on each version bump; do NOT accumulate historical copies
+# (8 copies once bloated .git to 661MB before gc).
 /download/*.zip
 
 # temp mirror of delivery files served by the dev server for chat downloads

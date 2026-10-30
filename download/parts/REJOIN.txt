@@ -1,0 +1,16 @@
+Rejoin the split zip parts (only needed if the full zips fail to download):
+
+macOS / Linux (in the folder containing the parts):
+  cat pdf-editor-workspace.zip.part-* > pdf-editor-workspace.zip
+  cat pdf-editor-source.zip.part-* > pdf-editor-source.zip
+
+Windows (cmd.exe, in the folder containing the parts):
+  copy /b pdf-editor-workspace.zip.part-00+pdf-editor-workspace.zip.part-01+pdf-editor-workspace.zip.part-02+pdf-editor-workspace.zip.part-03 pdf-editor-workspace.zip
+  copy /b pdf-editor-source.zip.part-00+pdf-editor-source.zip.part-01 pdf-editor-source.zip
+
+Expected sizes after rejoin:
+  pdf-editor-workspace.zip  = 36,446,810 bytes (35 MB)
+  pdf-editor-source.zip     = 14,048,623 bytes (14 MB)
+
+Then: unzip pdf-editor-workspace.zip -d pdfeditor && cd pdfeditor
+      npm install && npm run build:static && npx wrangler pages deploy out

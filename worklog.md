@@ -654,3 +654,16 @@ Work Log:
 
 Stage Summary:
 - The text-edit burn is now tunable without touching code: Settings → Save & Export exposes burn resolution (150/200/300/400 DPI) and JPEG quality, persisted and honored by every saving path. The 300-DPI browser E2E proves the pref physically reaches the embedded image pixels, clamp harnesses prove hostile inputs can't break the export, and the two E2E-environment traps met on the way are recorded so the next agent doesn't re-chase them.
+
+---
+## Task 39 — delivery durability: track the delivery zips (chore, user-reported breakage)
+
+Task: (user-reported) "not available for download" — the v3.7.4 zips and the /downloads HTTP mirror kept dying between turns.
+
+Work Log:
+- ROOT CAUSE: sandbox recycles between IM turns restore the tree from git; `.gitignore` excludes `/download/*.zip` and `/public/downloads/` (40325c7 — anti-.git-bloat), so EVERY delivery was ephemeral: zips rebuilt+verified at turn end were wiped before the user clicked. The user's IDE file browser only lists the git working tree, so gitignored zips never appeared there either.
+- FIX: `git add -f` the two v3.7.4 zips ONCE (one-time ~50MB; on future version bumps replace the blobs the same way). Tracked files survive every recycle and show in the IDE browser → download/ → Download button. .gitignore comment updated to record the exception; rebuild-zips.sh stays the regenerator.
+- MIRROR: public/downloads/ restored (still ephemeral by design — dev-server only). FALLBACK: 9MB split parts + REJOIN.txt in download/parts/ (untracked) for a possible IDE size cap.
+
+Stage Summary:
+- Delivery no longer depends on sandbox lifetime: `download/pdf-editor-workspace.zip` (36,446,810 B, 606 files incl. upload/) and `download/pdf-editor-source.zip` (14,048,623 B, 568 files) are tracked at v3.7.4; every future recycle restores them and the IDE Download button / HTTP mirror / split parts give three independent retrieval paths.
