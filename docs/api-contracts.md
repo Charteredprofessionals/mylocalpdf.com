@@ -24,6 +24,8 @@ Installed by `src/components/pdfedit/debugHook.ts` in `PdfEditorApp.tsx`. **Cons
 | `debugExport` / `debugExportFull` | export current doc; Full returns `{ b64 }` — **must be valid base64** (past bug: latin1 raw) | export verification |
 | `debugVerifyExport` | pdf.js round-trip of exported bytes → e.g. `page1View` (/CropBox check) | `e2e_crop_margins.sh` |
 | `debugPageText` | `(n) => Promise<string>` — text of page n | OCR round-trip proof |
+| `debugTextLines` | `(n) => Promise<{ count, lines: [{ text, rect, fontFamily, fontSize, bold, italic }] }>` | markup snap, font-detection E2E |
+| `debugTextBlocks` | `(n) => Promise<{ lineCount, count, blocks: [{ kind, lines, rect, first }] }>` — OpenAcro paragraph clustering (Task 42) | `e2e_textedit_blocks.sh` |
 | `debugAdvancedOcr` | runs `buildSearchableOcrPdf` end-to-end | `e2e_task13_ocr_engines.sh` C-suite |
 | `debugConvertDocx` / `debugConvertEpub` / `debugDocxToPdf` | office converters → Blob/bytes | D1/E1/G1 |
 | `debugPreflight` | PDF/A report → `window.__pdfeditPreflight` | F1 |

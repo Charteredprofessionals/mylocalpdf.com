@@ -172,6 +172,7 @@ export interface WhiteoutAnnotation extends AnnotationBase {
   type: 'whiteout';
   fill?: string; // sampled page background color (default white)
   redact?: boolean; // true → TRUE redaction: underlying content is REMOVED from the exported PDF (Redact tool default); absent/false → visual cover only (Whiteout tool)
+  isTextCover?: boolean; // true → Edit-Text cover (origin 'textedit'): export excises the original BT..ET show-text operators under it (Phase A, Task 42) before drawing the replacement text
 }
 
 export interface ImageAnnotation extends AnnotationBase {

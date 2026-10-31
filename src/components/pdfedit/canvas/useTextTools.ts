@@ -2,13 +2,22 @@
 
 // useTextTools — edit-existing-text (B4) + the "add new text" half of the
 // dual-mode Text tool. Owns the text-line cache (per docEpoch +
-// originalIndex:rotation), the Sejda locate-mode overlays, the in-place line
-// editor draft and the throttled hover hit-test. Extracted verbatim from
-// PageCanvas.tsx.
+// originalIndex:rotation), the OpenAcro paragraph-block overlays (Task 42:
+// emerald boxes around semantic paragraphs, hover highlight, block-level
+// click hit-testing with nearest-line snap), the in-place line editor draft
+// and the throttled hover hit-test. Extracted verbatim from PageCanvas.tsx.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { store } from '@/state/store';
-import { getPageTextLines, hitTestLine, sampleLineColors, type TextLine } from '@/engine/textEdit';
+import {
+  clusterParagraphs,
+  getPageTextLines,
+  hitTestBlock,
+  hitTestLine,
+  sampleLineColors,
+  type TextBlock,
+  type TextLine,
+} from '@/engine/textEdit';
 import { logAction } from '@/engine/audit';
 import { currentDocEpoch, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import type { ToolDefaults } from '@/state/store';
@@ -30,13 +39,16 @@ interface TextToolsDeps {
 
 export function useTextTools(deps: TextToolsDeps) {
   const { activeTool, page, sequenceIndex, pdfDoc, zoom, eff, defaults, canvasRef, dragRef, setEditingId } = deps;
-  // edit-existing-text (B4)
-  const [hoverLine, setHoverLine] = useState<TextLine | null>(null);
+  // edit-existing-text (B4) — Task 42: hover/locate are BLOCK-level (OpenAcro
+  // frames whole paragraphs); the editor draft stays line-level.
+  const [hoverBlock, setHoverBlock] = useState<TextBlock | null>(null);
   const [editDraft, setEditDraft] = useState<{ line: TextLine; color: string; background: string } | null>(null);
-  // Sejda "locate mode": dashed outlines on every detected line while a text
-  // tool is active (capped so pathologically dense pages stay smooth)
-  const [locateLines, setLocateLines] = useState<TextLine[]>([]);
+  // OpenAcro "locate mode": emerald dashed outlines around every semantic
+  // paragraph block while a text tool is active (capped so pathologically
+  // dense pages stay smooth)
+  const [locateBlocks, setLocateBlocks] = useState<TextBlock[]>([]);
   const linesCache = useRef<Map<string, TextLine[]>>(new Map());
+  const blocksCache = useRef<Map<string, TextBlock[]>>(new Map());
   // In-flight extraction PROMISES (not just a flag): the hover pipeline and
   // the click handler race on the same key. A flag that makes the click's
   // call return [] while the hover's extraction is still running means the
@@ -57,9 +69,9 @@ export function useTextTools(deps: TextToolsDeps) {
   const [prevEpoch, setPrevEpoch] = useState(docEpoch);
   if (prevEpoch !== docEpoch) {
     setPrevEpoch(docEpoch);
-    setHoverLine(null);
+    setHoverBlock(null);
     setEditDraft(null);
-    setLocateLines([]);
+    setLocateBlocks([]);
   }
   // Ref resets can't run during render (react-hooks/refs) — a layout effect
   // flushes before the browser paints/processes the next pointer event, so
@@ -67,6 +79,7 @@ export function useTextTools(deps: TextToolsDeps) {
   useLayoutEffect(() => {
     linesCache.current = new Map();
     linesPending.current = new Map();
+    blocksCache.current = new Map();
   }, [docEpoch]);
 
   // ---------- edit-existing-text helpers (B4) ----------
@@ -97,19 +110,31 @@ export function useTextTools(deps: TextToolsDeps) {
     return p;
   }, [pdfDoc, page.originalIndex, page.rotation, page.isBlank]);
 
-  // Sejda locate mode: pre-detect lines as soon as a text tool activates so
-  // (a) the dashed outlines render before the first click and (b) the hit
-  // test on click is served from a warm cache.
+  /** Paragraph blocks for this page — clustered from the (cached) lines. */
+  const ensureBlocks = useCallback(async (): Promise<TextBlock[]> => {
+    const lines = await ensureLines();
+    if (!lines.length) return [];
+    const key = `${currentDocEpoch()}:${page.originalIndex}:${page.rotation}`;
+    const cached = blocksCache.current.get(key);
+    if (cached) return cached;
+    const blocks = clusterParagraphs(lines);
+    blocksCache.current.set(key, blocks);
+    return blocks;
+  }, [ensureLines, page.originalIndex, page.rotation]);
+
+  // OpenAcro locate mode: pre-cluster blocks as soon as a text tool activates
+  // so (a) the emerald outlines render before the first click and (b) the
+  // block hit test on click is served from a warm cache.
   useEffect(() => {
     if (activeTool !== 'edittext' && activeTool !== 'text') return;
     let cancelled = false;
-    void ensureLines().then((lines) => {
-      if (!cancelled) setLocateLines(lines.slice(0, LOCATE_MAX));
+    void ensureBlocks().then((blocks) => {
+      if (!cancelled) setLocateBlocks(blocks.slice(0, LOCATE_MAX));
     });
     return () => {
       cancelled = true;
     };
-  }, [activeTool, ensureLines]);
+  }, [activeTool, ensureBlocks]);
 
   /**
    * Existing Edit-Text annotations on THIS page that sit on the same visual
@@ -137,7 +162,7 @@ export function useTextTools(deps: TextToolsDeps) {
   const commitTextEdit = (raw: string) => {
     const draft = editDraft;
     setEditDraft(null);
-    setHoverLine(null);
+    setHoverBlock(null);
     if (!draft || skipCommitRef.current) return;
     const newText = raw.replace(/\n+$/, '');
     const line = draft.line;
@@ -155,6 +180,10 @@ export function useTextTools(deps: TextToolsDeps) {
       width: line.rect.width + pad * 2,
       height: line.rect.height + pad * 2,
       fill: draft.background,
+      // Task 42: tagged so export runs Phase A anti-ghost excision — the
+      // original line's BT..ET operators are removed from the content stream
+      // before the replacement is drawn (no hidden selectable text).
+      isTextCover: true,
     };
     // Re-edit of an already-edited line: swap the STALE pair out in the same
     // history step instead of stacking a second replacement over the first.
@@ -248,49 +277,59 @@ export function useTextTools(deps: TextToolsDeps) {
     store.setTool('select', { selectedAnnotationId: ann.id });
   };
 
-  /** Throttled hover hit-test for the overlay move pipeline (≤ one per 80ms). */
-  const maybeHoverLine = (pt: Pt) => {
+  /** Throttled hover hit-test for the overlay move pipeline (≤ one per 80ms).
+   *  Task 42: highlights the whole paragraph BLOCK under the pointer. */
+  const maybeHoverBlock = (pt: Pt) => {
     const now = performance.now();
     if (now - lastHoverTs.current > 80) {
       lastHoverTs.current = now;
-      void ensureLines().then((lines) => setHoverLine(hitTestLine(lines, pt.x, pt.y)));
+      void ensureBlocks().then((blocks) => setHoverBlock(hitTestBlock(blocks, pt.x, pt.y)?.block ?? null));
     }
   };
 
   /** Down-branch for the text tools. Returns true when the event was handled. */
   const onPointerDown = (pt: Pt): boolean => {
     if (activeTool !== 'edittext' && activeTool !== 'text') return false;
-    // Sejda dual-mode Text tool: click existing text to edit it in place,
-    // click empty space to add a new text box (Edit Text itself only edits
-    // — an empty click there explains why nothing opened).
-    void ensureLines().then((lines) => {
-      const hit = hitTestLine(lines, pt.x, pt.y);
-      if (hit) {
-        openLineEditorFromHit(hit);
+    // OpenAcro dual-mode Text tool: click inside a paragraph block to edit
+    // the NEAREST line in place (clicks in the leading between lines work
+    // too), click empty space to add a new text box (Edit Text itself only
+    // edits — an empty click there explains why nothing opened).
+    void ensureBlocks().then((blocks) => {
+      const blockHit = hitTestBlock(blocks, pt.x, pt.y);
+      if (blockHit) {
+        openLineEditorFromHit(blockHit.line);
         return;
       }
-      if (activeTool === 'edittext') {
-        store.toast('No editable text here — scanned pages need OCR first (Protect → Advanced OCR)');
-        return;
-      }
-      createTextAt(pt);
+      void ensureLines().then((lines) => {
+        const hit = hitTestLine(lines, pt.x, pt.y);
+        if (hit) {
+          openLineEditorFromHit(hit);
+          return;
+        }
+        if (activeTool === 'edittext') {
+          store.toast('No editable text here — scanned pages need OCR first (Protect → Advanced OCR)');
+          return;
+        }
+        createTextAt(pt);
+      });
     });
     dragRef.current = null;
     return true;
   };
 
   return {
-    hoverLine,
+    hoverBlock,
     editDraft,
-    locateLines,
+    locateBlocks,
     skipCommitRef,
     ensureLines,
+    ensureBlocks,
     commitTextEdit,
     createTextAt,
-    maybeHoverLine,
+    maybeHoverBlock,
     onPointerDown,
-    setHoverLine,
+    setHoverBlock,
     setEditDraft,
-    setLocateLines,
+    setLocateBlocks,
   };
 }

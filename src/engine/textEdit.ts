@@ -272,6 +272,185 @@ export async function getPageTextLines(
   return lines;
 }
 
+// ---------- OpenAcro-style paragraph blocks (Task 42) ----------
+
+/**
+ * A semantic paragraph block: the lines that belong to one logical unit —
+ * a numbered clause, a paragraph, an isolated heading. OpenAcro frames these
+ * with one emerald dashed box (instead of one box per line) and opens the
+ * editor on the nearest line when the user clicks anywhere inside the box.
+ */
+export interface TextBlock {
+  lines: TextLine[];
+  /** Union of member line rects, expanded by BLOCK_PAD on every side. */
+  rect: { x: number; y: number; width: number; height: number };
+  kind: 'paragraph' | 'list' | 'heading';
+}
+
+/** Geometric padding around a block's line union (OpenAcro parity). */
+const BLOCK_PAD = 2.5;
+/** Hanging-indent tolerance: a continuation line may start up to 45pt left
+ *  or right of the previous line without breaking the block (legal clauses
+ *  with "(1)" markers, first-line text indents, dedents at a list's end). */
+const HANGING_INDENT_PT = 45;
+/** Length cap for the isolated-heading rule ("AND", "WHEREAS:", titles). */
+const HEADING_MAX_CHARS = 32;
+
+/**
+ * A line that OPENS a list item — numbered legal clauses "(1)" / "(2)",
+ * letters "A." / "B.", decimals "1." / "2)", romanettes "i." / "iv." and
+ * bullets. Such a line always starts a NEW block even when the leading to
+ * the previous line is tight: a clause header glued to the previous
+ * paragraph's last line is still a new clause.
+ */
+export function isListItemStart(line: TextLine): boolean {
+  const t = line.text.trimStart();
+  if (!t) return false;
+  if (/^\(\s*\d{1,3}\s*[.)]/.test(t)) return true; // (1) (2. (12)
+  if (/^\(\s*[a-zA-Z]\s*[.)]/.test(t)) return true; // (a) (B.
+  if (/^\d{1,3}\s*[.)]\s/.test(t)) return true; // 1. / 2) + space
+  if (/^[•▪◦‣·*]\s/.test(t)) return true; // bullet
+  if (/^[-–—]\s/.test(t)) return true; // dash bullet
+  if (/^[A-Z]\s*[.)]\s/.test(t)) return true; // A. / B) + space
+  if (/^(?:i{1,3}|iv|v|vi{1,3}|ix|x)\s*[.)]\s/i.test(t)) return true; // i. / iv.
+  return false;
+}
+
+/**
+ * A short standalone keyword / section heading — a centered "AND", a
+ * "WHEREAS:" opener, an all-caps title line. Must read as visually isolated
+ * (centered relative to the text column, indented, or much narrower than
+ * the column) so ordinary short sentence lines never split their paragraph.
+ */
+export function isHeadingOrShortKeyword(
+  line: TextLine,
+  content: { left: number; right: number },
+): boolean {
+  const t = line.text.trim();
+  if (!t || t.length > HEADING_MAX_CHARS) return false;
+  const letters = t.replace(/[^A-Za-z]/g, '');
+  const caps = letters.length > 0 && letters === letters.toUpperCase();
+  const colon = /[:：]\s*$/.test(t);
+  if (!caps && !colon) return false;
+  const contentWidth = Math.max(1, content.right - content.left);
+  const lineCenter = line.rect.x + line.rect.width / 2;
+  const contentCenter = content.left + contentWidth / 2;
+  const centered = Math.abs(lineCenter - contentCenter) < contentWidth * 0.1;
+  const indented = line.rect.x - content.left > Math.max(12, line.fontSize * 2);
+  const narrow = line.rect.width < contentWidth * 0.45;
+  return centered || indented || narrow;
+}
+
+/**
+ * OpenAcro paragraph clustering (Task 42). Groups extracted lines into
+ * semantic blocks with three boundary rule families:
+ *  - semantic starts: `isListItemStart` and `isHeadingOrShortKeyword` always
+ *    break (and a heading line also ends the block before it);
+ *  - adaptive leading: a vertical gap between consecutive line rects larger
+ *    than max(5, fontSize × 0.7) breaks (plain body leading ≈ 1-2pt never
+ *    does — paragraph spacing always does);
+ *  - geometry: indent jumps beyond the 45pt hanging tolerance, font-size
+ *    jumps > 30% (headings/captions) and deep out-dents break.
+ * Known scope: single-column documents (legal agreements, letters). The
+ * y-then-x sort makes multi-column pages degrade to per-line blocks — never
+ * to WRONG groupings.
+ */
+export function clusterParagraphs(lines: TextLine[]): TextBlock[] {
+  if (!lines.length) return [];
+  const sorted = [...lines].sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
+  let left = Infinity;
+  let right = -Infinity;
+  for (const ln of sorted) {
+    left = Math.min(left, ln.rect.x);
+    right = Math.max(right, ln.rect.x + ln.rect.width);
+  }
+  const content = { left, right };
+
+  const blocks: TextBlock[] = [];
+  let cur: TextLine[] = [];
+  let curKind: TextBlock['kind'] = 'paragraph';
+  const flush = () => {
+    if (!cur.length) return;
+    let x = Infinity, y = Infinity, r = -Infinity, b = -Infinity;
+    for (const ln of cur) {
+      x = Math.min(x, ln.rect.x);
+      y = Math.min(y, ln.rect.y);
+      r = Math.max(r, ln.rect.x + ln.rect.width);
+      b = Math.max(b, ln.rect.y + ln.rect.height);
+    }
+    blocks.push({
+      lines: [...cur],
+      rect: {
+        x: x - BLOCK_PAD,
+        y: y - BLOCK_PAD,
+        width: r - x + BLOCK_PAD * 2,
+        height: b - y + BLOCK_PAD * 2,
+      },
+      kind: curKind,
+    });
+    cur = [];
+  };
+
+  for (const ln of sorted) {
+    if (!cur.length) {
+      cur.push(ln);
+      curKind = isHeadingOrShortKeyword(ln, content) ? 'heading' : isListItemStart(ln) ? 'list' : 'paragraph';
+      continue;
+    }
+    const prev = cur[cur.length - 1];
+    const startsList = isListItemStart(ln);
+    const startsHeading = isHeadingOrShortKeyword(ln, content);
+    const gap = ln.rect.y - (prev.rect.y + prev.rect.height);
+    const gapBreak = gap > Math.max(5, Math.max(prev.fontSize, ln.fontSize) * 0.7);
+    const dx = ln.rect.x - prev.rect.x;
+    const indentBreak = dx > HANGING_INDENT_PT || dx < -HANGING_INDENT_PT;
+    const sizeBreak =
+      Math.abs(ln.fontSize - prev.fontSize) > Math.max(1, Math.max(prev.fontSize, ln.fontSize) * 0.3);
+    if (startsList || startsHeading || curKind === 'heading' || gapBreak || indentBreak || sizeBreak) {
+      flush();
+      cur.push(ln);
+      curKind = startsHeading ? 'heading' : startsList ? 'list' : 'paragraph';
+    } else {
+      cur.push(ln);
+    }
+  }
+  flush();
+  return blocks;
+}
+
+/**
+ * OpenAcro block-level hit test: the topmost block whose padded rect
+ * contains the point wins, and within it the line whose vertical span is
+ * nearest the pointer is returned — a click in the leading BETWEEN lines
+ * still opens the editor on the right line (no "must click exactly on the
+ * glyphs" misses). Lines the click is horizontally inside of are preferred.
+ * Returns null when the point sits inside no block.
+ */
+export function hitTestBlock(
+  blocks: TextBlock[],
+  x: number,
+  y: number,
+): { block: TextBlock; line: TextLine } | null {
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i];
+    const r = b.rect;
+    if (x < r.x || x > r.x + r.width || y < r.y || y > r.y + r.height) continue;
+    let best: TextLine | null = null;
+    let bestDist = Infinity;
+    for (const ln of b.lines) {
+      const cy = ln.rect.y + ln.rect.height / 2;
+      const insideX = x >= ln.rect.x - 2 && x <= ln.rect.x + ln.rect.width + 2;
+      const d = Math.abs(y - cy) + (insideX ? 0 : 12);
+      if (d < bestDist) {
+        bestDist = d;
+        best = ln;
+      }
+    }
+    if (best) return { block: b, line: best };
+  }
+  return null;
+}
+
 /** Topmost line whose rect contains the point (with small padding). */
 export function hitTestLine(lines: TextLine[], x: number, y: number): TextLine | null {
   const pad = 2;

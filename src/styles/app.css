@@ -1642,11 +1642,25 @@ kbd {
   .properties-panel { width: 200px; }
 }
 
-/* ---------- v3: edit existing text (B4) ---------- */
-.edittext-hover {
+/* ---------- v3: edit existing text (B4) + OpenAcro blocks (Task 42) ---------- */
+/* OpenAcro locate mode: one emerald dashed frame around every semantic
+   paragraph block while a text tool is active — targets are visible before
+   you click (35% opacity, emerald-500 #10b981). */
+.edittext-block-box {
   position: absolute;
-  border: 1.5px dashed var(--accent);
-  background: var(--accent-soft);
+  border: 1px dashed #10b981;
+  background: rgba(16, 185, 129, 0.02);
+  border-radius: 2px;
+  opacity: 0.85;
+  pointer-events: none;
+  z-index: 69;
+}
+/* Hover feedback: darker emerald (emerald-600 #059669) + slight tint over
+   the whole block under the pointer. */
+.edittext-block-hover {
+  position: absolute;
+  border: 1.5px dashed #059669;
+  background: rgba(16, 185, 129, 0.06);
   border-radius: 2px;
   pointer-events: none;
   z-index: 70;
@@ -1663,17 +1677,6 @@ kbd {
   cursor: text;
   z-index: 80;
 }
-/* Sejda locate mode: every detected line shows a faint dashed frame while a
-   text tool is active — targets are visible before you click (35% opacity). */
-.edittext-locate {
-  position: absolute;
-  border: 1px dashed var(--accent);
-  border-radius: 2px;
-  opacity: 0.35;
-  pointer-events: none;
-  z-index: 69;
-}
-
 /* ---------- scanned-documents notice (Sejda parity) ---------- */
 .scanned-notice-head {
   display: flex;

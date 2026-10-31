@@ -35,7 +35,7 @@ import {
   replacedImageOverlays,
 } from './canvas/AnnotationLayer';
 import { cropShadeOverlay, cropConfirmBar } from './canvas/cropOverlays';
-import { locateLineBoxes, hoverLineBox, editDraftEditor } from './canvas/TextAndSticky';
+import { locateBlockBoxes, hoverBlockBox, editDraftEditor } from './canvas/TextAndSticky';
 import { drawPreview, eraserPreview, polyPreview, rectPreview } from './canvas/previews';
 
 interface Props {
@@ -162,9 +162,9 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
   if (prevTool !== activeTool) {
     setPrevTool(activeTool);
     if (activeTool !== 'edittext' && activeTool !== 'text') {
-      text.setHoverLine(null);
+      text.setHoverBlock(null);
       text.setEditDraft(null);
-      text.setLocateLines([]);
+      text.setLocateBlocks([]);
     }
     if (activeTool !== 'crop') {
       crop.setCropDraft(null);
@@ -234,7 +234,7 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
     const d = drag.current;
 
     if ((activeTool === 'edittext' || activeTool === 'text') && !text.editDraft && !d) {
-      text.maybeHoverLine(pt);
+      text.maybeHoverBlock(pt);
       return;
     }
     if (!d) return;
@@ -322,7 +322,7 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
         }}
         onPointerLeave={() => {
           setCursor({ x: 0, y: 0, active: false });
-          text.setHoverLine(null);
+          text.setHoverBlock(null);
           ink.setEraserRing(null);
         }}
       >
@@ -331,8 +331,8 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
         {pageAnnotations.map((ann, idx) => renderAnnotation(ann, idx, actx))}
         {(activeTool === 'edittext' || activeTool === 'text') && !text.editDraft && (
           <>
-            {locateLineBoxes(text.locateLines, zoom)}
-            {hoverLineBox(text.hoverLine, zoom)}
+            {locateBlockBoxes(text.locateBlocks, zoom)}
+            {hoverBlockBox(text.hoverBlock, zoom)}
           </>
         )}
         {text.editDraft && editDraftEditor(text.editDraft, zoom, text.commitTextEdit, text.skipCommitRef)}

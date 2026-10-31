@@ -1,14 +1,14 @@
 'use client';
 
-// TextAndSticky — renderers for 'text' and 'sticky' annotations, the Sejda
-// locate-mode dashed line overlays, the hover highlight and the in-place
-// line editor used by the edit-existing-text tool (B4). Extracted verbatim
-// from PageCanvas.tsx.
+// TextAndSticky — renderers for 'text' and 'sticky' annotations, the OpenAcro
+// locate-mode emerald paragraph-block overlays, the block hover highlight and
+// the in-place line editor used by the edit-existing-text tool (B4 + Task 42).
+// Extracted verbatim from PageCanvas.tsx.
 
 import type { ReactNode, RefObject } from 'react';
 import { store } from '@/state/store';
 import { FONT_FAMILY_CSS, type AnyAnnotation, type StickyAnnotation, type TextAnnotation } from '@/state/types';
-import type { TextLine } from '@/engine/textEdit';
+import type { TextBlock, TextLine } from '@/engine/textEdit';
 import { placeCaretEnd, type AnnotationCtx } from './shared';
 
 export function textView(ann: TextAnnotation, ctx: AnnotationCtx): ReactNode {
@@ -82,33 +82,37 @@ export function stickyView(ann: StickyAnnotation, ctx: AnnotationCtx): ReactNode
   );
 }
 
-/** Dashed locate-mode outlines for every detected text line (capped). */
-export function locateLineBoxes(locateLines: TextLine[], zoom: number): ReactNode {
-  return locateLines.map((ln, i) => (
+/**
+ * OpenAcro locate mode (Task 42): one emerald dashed frame around every
+ * semantic paragraph block (clause/paragraph/heading) — not one per line —
+ * capped like the old per-line boxes so dense pages stay smooth.
+ */
+export function locateBlockBoxes(locateBlocks: TextBlock[], zoom: number): ReactNode {
+  return locateBlocks.map((b, i) => (
     <div
-      key={`locate-${i}`}
-      className="edittext-locate"
+      key={`block-${i}`}
+      className="edittext-block-box"
       style={{
-        left: ln.rect.x * zoom,
-        top: ln.rect.y * zoom,
-        width: ln.rect.width * zoom,
-        height: ln.rect.height * zoom,
+        left: b.rect.x * zoom,
+        top: b.rect.y * zoom,
+        width: b.rect.width * zoom,
+        height: b.rect.height * zoom,
       }}
     />
   ));
 }
 
-/** Hover highlight over the text line under the pointer. */
-export function hoverLineBox(hoverLine: TextLine | null, zoom: number): ReactNode {
-  if (!hoverLine) return null;
+/** Hover highlight over the whole paragraph block under the pointer. */
+export function hoverBlockBox(hoverBlock: TextBlock | null, zoom: number): ReactNode {
+  if (!hoverBlock) return null;
   return (
     <div
-      className="edittext-hover"
+      className="edittext-block-hover"
       style={{
-        left: hoverLine.rect.x * zoom,
-        top: hoverLine.rect.y * zoom,
-        width: hoverLine.rect.width * zoom,
-        height: hoverLine.rect.height * zoom,
+        left: hoverBlock.rect.x * zoom,
+        top: hoverBlock.rect.y * zoom,
+        width: hoverBlock.rect.width * zoom,
+        height: hoverBlock.rect.height * zoom,
       }}
     />
   );

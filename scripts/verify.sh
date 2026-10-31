@@ -15,7 +15,7 @@ echo "== 3/4 debug-hook contract (E2E depends on these names — ADR-0007) =="
 HOOK="src/components/pdfedit/debugHook.ts"
 for member in store debugExport debugExportFull debugVerifyExport debugRasterize debugPageText \
               debugAdvancedOcr debugOcrLangs debugOcrBoot debugConvertDocx debugConvertEpub debugPreflight audit \
-              debugRedactVerify debugAnnotStats debugPageImages debugReplaceImage; do
+              debugRedactVerify debugAnnotStats debugPageImages debugReplaceImage debugTextLines debugTextBlocks; do
   # accept both `name:` and shorthand `name,` property forms
   if ! grep -qE "(^|[^a-zA-Z])${member}\s*[,:]" "$HOOK"; then
     echo "  MISSING hook member: ${member}"; FAIL=1

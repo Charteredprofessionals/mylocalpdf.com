@@ -727,6 +727,30 @@ function collectRedactRects(pages: PageInfo[], annotations: AnyAnnotation[]): Ma
   return map;
 }
 
+/**
+ * Phase A (anti-ghost, Task 42) rects: Edit-Text whiteout covers — whiteout
+ * boxes with origin 'textedit' (tagged isTextCover). Under each cover the
+ * ORIGINAL line's show-text operators are excised from the content stream
+ * BEFORE the replacement text is drawn, so no viewer can ever extract the
+ * hidden old glyphs — including the vector fail-open path where the
+ * text-edit burn pass failed. Rects are converted to unrotated user space
+ * with the exact same mapping the cover rectangles are drawn with, so
+ * surgery and cover always agree (same contract as collectRedactRects).
+ */
+function collectTextCoverRects(pages: PageInfo[], annotations: AnyAnnotation[]): Map<number, RedactRect[]> {
+  const map = new Map<number, RedactRect[]>();
+  pages.forEach((p, i) => {
+    const rects: RedactRect[] = [];
+    for (const a of annotations) {
+      if (a.pageIndex !== i || a.type !== 'whiteout' || a.origin !== 'textedit' || a.isTextCover === false) continue;
+      const r = displayRectToUser(a.x, a.y, a.width, a.height, p.width, p.height, p.rotation);
+      rects.push({ x: r.x, y: r.y, w: r.width, h: r.height });
+    }
+    if (rects.length) map.set(i, rects);
+  });
+  return map;
+}
+
 /** Replace Sejda-style tokens in header/footer text. */
 function expandTokens(
   text: string,
@@ -871,6 +895,32 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
       const istats = await applyImageReplacements(doc, input.imageReplacements);
       if (istats.applied > 0 || istats.skipped > 0) {
         logAction('image-replace-apply', input.fileName, `applied:${istats.applied} skipped:${istats.skipped}`);
+      }
+    }
+
+    // PHASE A — anti-ghost operator excision (Task 42): remove the ORIGINAL
+    // BT..ET show-text operators under every Edit-Text cover BEFORE any
+    // replacement is drawn (running after would kill our own replacement
+    // glyphs — they sit exactly under the cover). Runs before draw time and
+    // FAIL-OPEN: an excision problem (opaque encryption, exotic operators)
+    // degrades to the historical whiteout-only behavior instead of failing
+    // the save; the burn pass below still drops the glyphs in the common
+    // path, so this only matters for the vector fail-open path.
+    const textCoverRects = collectTextCoverRects(pages, annotations);
+    if (textCoverRects.size > 0) {
+      try {
+        const excise = await applyTrueRedaction(doc, textCoverRects);
+        logAction(
+          'textedit-excise',
+          input.fileName,
+          `pages:${excise.pagesProcessed} glyphs:${excise.glyphsKilled} ops:${excise.opsFullyKilled + excise.opsPartiallyRewritten}`,
+        );
+      } catch (exciseError) {
+        logAction(
+          'textedit-excise-failed',
+          input.fileName,
+          exciseError instanceof Error ? exciseError.message : String(exciseError),
+        );
       }
     }
 

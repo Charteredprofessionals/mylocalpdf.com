@@ -43,9 +43,9 @@ modal_state() {
     return JSON.stringify({ modal: s.modal, title: card ? card.querySelector('h2')?.textContent : null }); })()"
 }
 first_locate_center() {
-  ev "(() => { const el = document.querySelector('.page-wrap[data-page=\"0\"] .edittext-locate'); if (!el) return null; const r = el.getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.x + r.width/2), y: Math.round(r.y + r.height/2) }); })()"
+  ev "(() => { const el = document.querySelector('.page-wrap[data-page=\"0\"] .edittext-block-box'); if (!el) return null; const r = el.getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.x + r.width/2), y: Math.round(r.y + r.height/2) }); })()"
 }
-count_locates() { evj "document.querySelectorAll('.page-wrap[data-page=\"0\"] .edittext-locate').length"; }
+count_locates() { evj "document.querySelectorAll('.page-wrap[data-page=\"0\"] .edittext-block-box').length"; }
 
 # ---------- A1: user's real file (vitae.pdf — verified zero text layer, all
 # 11 pages raster) — scanned notice MUST open at load; Got it closes it ----
@@ -62,7 +62,7 @@ open_pdf '/test-doc.pdf'
 ev "window.__pdfedit.store.setTool('edittext')" >/dev/null
 sleep 1.2
 LOC=$(count_locates)
-[ "$LOC" -gt 0 ] 2>/dev/null && ok "A2b locate mode: $LOC dashed line outlines on page 1" || bad "A2b no locate outlines: '$LOC'"
+[ "$LOC" -gt 0 ] 2>/dev/null && ok "A2b locate mode: $LOC paragraph block outlines on page 1" || bad "A2b no locate outlines: '$LOC'"
 
 # ---------- A3: hover box follows a detected line ----------
 C=$(first_locate_center)
@@ -70,11 +70,11 @@ CX=$(j "$C" ".get('x')"); CY=$(j "$C" ".get('y')")
 echo "  A3 hover target: ($CX,$CY)"
 $AB mouse move "$CX" "$CY" >/dev/null
 sleep 0.5
-HV=$(ev "(() => { const h = document.querySelector('.page-wrap[data-page=\"0\"] .edittext-hover'); if (!h) return JSON.stringify({ hover: false });
-  const l = document.querySelector('.page-wrap[data-page=\"0\"] .edittext-locate').getBoundingClientRect();
+HV=$(ev "(() => { const h = document.querySelector('.page-wrap[data-page=\"0\"] .edittext-block-hover'); if (!h) return JSON.stringify({ hover: false });
+  const l = document.querySelector('.page-wrap[data-page=\"0\"] .edittext-block-box').getBoundingClientRect();
   const hr = h.getBoundingClientRect();
   return JSON.stringify({ hover: true, overlap: Math.abs(hr.x - l.x) < 4 && Math.abs(hr.y - l.y) < 4, dashed: getComputedStyle(h).borderTopStyle === 'dashed' }); })()")
-[ "$(j "$HV" ".get('hover')")" = "True" ] && [ "$(j "$HV" ".get('overlap')")" = "True" ] && ok "A3 hover box tracks detected line (dashed)" || bad "A3 hover: $HV"
+[ "$(j "$HV" ".get('hover')")" = "True" ] && [ "$(j "$HV" ".get('overlap')")" = "True" ] && ok "A3 hover box tracks the paragraph block (dashed)" || bad "A3 hover: $HV"
 
 # ---------- A4: click detected line -> in-place editor opens ----------
 $AB mouse down left >/dev/null; $AB mouse up left >/dev/null
@@ -85,9 +85,15 @@ $AB press Escape >/dev/null
 sleep 0.4
 
 # ---------- A5: too-small guard (zoom 0.25) ----------
+# Aim at the SMALLEST block (a ~10-12pt body line): the first block on
+# test-doc.pdf is the big page title (fs≈28), and 28×0.25 ≥ 5 legitimately
+# opens the editor instead of tripping the guard.
 ev "window.__pdfedit.store.setZoom(0.25)" >/dev/null
 sleep 0.8
-C=$(first_locate_center)
+C=$(ev "(() => { const boxes = [...document.querySelectorAll('.page-wrap[data-page=\"0\"] .edittext-block-box')];
+  const b = boxes.reduce((m, el) => el.getBoundingClientRect().height < m.getBoundingClientRect().height ? el : m);
+  const r = b.getBoundingClientRect();
+  return JSON.stringify({ x: Math.round(r.x + r.width/2), y: Math.round(r.y + r.height/2) }); })()")
 CX=$(j "$C" ".get('x')"); CY=$(j "$C" ".get('y')")
 $AB mouse move "$CX" "$CY" >/dev/null
 sleep 0.3
@@ -102,8 +108,11 @@ sleep 0.5
 ev "window.__pdfedit.store.setTool('text')" >/dev/null
 sleep 0.8
 LOC2=$(count_locates)
-[ "$LOC2" -gt 0 ] 2>/dev/null && ok "A6a locate mode also on Text tool ($LOC2 outlines)" || bad "A6a no outlines for text tool: '$LOC2'"
-B=$(ev "(() => { const p = document.querySelector('.page-wrap[data-page=\"0\"]').getBoundingClientRect(); return JSON.stringify({ x: Math.round(p.x + p.width/2), y: Math.round(p.y + 10) }); })()")
+[ "$LOC2" -gt 0 ] 2>/dev/null && ok "A6a locate mode also on Text tool ($LOC2 block outlines)" || bad "A6a no outlines for text tool: '$LOC2'"
+B=$(ev "(() => { const p = document.querySelector('.page-wrap[data-page=\"0\"]').getBoundingClientRect();
+  const boxes = [...document.querySelectorAll('.page-wrap[data-page=\"0\"] .edittext-block-box')];
+  const maxBottom = boxes.length ? Math.max(...boxes.map(b => b.getBoundingClientRect().bottom)) : p.y + 10;
+  return JSON.stringify({ x: Math.round(p.x + p.width/2), y: Math.round(Math.min(maxBottom + 30, p.y + p.height - 20)) }); })()")
 BX=$(j "$B" ".get('x')"); BY=$(j "$B" ".get('y')")
 N0=$(evj "window.__pdfedit.store.getSnapshot().annotations.length")
 $AB mouse move "$BX" "$BY" >/dev/null; sleep 0.3

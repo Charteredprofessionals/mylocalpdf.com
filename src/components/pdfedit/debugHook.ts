@@ -307,6 +307,35 @@ export function installDebugHook() {
       };
     },
     /**
+     * OpenAcro paragraph blocks of a page (Task 42) — clustering E2E:
+     * number of semantic blocks vs raw lines, plus kind/line-count/first
+     * text per block so suites can assert "clause (1) groups into ONE
+     * block" and "AND stays isolated" without pixel probing.
+     */
+    debugTextBlocks: async (pageIndex = 0) => {
+      const s = store.getSnapshot();
+      if (!s.pdfDoc) return { error: 'no document' };
+      const { getPageTextLines, clusterParagraphs } = await import('@/engine/textEdit');
+      const p = s.pages[pageIndex];
+      const lines = await getPageTextLines(s.pdfDoc, p.originalIndex, p.rotation);
+      const blocks = clusterParagraphs(lines);
+      return {
+        lineCount: lines.length,
+        count: blocks.length,
+        blocks: blocks.map((b) => ({
+          kind: b.kind,
+          lines: b.lines.length,
+          rect: {
+            x: Math.round(b.rect.x * 10) / 10,
+            y: Math.round(b.rect.y * 10) / 10,
+            w: Math.round(b.rect.width * 10) / 10,
+            h: Math.round(b.rect.height * 10) / 10,
+          },
+          first: b.lines[0]?.text.slice(0, 48) ?? '',
+        })),
+      };
+    },
+    /**
      * True-redaction E2E — exports with the CURRENT annotations (Redact boxes
      * are destroyed on export), round-trips the bytes through pdf.js and
      * reports whether `needle` is absent from every page plus the surviving
