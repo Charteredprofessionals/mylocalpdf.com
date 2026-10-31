@@ -50,8 +50,10 @@ export function textView(ann: TextAnnotation, ctx: AnnotationCtx): ReactNode {
         else store.commitAnnotationHistory();
       }}
       onKeyDown={(e) => {
+        // Task 43: let Ctrl/Cmd+S through to the app handler (see editDraftEditor).
+        const saveCombo = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's';
+        if (!saveCombo) e.stopPropagation();
         if (e.key === 'Escape') (e.currentTarget as HTMLDivElement).blur();
-        e.stopPropagation();
       }}
     >
       {ann.text}
@@ -71,8 +73,10 @@ export function stickyView(ann: StickyAnnotation, ctx: AnnotationCtx): ReactNode
         store.updateAnnotation(ann.id, { text } as Partial<AnyAnnotation>);
       }}
       onKeyDown={(e) => {
+        // Task 43: let Ctrl/Cmd+S through to the app handler (see editDraftEditor).
+        const saveCombo = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's';
+        if (!saveCombo) e.stopPropagation();
         if (e.key === 'Escape') (e.currentTarget as HTMLTextAreaElement).blur();
-        e.stopPropagation();
       }}
     />
   ) : (
@@ -118,12 +122,18 @@ export function hoverBlockBox(hoverBlock: TextBlock | null, zoom: number): React
   );
 }
 
-/** The in-place contentEditable line editor overlaying the detected line. */
+/**
+ * The in-place contentEditable line editor overlaying the detected line.
+ * Task 43: every keystroke mirrors the exact DOM string into currentTextRef
+ * so a synchronous flush (click into the next line, tool switch, Ctrl+S)
+ * commits the typed/deleted text even if this editor unmounts without blur.
+ */
 export function editDraftEditor(
   editDraft: { line: TextLine; color: string; background: string },
   zoom: number,
   commitTextEdit: (raw: string) => void,
   skipCommitRef: RefObject<boolean>,
+  currentTextRef: RefObject<string | null>,
 ): ReactNode {
   return (
     <div
@@ -146,16 +156,27 @@ export function editDraftEditor(
         if (el && !el.dataset.init) {
           el.dataset.init = '1';
           el.innerText = editDraft.line.text;
+          currentTextRef.current = editDraft.line.text;
           el.focus();
           placeCaretEnd(el);
         }
       }}
+      // Clicks INSIDE the editor must never reach the overlay pipeline: a
+      // bubbling pointerdown would Step-0-flush (commit + close) the very
+      // editor the user is clicking into to place the caret.
+      onPointerDown={(e) => e.stopPropagation()}
       onBlur={(e) => commitTextEdit((e.currentTarget as HTMLDivElement).innerText)}
-      onInput={() => {
+      onInput={(e) => {
+        currentTextRef.current = (e.currentTarget as HTMLDivElement).innerText;
         if (skipCommitRef.current) skipCommitRef.current = false;
       }}
       onKeyDown={(e) => {
-        e.stopPropagation();
+        // Task 43: Ctrl/Cmd+S must reach the app's window handler (bubble
+        // phase) so Save flushes this editor before the export snapshot —
+        // every OTHER key stays stopped (undo/redo/delete shortcuts must
+        // not fire while typing; Enter/Escape are handled right here).
+        const saveCombo = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's';
+        if (!saveCombo) e.stopPropagation();
         if (e.key === 'Enter') {
           e.preventDefault();
           (e.currentTarget as HTMLDivElement).blur();

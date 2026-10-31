@@ -9,7 +9,23 @@ import { triggerAutoDownload } from '@/engine/storage';
 import { logAction } from '@/engine/audit';
 import { OCR_LANGS } from '@/engine/ocrLangs';
 
+/**
+ * Commit any open in-place text editor BEFORE the store snapshot for an
+ * export is taken (Task 43). Blurring runs the editor's commit synchronously
+ * (the zustand store updates inside the blur handler), so the snapshot read
+ * right after always includes the draft the user just typed/deleted. Without
+ * this, Ctrl+S while a line editor is focused exports the UNEDITED page —
+ * the draft exists only in the focused DOM node until blur.
+ */
+export function flushActiveTextEditor(): void {
+  const el = document.activeElement;
+  if (el instanceof HTMLElement && (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+    el.blur();
+  }
+}
+
 export async function savePdfNow(): Promise<void> {
+  flushActiveTextEditor();
   const s = store.getSnapshot();
   if (!s.docLoaded) return;
   store.setSaving(true);

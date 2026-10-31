@@ -43,6 +43,15 @@ export function useTextTools(deps: TextToolsDeps) {
   // frames whole paragraphs); the editor draft stays line-level.
   const [hoverBlock, setHoverBlock] = useState<TextBlock | null>(null);
   const [editDraft, setEditDraft] = useState<{ line: TextLine; color: string; background: string } | null>(null);
+  // Live mirrors of the draft (Task 43):
+  //  - editDraftRef is the SINGLE SOURCE OF TRUTH for commits — a blur handler
+  //    can fire with a stale state closure, and the editor can unmount
+  //    WITHOUT any blur at all (clicking from Line 1 into Line 2 while the
+  //    overlay pipeline replaces the draft); the ref never lies.
+  //  - currentTextRef carries the exact DOM string on every keystroke so a
+  //    synchronous flush never depends on the editor still being mounted.
+  const editDraftRef = useRef<{ line: TextLine; color: string; background: string } | null>(null);
+  const currentTextRef = useRef<string | null>(null);
   // OpenAcro "locate mode": emerald dashed outlines around every semantic
   // paragraph block while a text tool is active (capped so pathologically
   // dense pages stay smooth)
@@ -58,6 +67,9 @@ export function useTextTools(deps: TextToolsDeps) {
   const linesPending = useRef<Map<string, Promise<TextLine[]>>>(new Map());
   const lastHoverTs = useRef(0);
   const skipCommitRef = useRef(false);
+  // Monotonic token for deferred editor opens (Task 43): a new click/Escape
+  // invalidates every pending open queued by an earlier one.
+  const openTokenRef = useRef(0);
 
   // Task 41: PageCanvas instances survive a document switch (their key is
   // sequenceIndex-based), so every per-document cache in this hook MUST be
@@ -80,6 +92,8 @@ export function useTextTools(deps: TextToolsDeps) {
     linesCache.current = new Map();
     linesPending.current = new Map();
     blocksCache.current = new Map();
+    editDraftRef.current = null;
+    currentTextRef.current = null;
   }, [docEpoch]);
 
   // ---------- edit-existing-text helpers (B4) ----------
@@ -159,11 +173,12 @@ export function useTextTools(deps: TextToolsDeps) {
     );
   };
 
-  const commitTextEdit = (raw: string) => {
-    const draft = editDraft;
-    setEditDraft(null);
-    setHoverBlock(null);
-    if (!draft || skipCommitRef.current) return;
+  /** Store work only — no setState, so it is safe to call from effects. */
+  const commitDraftText = (
+    draft: { line: TextLine; color: string; background: string },
+    raw: string,
+    keepTool: boolean,
+  ) => {
     const newText = raw.replace(/\n+$/, '');
     const line = draft.line;
     if (newText === line.text) return; // unchanged — no-op
@@ -192,7 +207,7 @@ export function useTextTools(deps: TextToolsDeps) {
     if (!newText.trim()) {
       if (staleIds.length) store.replaceAnnotations(staleIds, [cover]);
       else store.addAnnotation(cover); // erase original text
-      store.setTool('select');
+      if (!keepTool) store.setTool('select');
       logAction('erase-text', `page ${sequenceIndex + 1}`);
       return;
     }
@@ -224,9 +239,66 @@ export function useTextTools(deps: TextToolsDeps) {
     ];
     if (staleIds.length) store.replaceAnnotations(staleIds, pair);
     else store.addAnnotations(pair);
-    store.setTool('select');
+    if (!keepTool) store.setTool('select');
     logAction('edit-text', `page ${sequenceIndex + 1}`);
   };
+
+  /**
+   * Explicit commit (Enter / blur) — closes the editor and hands control
+   * back to Select, as before. Reads the draft from editDraftRef, not from
+   * state: after a Step-0 flush the state closure can still be non-null,
+   * and committing twice would duplicate the replacement pair.
+   */
+  const commitTextEdit = (raw: string) => {
+    const draft = editDraftRef.current;
+    editDraftRef.current = null;
+    currentTextRef.current = null;
+    setEditDraft(null);
+    setHoverBlock(null);
+    if (!draft || skipCommitRef.current) return;
+    commitDraftText(draft, raw, false);
+  };
+
+  /**
+   * Synchronous auto-save of the open draft (Task 43). Keeps the current
+   * tool (the user is mid-flow) and commits the LIVE keystroke string, so
+   * clicking from Line 1 straight into Line 2 — or switching tools, or
+   * pressing Ctrl+S — can never drop typed/deleted characters.
+   * No setState: safe to call from the tool-change effect below.
+   */
+  const flushActiveEdit = () => {
+    const draft = editDraftRef.current;
+    const live = currentTextRef.current;
+    editDraftRef.current = null;
+    currentTextRef.current = null;
+    if (!draft || skipCommitRef.current) return;
+    commitDraftText(draft, live ?? draft.line.text, true);
+  };
+
+  /** Escape path: discard the draft entirely (no commit, no store change). */
+  const discardActiveEdit = () => {
+    skipCommitRef.current = true;
+    editDraftRef.current = null;
+    currentTextRef.current = null;
+    setEditDraft(null);
+    setHoverBlock(null);
+  };
+
+  // Auto-save on tool exit: leaving a text tool must COMMIT the open draft
+  // (with the live keystroke text), not silently discard it. No dep array —
+  // runs on every render so the freshest closure is used; the flush itself
+  // no-ops unless a tool transition actually happened with a draft open.
+  // Ordering with PageCanvas's reset-during-render (which clears the draft
+  // STATE when leaving text tools): that runs first, this commits after —
+  // the editor is already unmounted, so no stray blur can double-commit.
+  const toolRef = useRef(activeTool);
+  useEffect(() => {
+    const was = toolRef.current;
+    toolRef.current = activeTool;
+    if ((was === 'edittext' || was === 'text') && activeTool !== 'edittext' && activeTool !== 'text') {
+      flushActiveEdit();
+    }
+  });
 
   // Sejda guard: below ~5 css px the replacement text cannot visually match
   // the original glyphs — ask the user to zoom first.
@@ -253,28 +325,61 @@ export function useTextTools(deps: TextToolsDeps) {
       background: sampled?.background ?? '#ffffff',
     };
     skipCommitRef.current = false;
-    setEditDraft({ line: draftLine, color: colors.text, background: colors.background });
+    const draft = { line: draftLine, color: colors.text, background: colors.background };
+    // Defer past the pointerdown default action (Task 43): preventDefault no
+    // longer suppresses the click's focus change, and on a warm cache this
+    // runs as a MICROTASK — an editor mounted+focused there would be blurred
+    // straight back off (and blur-commit closed) by the click's own default
+    // action. A macrotask opens it after the click has fully settled.
+    openTokenRef.current += 1;
+    const token = openTokenRef.current;
+    setTimeout(() => {
+      if (
+        openTokenRef.current !== token ||
+        skipCommitRef.current ||
+        editDraftRef.current ||
+        docEpoch !== currentDocEpoch() ||
+        !(store.getSnapshot().activeTool === 'edittext' || store.getSnapshot().activeTool === 'text')
+      ) {
+        return;
+      }
+      editDraftRef.current = draft;
+      currentTextRef.current = draftLine.text;
+      setEditDraft(draft);
+    }, 0);
   };
 
-  // "add new text" half of the dual-mode Text tool (empty-space click)
+  // "add new text" half of the dual-mode Text tool (empty-space click).
+  // Deferred for the same reason as openLineEditorFromHit: the created box's
+  // contentEditable must mount AFTER the click's focus-change default action,
+  // or that default immediately blurs (and empty-blur DELETES) the new box.
   const createTextAt = (pt: Pt) => {
-    const ann = store.addAnnotation({
-      type: 'text',
-      pageIndex: sequenceIndex,
-      x: pt.x,
-      y: pt.y,
-      width: Math.max(60, Math.min(220, eff.w - pt.x - 8)),
-      height: defaults.textFontSize * 1.6,
-      text: '',
-      fontSize: defaults.textFontSize,
-      fontFamily: defaults.textFontFamily,
-      color: defaults.textColor,
-      bold: defaults.textBold,
-      italic: defaults.textItalic,
-      align: defaults.textAlign,
-    });
-    setEditingId(ann.id);
-    store.setTool('select', { selectedAnnotationId: ann.id });
+    openTokenRef.current += 1;
+    const token = openTokenRef.current;
+    setTimeout(() => {
+      // NOTE: deliberately does NOT consult skipCommitRef — that flag is the
+      // LINE EDITOR's Escape semantics; a stale true from a discarded draft
+      // must never block creating a new text box.
+      if (openTokenRef.current !== token) return;
+      if (store.getSnapshot().activeTool !== 'text') return;
+      const ann = store.addAnnotation({
+        type: 'text',
+        pageIndex: sequenceIndex,
+        x: pt.x,
+        y: pt.y,
+        width: Math.max(60, Math.min(220, eff.w - pt.x - 8)),
+        height: defaults.textFontSize * 1.6,
+        text: '',
+        fontSize: defaults.textFontSize,
+        fontFamily: defaults.textFontFamily,
+        color: defaults.textColor,
+        bold: defaults.textBold,
+        italic: defaults.textItalic,
+        align: defaults.textAlign,
+      });
+      setEditingId(ann.id);
+      store.setTool('select', { selectedAnnotationId: ann.id });
+    }, 0);
   };
 
   /** Throttled hover hit-test for the overlay move pipeline (≤ one per 80ms).
@@ -290,6 +395,14 @@ export function useTextTools(deps: TextToolsDeps) {
   /** Down-branch for the text tools. Returns true when the event was handled. */
   const onPointerDown = (pt: Pt): boolean => {
     if (activeTool !== 'edittext' && activeTool !== 'text') return false;
+    // Step 0 — synchronous flush of the open line editor BEFORE any
+    // hit-testing (Task 43): clicking from Line 1 straight into Line 2 must
+    // commit Line 1's draft — deleted words included — even though the
+    // editor is about to unmount without ever firing onBlur. keepTool:
+    // the user is mid-flow, the tool stays a text tool.
+    flushActiveEdit();
+    setEditDraft(null);
+    setHoverBlock(null);
     // OpenAcro dual-mode Text tool: click inside a paragraph block to edit
     // the NEAREST line in place (clicks in the leading between lines work
     // too), click empty space to add a new text box (Edit Text itself only
@@ -322,9 +435,12 @@ export function useTextTools(deps: TextToolsDeps) {
     editDraft,
     locateBlocks,
     skipCommitRef,
+    currentTextRef,
     ensureLines,
     ensureBlocks,
     commitTextEdit,
+    flushActiveEdit,
+    discardActiveEdit,
     createTextAt,
     maybeHoverBlock,
     onPointerDown,

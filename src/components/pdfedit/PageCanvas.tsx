@@ -143,8 +143,7 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (text.editDraft) {
-        text.skipCommitRef.current = true;
-        text.setEditDraft(null);
+        text.discardActiveEdit();
       }
       crop.setCropConfirm(null);
       crop.setCropDraft(null);
@@ -204,7 +203,17 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
       crop.setCropConfirm(null);
       return;
     }
-    e.preventDefault();
+    // Task 43: text tools must NOT preventDefault — canceling pointerdown
+    // cancels the browser's native focus change, so an open line editor
+    // never fires onBlur and its uncommitted draft is silently dropped
+    // (typed/deleted text lived only in the DOM node). With the default
+    // allowed, clicking away commits the draft naturally; clicking into
+    // another line is covered by the Step-0 flush in text.onPointerDown.
+    // Editors open via a deferred macrotask (openLineEditorFromHit /
+    // createTextAt), so their programmatic focus() lands AFTER this click's
+    // focus-change default action and can never be stolen by it.
+    const isTextTool = activeTool === 'edittext' || activeTool === 'text';
+    if (!isTextTool) e.preventDefault();
     try {
       (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
     } catch {
@@ -335,7 +344,8 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
             {hoverBlockBox(text.hoverBlock, zoom)}
           </>
         )}
-        {text.editDraft && editDraftEditor(text.editDraft, zoom, text.commitTextEdit, text.skipCommitRef)}
+        {text.editDraft &&
+          editDraftEditor(text.editDraft, zoom, text.commitTextEdit, text.skipCommitRef, text.currentTextRef)}
         {preview?.type === 'draw' && drawPreview(preview, zoom)}
         {preview?.type === 'eraser' && eraserPreview(preview, zoom)}
         {polyTool && shapes.polyDraft && polyPreview({ polyDraft: shapes.polyDraft, polyHover: shapes.polyHover, defaults, zoom })}
