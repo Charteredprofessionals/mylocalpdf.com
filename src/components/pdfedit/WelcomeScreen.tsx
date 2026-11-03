@@ -7,7 +7,7 @@ import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { FilePlus2, FileText, FolderOpen, Image as ImageIcon, X } from 'lucide-react';
 import { useAppStore, store } from '@/state/store';
-import { OPEN_ACCEPT } from '@/engine/convert';
+import { OPEN_ACCEPT } from '@/engine/fileAccept';
 import { logAction } from '@/engine/audit';
 import { AdsBanner } from './AdsBanner';
 

@@ -25,7 +25,7 @@ import {
   savePrefs,
   type EditorPrefs,
 } from '@/engine/storage';
-import { invalidateImageAnalysis } from '@/engine/imageReplace';
+import { invalidateImageAnalysis } from '@/engine/imageReplaceShared';
 import { loadDocument, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import type {
   ThemeName,

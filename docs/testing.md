@@ -20,6 +20,7 @@ bash scripts/e2e_*.sh     # relevant suite(s) below
 
 | Suite | Checks | Guards |
 |---|---|---|
+| `scripts/e2e_task50_crop_scope.sh` | 19 | Edit-workflow drag-crop confirm bar (This page / All pages / Cancel): single-page crop isolated to page 2 (exact dragged-rect match + audit row), /CropBox verified per page via pypdf round-trip (page 2 only; pages 1+3 full mediabox), single-undo revert, All-pages regression on 3 pages (same rect everywhere + crop-all audit), Escape cancel, clean console/dev.log |
 | `scripts/e2e_task13_ocr_engines.sh` | 17 | Nav buttons+keyboard (A1–A5), font dropdown groups+live switch (B1–B3), OCR modal+engine on 12-page scan: 756 words @95% conf, searchable layer (C1–C3), DOCX zip (D1), EPUB payload (E1), preflight (F1), DOCX→PDF render (G1), no errors (H1) |
 | `scripts/e2e_task12_scanned.sh` | 20 | Scanned notice (exact copy, learn-more, dismissal persistence across reload), locate outlines, dual-mode text tool, too-small guard, empty-click box + undo, honest toasts |
 | `scripts/e2e_crop_margins.sh` | 18 | Margins panel, live preview rect, odd/even scoping, single-step undo, /CropBox verified via pdf.js round-trip, degenerate guard, Escape close |

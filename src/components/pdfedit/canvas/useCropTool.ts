@@ -20,10 +20,40 @@ export function useCropTool(deps: CropToolDeps) {
   const [cropDraft, setCropDraft] = useState<CropRect | null>(null);
   const cropDraftRef = useRef<CropRect | null>(null);
   const [cropConfirm, setCropConfirm] = useState<CropRect | null>(null);
+  // Task 51: draft flushes to React state at most once per animation frame —
+  // the ref (commit authority) stays synchronous, the overlay redraw is coalesced
+  const rafRef = useRef<number | null>(null);
+  const flushDraft = () => {
+    if (rafRef.current !== null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      setCropDraft(cropDraftRef.current);
+    });
+  };
+  const cancelDraftFrame = () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  };
+  // drop any pending frame on unmount
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
 
   // mirror ref stays in sync outside of render (react-hooks/refs)
   useEffect(() => {
-    if (activeTool !== 'crop') cropDraftRef.current = null;
+    if (activeTool === 'crop') return;
+    cropDraftRef.current = null;
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
   }, [activeTool]);
 
   /** Down-branch: seed the draft rect. Returns true when the crop tool handled it. */
@@ -45,11 +75,12 @@ export function useCropTool(deps: CropToolDeps) {
       height: Math.abs(pt.y - d.startY),
     };
     cropDraftRef.current = rect;
-    setCropDraft(rect);
+    flushDraft();
   };
 
   /** Up-branch: finalize the draft; fast drags can outrun move events. */
   const onPointerUp = (e: ReactPointerEvent | undefined, d: DragState | null) => {
+    cancelDraftFrame(); // never let a pending frame push a stale draft past the commit
     let rect = cropDraftRef.current;
     // incorporate the final release position (fast drags can outrun move events)
     if (d && e) {

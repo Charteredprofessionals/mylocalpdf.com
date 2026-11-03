@@ -6,6 +6,7 @@
 // status bar) | properties panel | modals | toast.
 
 import { useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { FolderOpen, Redo2, Save, Undo2 } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
 import { ActivityRail } from './ActivityRail';
@@ -22,17 +23,17 @@ import { ThumbnailSidebar } from './ThumbnailSidebar';
 import { Viewport } from './Viewport';
 import { InkToolbar } from './InkToolbar';
 import { ErrorBoundary } from './ErrorBoundary';
-import { PropertiesPanel } from './PropertiesPanel';
+// Task 51: PropertiesPanel links imageReplace (redact/pdf-lib) — dynamic so
+// the engine chain loads only when the properties drawer is first shown.
+const PropertiesPanel = dynamic(() => import('./PropertiesPanel').then((m) => ({ default: m.PropertiesPanel })));
 import { StatusBar, Toast } from './StatusBar';
 import { Modals } from './Modals';
-import { savePdfNow } from './exportActions';
 import { logAction } from '@/engine/audit';
 import { getPdfJs } from '@/engine/pdfRenderer';
 import { isDocumentScanned } from '@/engine/textEdit';
 import { isScanNoticeDismissed } from './ScannedNotice';
 import { validateImageFile } from '@/engine/sanitize';
-import { OPEN_ACCEPT } from '@/engine/convert';
-import { installDebugHook } from './debugHook';
+import { OPEN_ACCEPT } from '@/engine/fileAccept';
 
 function SectionToolbar({ onPickImage }: { onPickImage: () => void }) {
   const { activeSection } = useAppStore();
@@ -53,6 +54,14 @@ function SectionToolbar({ onPickImage }: { onPickImage: () => void }) {
       return null;
   }
 }
+
+/**
+ * Lazy save (Task 51): exportActions links the pdf-lib engine chain (pdfExporter
+ * → redact/flatten/exportSanitize), which is ~half the app bundle — it must not
+ * sit in the first-load graph for a Ctrl+S handler. The idle prefetch below
+ * warms the chunk so the first Save click rarely pays the fetch.
+ */
+const savePdf = () => void import('./exportActions').then((m) => m.savePdfNow());
 
 export function PdfEditorApp() {
   const {
@@ -77,8 +86,21 @@ export function PdfEditorApp() {
     store.init();
     // R6 (audit §9.1): the diagnostics hook (window.__pdfedit) exposes the
     // full store and export pipeline — never ship it to end users.
-    if (process.env.NODE_ENV !== 'production') installDebugHook();
+    // Task 51: dynamic import — debugHook statically links the pdf-lib export
+    // engine; in prod builds the guard folds to `false` and the chunk is
+    // never referenced, keeping pdf-lib out of the first-load graph.
+    if (process.env.NODE_ENV !== 'production') {
+      void import('./debugHook').then((m) => m.installDebugHook());
+    }
     void getPdfJs();
+    // Task 51: warm the lazy save chunk once the app is interactive, so the
+    // first Save/Ctrl+S almost never pays the network fetch. imageReplace is
+    // warmed for the same reason — PageCanvas fetches it per page-open.
+    const warm = setTimeout(() => {
+      void import('./exportActions');
+      void import('@/engine/imageReplace');
+    }, 2500);
+    return () => clearTimeout(warm);
   }, []);
 
   // global drag & drop (document loaded state)
@@ -150,7 +172,7 @@ export function PdfEditorApp() {
       }
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        void savePdfNow();
+        savePdf();
         return;
       }
       if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
@@ -377,7 +399,7 @@ export function PdfEditorApp() {
                 <button className="btn" onClick={() => fileInputRef.current?.click()}>
                   <FolderOpen size={14} /> Open
                 </button>
-                <button className="btn primary" onClick={() => void savePdfNow()} disabled={saving}>
+                <button className="btn primary" onClick={() => savePdf()} disabled={saving}>
                   <Save size={14} /> {saving ? 'Saving…' : 'Save PDF'}
                 </button>
               </div>

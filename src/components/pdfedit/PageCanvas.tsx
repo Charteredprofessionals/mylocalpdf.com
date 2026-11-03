@@ -14,7 +14,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { store, useAppSelector } from '@/state/store';
 import type { PdfDocumentProxy } from '@/engine/pdfRenderer';
 import { setCursor } from '@/state/cursorStore';
-import { analyzePageImages, type ImagePlacement } from '@/engine/imageReplace';
+import type { ImagePlacement } from '@/engine/imageReplace';
 import type { AnyAnnotation, PageInfo } from '@/state/types';
 import {
   EMPTY_ANNOTATIONS,
@@ -65,7 +65,9 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
       setImageRects([]);
       return;
     }
-    void analyzePageImages(fileBytes, sequenceIndex).then((imgs) => {
+    // Task 51: lazy — imageReplace links redact (pdf-lib), so the module is
+    // fetched on first need instead of riding in the first-load bundle.
+    void import('@/engine/imageReplace').then((m) => m.analyzePageImages(fileBytes, sequenceIndex)).then((imgs) => {
       if (!dead) setImageRects(imgs);
     });
     return () => {

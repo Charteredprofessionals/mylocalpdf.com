@@ -15,7 +15,11 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
-import { exportPagesToImages, extractAllTextToTxt, extractToMarkdown, extractToRtf, convertToDocx, convertToEpub, checkPdfACompliance } from '../exportActions';
+// Task 51: exportActions links the pdf-lib engine chain (pdfExporter → redact/
+// flatten/sanitize). The Export toolbar is part of the always-mounted shell, so
+// the import must stay lazy — each handler fetches the chunk on first use.
+const ex = (pick: (m: typeof import('../exportActions')) => unknown) =>
+  void import('../exportActions').then((m) => void pick(m));
 import { Dropdown } from './shared';
 
 export function ExportToolbar() {
@@ -39,28 +43,28 @@ export function ExportToolbar() {
         >
           {(close) => (
             <>
-              <button onClick={() => { void exportPagesToImages('png'); close(); }}>
+              <button onClick={() => { ex((m) => m.exportPagesToImages('png')); close(); }}>
                 <FileImage size={13} /> Page images — PNG (zip)
               </button>
-              <button onClick={() => { void exportPagesToImages('jpeg'); close(); }}>
+              <button onClick={() => { ex((m) => m.exportPagesToImages('jpeg')); close(); }}>
                 <FileImage size={13} /> Page images — JPG (zip)
               </button>
-              <button onClick={() => { void extractAllTextToTxt(); close(); }}>
+              <button onClick={() => { ex((m) => m.extractAllTextToTxt()); close(); }}>
                 <Baseline size={13} /> Plain text (.txt)
               </button>
-              <button onClick={() => { void extractToMarkdown(); close(); }}>
+              <button onClick={() => { ex((m) => m.extractToMarkdown()); close(); }}>
                 <Baseline size={13} /> Markdown (.md)
               </button>
-              <button onClick={() => { void extractToRtf(); close(); }}>
+              <button onClick={() => { ex((m) => m.extractToRtf()); close(); }}>
                 <Baseline size={13} /> Rich text (.rtf)
               </button>
-              <button onClick={() => { void convertToDocx(); close(); }}>
+              <button onClick={() => { ex((m) => m.convertToDocx()); close(); }}>
                 <FileType2 size={13} /> Word document (.docx)
               </button>
-              <button onClick={() => { void convertToEpub(); close(); }}>
+              <button onClick={() => { ex((m) => m.convertToEpub()); close(); }}>
                 <BookOpen size={13} /> EPUB e-book (.epub)
               </button>
-              <button onClick={() => { void checkPdfACompliance(); close(); }}>
+              <button onClick={() => { ex((m) => m.checkPdfACompliance()); close(); }}>
                 <ShieldCheck size={13} /> PDF/A preflight…
               </button>
               <button

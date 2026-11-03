@@ -1,26 +1,33 @@
 'use client';
 
 // Modal switcher — renders the active modal from store.modal.
+// Task 51: every modal is next/dynamic — the modal tree statically linked the
+// pdf-lib engine chain (merge/split/extract/compress/protect/OCR), which put
+// ~half the app bundle into first load for UI the user opens rarely. Chunks
+// now load when a modal first opens.
 
+import dynamic from 'next/dynamic';
 import { useAppStore } from '@/state/store';
-import { SignatureModal } from './modals/SignatureModal';
-import { SettingsModal } from './modals/SettingsModal';
-import {
-  ExtractPagesModal,
-  ImageToPdfModal,
-  MergeModal,
-  PageReorganizerModal,
-} from './modals/DocumentModals';
-import { BatesModal, LinkModal, TextExtractModal, WatermarkModal, AdvancedOcrModal, PreflightModal } from './modals/ProtectModals';
-import {
-  CompressModal,
-  ExtractImagesModal,
-  HeaderFooterModal,
-  PasswordModal,
-  ProtectModal,
-  SplitModal,
-} from './modals/AdvancedModals';
-import { FormatsModal } from './modals/FormatsModal';
+
+const SignatureModal = dynamic(() => import('./modals/SignatureModal').then((m) => ({ default: m.SignatureModal })));
+const SettingsModal = dynamic(() => import('./modals/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const ExtractPagesModal = dynamic(() => import('./modals/DocumentModals').then((m) => ({ default: m.ExtractPagesModal })));
+const ImageToPdfModal = dynamic(() => import('./modals/DocumentModals').then((m) => ({ default: m.ImageToPdfModal })));
+const MergeModal = dynamic(() => import('./modals/DocumentModals').then((m) => ({ default: m.MergeModal })));
+const PageReorganizerModal = dynamic(() => import('./modals/DocumentModals').then((m) => ({ default: m.PageReorganizerModal })));
+const BatesModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.BatesModal })));
+const LinkModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.LinkModal })));
+const TextExtractModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.TextExtractModal })));
+const WatermarkModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.WatermarkModal })));
+const AdvancedOcrModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.AdvancedOcrModal })));
+const PreflightModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.PreflightModal })));
+const CompressModal = dynamic(() => import('./modals/AdvancedModals').then((m) => ({ default: m.CompressModal })));
+const ExtractImagesModal = dynamic(() => import('./modals/AdvancedModals').then((m) => ({ default: m.ExtractImagesModal })));
+const HeaderFooterModal = dynamic(() => import('./modals/AdvancedModals').then((m) => ({ default: m.HeaderFooterModal })));
+const PasswordModal = dynamic(() => import('./modals/AdvancedModals').then((m) => ({ default: m.PasswordModal })));
+const ProtectModal = dynamic(() => import('./modals/AdvancedModals').then((m) => ({ default: m.ProtectModal })));
+const SplitModal = dynamic(() => import('./modals/AdvancedModals').then((m) => ({ default: m.SplitModal })));
+const FormatsModal = dynamic(() => import('./modals/FormatsModal').then((m) => ({ default: m.FormatsModal })));
 import { ScannedNotice } from './ScannedNotice';
 
 export function Modals() {

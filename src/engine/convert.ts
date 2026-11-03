@@ -20,36 +20,12 @@ import { assertDeclaredSize, assertZipTotal } from './limits';
 
 export class ConvertError extends Error {}
 
-export type ConvertRoute =
-  | 'pdf'
-  | 'image'
-  | 'text'
-  | 'markdown'
-  | 'csv'
-  | 'html'
-  | 'rtf'
-  | 'docx'
-  | 'odt'
-  | 'pptx'
-  | 'xlsx'
-  | 'ods'
-  | null;
+// Routing table lives in ./convertRoute (Task 51: constants-only module so the
+// store's open flow doesn't pull pdf-lib-linked convert.ts into first load).
+export type { ConvertRoute } from './convertRoute';
+export { ROUTE_BY_EXT, extOf, routeForFileName } from './convertRoute';
 
-const ROUTE_BY_EXT: Record<string, Exclude<ConvertRoute, null>> = {
-  pdf: 'pdf',
-  // images
-  jpg: 'image', jpeg: 'image', jpe: 'image', png: 'image', gif: 'image',
-  bmp: 'image', webp: 'image', svg: 'image', avif: 'image',
-  tif: 'image', tiff: 'image', heic: 'image', heif: 'image',
-  // plain text / code
-  txt: 'text', text: 'text', log: 'text', json: 'text', xml: 'text',
-  md: 'markdown', markdown: 'markdown',
-  csv: 'csv',
-  html: 'html', htm: 'html',
-  rtf: 'rtf',
-  // Office / OpenDocument XML containers
-  docx: 'docx', odt: 'odt', pptx: 'pptx', xlsx: 'xlsx', ods: 'ods',
-};
+import { extOf, routeForFileName } from './convertRoute';
 
 const MIME_BY_EXT: Record<string, string> = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', jpe: 'image/jpeg', png: 'image/png',
@@ -58,25 +34,8 @@ const MIME_BY_EXT: Record<string, string> = {
   heic: 'image/heic', heif: 'image/heif',
 };
 
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'jpe', 'png', 'gif', 'bmp', 'webp', 'svg', 'avif', 'tif', 'tiff', 'heic', 'heif']);
-
-/** "file.tar.gz" -> "gz" (lowercased). */
-function extOf(name: string): string {
-  const i = name.lastIndexOf('.');
-  return i >= 0 ? name.slice(i + 1).toLowerCase() : '';
-}
-
-export function routeForFileName(name: string): ConvertRoute {
-  return ROUTE_BY_EXT[extOf(name)] ?? null;
-}
-
-/** accept="" value covering everything openFile can route (PDF + conversions). */
-export const OPEN_ACCEPT = [
-  '.pdf',
-  ...IMAGE_EXTS,
-  'txt', 'text', 'log', 'json', 'xml', 'md', 'markdown', 'csv', 'html', 'htm', 'rtf',
-  'docx', 'odt', 'pptx', 'xlsx', 'ods',
-].map((e) => `.${e}`).join(',');
+/** accept="" value covering everything openFile can route — canonical copy in ./fileAccept (Task 51: keeps pdf-lib out of the first-load graph for components that only need the accept string). */
+export { OPEN_ACCEPT } from './fileAccept';
 
 // ---------------------------------------------------------------------------
 // images

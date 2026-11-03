@@ -37,6 +37,7 @@ import {
   decodePDFRawStream,
 } from 'pdf-lib';
 import { tokenize } from './redact';
+import { registerImageAnalysisInvalidator } from './imageReplaceShared';
 import { assertActualSize } from './limits';
 import type { Rotation } from '@/state/types';
 
@@ -180,11 +181,14 @@ let cachedDocToken = -1;
 const pageCache = new Map<number, ImagePlacement[]>();
 
 /** Call whenever the source file changes (new file opened / restored). */
-export function invalidateImageAnalysis(): void {
+// Task 51: the invalidator lives in the pdf-lib-free seam module (the store
+// imports IT, not this engine); this registration runs when the engine loads.
+registerImageAnalysisInvalidator(() => {
   cacheToken++;
   pageCache.clear();
   cachedDoc = null;
-}
+});
+export { invalidateImageAnalysis } from './imageReplaceShared';
 
 async function getAnalyzeDoc(bytes: Uint8Array): Promise<PDFDocument> {
   if (cachedDoc && cachedDocToken === cacheToken) return cachedDoc;
@@ -431,9 +435,7 @@ export async function applyImageReplacements(
 }
 
 /** Deterministic-enough id for store entries. */
-export function newReplacementId(): string {
-  return `imr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-}
+export { newReplacementId } from './imageReplaceShared';
 
 /**
  * Browser-side compositing for a replacement file: contain-fit onto a white

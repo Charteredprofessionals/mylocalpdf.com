@@ -2,6 +2,16 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.8.4] — 2026-11-03
+
+### Verified — Crop scope in the Edit workflow: per-page vs all-pages regression-locked (user report: "Crop tool lacks option to execute crop on individual PDF page")
+
+- **Request**: the user reported the Crop tool had no option to crop a single page.
+- **Investigation**: the feature EXISTS in this tree — the Edit-toolbar Crop tool's drag confirm bar (`cropOverlays.cropConfirmBar`) has offered **This page / All pages / Cancel** since task-30, backed by `store.setPageCrop(sequenceIndex, rect)` (single, undoable via one `commit`) vs `store.setAllPagesCrop(rect)` (per-page clamped to rotated bounds), and `exportModifiedPdf.applyCropBox` writes each page's crop as a `/CropBox` in user space (`displayRectToUser`). What was missing was any regression coverage: `e2e_crop_margins.sh` guards only the Organize margins panel, so nothing pinned the single-page path the report was about.
+- **New suite** `scripts/e2e_task50_crop_scope.sh` (19/19): drives the REAL UI — Edit toolbar → Crop tool → native mouse drag on page 2 of `test-doc.pdf` → confirm bar appears with the three buttons → **This page** crops ONLY page 2 (exact dragged-rect match within 1.5pt via the captured overlay geometry + `crop | page 2` audit row, tool snaps to select, bar closes) → exported bytes parsed with pypdf: page 2 carries the exact `/CropBox` ([153.0, 237.1, 459.0, 554.1] user-space), pages 1+3 stay full mediabox → single undo reverts → **All pages** regression: all 3 pages get the same clamped rect + `crop-all | 3 pages` audit + all three exported CropBoxes equal → **Escape** cancels the pending crop (bar gone, nothing applied) → zero page/console errors, dev.log clean.
+- **No app code changed** — this entry ships the proof and the regression lock. Harness notes recorded in the worklog: the viewport renders ONE page at a time (`pages[currentPageIndex]`, navigate with `store.setCurrentPage`), and agent-browser eval output must pass through argv/stdin — embedding it in python `'''…'''` literals eats the `\"` escapes and corrupts JSON.
+- DOCS: this entry; worklog Task 50; testing.md suite row.
+
 ## [3.7.8] — 2026-10-31
 
 ### Fixed — Edit Text: consecutive line auto-save & word deletion persistence (user report: "Fix Consecutive Line Auto-Save & Word Deletion Persistence | Approach: Synchronous Flush Architecture & Pointer Event Isolation")

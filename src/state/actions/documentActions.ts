@@ -5,7 +5,11 @@
 // through ctx like any other core capability.
 
 import { logAction, logCrash } from '@/engine/audit';
-import { convertFileToPdfBytes, routeForFileName } from '@/engine/convert';
+// Task 51: routeForFileName comes from the constants-only convertRoute module —
+// importing it from convert.ts used to pull pdf-lib (via convert.ts's engine
+// chain) into the first-load bundle through the STORE itself. The converter
+// itself is dynamic-imported at the only call site below.
+import { routeForFileName } from '@/engine/convertRoute';
 import { loadDocument } from '@/engine/pdfRenderer';
 import { HistoryManager } from '@/engine/historyManager';
 import { addRecentFile } from '@/engine/storage';
@@ -39,6 +43,7 @@ export function documentActions(ctx: DocumentCtx) {
           return;
         }
         try {
+          const { convertFileToPdfBytes } = await import('@/engine/convert');
           const result = await convertFileToPdfBytes(file);
           await openBytes(result.bytes, result.name, result.bytes.length);
           logAction('convert-open', file.name, route);

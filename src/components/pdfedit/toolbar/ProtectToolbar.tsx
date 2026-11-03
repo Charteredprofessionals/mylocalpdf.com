@@ -4,7 +4,9 @@
 
 import { Droplets, Hash, LayoutPanelTop, Lock, ScanSearch, Signature, Stamp, Unlock } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
-import { rebuildDecryptedCopy } from '../exportActions';
+// Task 51: lazy — see ExportToolbar (exportActions links pdf-lib).
+const ex = (pick: (m: typeof import('../exportActions')) => unknown) =>
+  void import('../exportActions').then((m) => void pick(m));
 import { ColorPicker } from './shared';
 
 export function ProtectToolbar() {
@@ -37,7 +39,7 @@ export function ProtectToolbar() {
         <button className="tool-btn" onClick={() => store.openModal('advancedocr')} title="Recognize scanned pages — burn an invisible, searchable text layer">
           <ScanSearch size={15} /> Advanced OCR
         </button>
-        <button className="tool-btn" onClick={() => void rebuildDecryptedCopy()} title="Download a copy without a password (pages re-rendered as images)">
+        <button className="tool-btn" onClick={() => ex((m) => m.rebuildDecryptedCopy())} title="Download a copy without a password (pages re-rendered as images)">
           <Unlock size={15} /> Rebuild decrypted
         </button>
       </div>

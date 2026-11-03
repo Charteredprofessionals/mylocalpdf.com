@@ -7,7 +7,8 @@ import { logAction } from '@/engine/audit';
 import { cropFromMargins, effectiveDims } from '@/engine/geometry';
 import { HistoryManager } from '@/engine/historyManager';
 import { clearRenderCache, type PdfDocumentProxy } from '@/engine/pdfRenderer';
-import { newReplacementId, type ImageReplacement } from '@/engine/imageReplace';
+import type { ImageReplacement } from '@/engine/imageReplace';
+import { newReplacementId } from '@/engine/imageReplaceShared';
 import { clearRecentFiles } from '@/engine/storage';
 import type { AppState } from '../appState';
 import type {
