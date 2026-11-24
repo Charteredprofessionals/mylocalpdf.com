@@ -2,6 +2,14 @@
 
 Statuses updated 2026-10-29 (original cleanup run: worklog Task 17; refresh: Task 27; Task 28 batch; Task 29 security-audit batch; Task 30 outline-export + limits + store split; Task 31 god-component split + supply-chain guardrails). Resolved items kept for history; remaining items ordered by risk-to-future-work.
 
+## Resolved (2026-11-23, Task 58)
+
+| # | Debt | Resolution | Evidence |
+|---|---|---|---|
+| 15 (measurement half) | **Large-doc performance untested (>100 pages)** | **Measured** — `scripts/make-large-fixture.mjs` (150-page synthetic, regenerable + gitignored) + probe section in `e2e_task58_perf_workerization.sh`: open→first paint 219 ms, jump-to-page-141 122–173 ms, setAllPagesCrop 1 ms, undo 0–1 ms, full export 190–244 ms (dev server, text-only fixture). The REMAINING scaling risk is image-heavy docs (render+encode per page) and sequential per-page OCR — measured before optimizing, optimization still future work. | e2e F-section numbers; worklog Task 58 |
+| — (ADR-006 promise) | **`ocr.worker.ts` never landed — OCR pixel enhance ran fully on the main thread** (the parked Task-55 draft depended on functions that never shipped) | **Landed properly (ADR-0010)** — `src/engine/imageOpsCore.ts` (ONE pure algorithm source) + generated `public/workers/imageops.worker.js` (drift-checked in verify.sh) + `imageOpsClient.ts` (transferables, permanent sync-fallback latch); OCR enhance + rasterize gray/Otsu/1-bit math now run off-thread with byte-identical fallback. The parked draft's drifted compiled copy is superseded, never shipped. | `scripts/test_imageops_worker.ts` 15/15 (worker byte-identical to sync core); `e2e_task58_perf_workerization.sh` 21/21 |
+| 9 (recurrence) | **Transient artifacts re-accumulated as tracked files** (13 tool-results dumps, scratch/ dupes, upload/ extracted-tree dupes, one-off probe scripts, stale split parts, tracked `.ocrbuild`) | **Purged (~55 MB)** — every deletion evidence-checked (md5/diff/zero-reference) before `git rm`; regenerable classes now blocked in `.gitignore` (`/scratch/`, `scripts/annot_page1.txt`, `scripts/.ocrbuild/`, `public/ink-outline-check.pdf`, `/public/large-bench-*.pdf`); the stale phantom gate `e2e_task53_ocr_no_autodl.sh` moved to `references/parked-2026-11-19/` | `git status` deletion set; worklog Task 58 purge section |
+
 ## Resolved (2026-10-29, Task 31)
 
 | # | Debt | Resolution | Evidence |
@@ -70,4 +78,4 @@ Full report with coverage evidence: `docs/SECURITY_AUDIT.md`.
 | 12 | **eslint heavily relaxed** (`no-explicit-any`, `exhaustive-deps` off) | `eslint.config.mjs:11-27` | Re-enabling `exhaustive-deps` is the valuable one but will churn canvas/event code — schedule with dedicated review |
 | 13 | **`reactStrictMode: false`** | `next.config.ts:10` | Re-enabling double-invokes effects; canvas/worker lifecycles untested against it (open-questions #2) |
 | 14 | Debug-hook full versioning (typed const, deprecation window) | `debugHook.ts` | Static guard added; full versioning only worth it if the hook surface grows |
-| 15 | **Large-doc performance untested** (>100 pages); sequential per-page OCR | `ocrLayer.ts`, Viewport | Scaling limit; measure before optimizing |
+| 15 | **Large-doc scaling: image-heavy >100-page docs unbenchmarked; sequential per-page OCR** | `ocrLayer.ts`, Viewport | Text-only 150-page baseline MEASURED 2026-11-23 (Task 58 — see Resolved): open 219 ms / export 190-244 ms. Remaining: image-dense fixtures (per-page render+JPEG encode dominates) and the sequential OCR loop; measure those before optimizing. |

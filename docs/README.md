@@ -1,10 +1,10 @@
 # PdfEditor Documentation
 
-Documentation for **PdfEditor v3.1.0** — an offline-first, 100% client-side PDF editor (Next.js 16). Start at `AGENTS.md` (repo root) for the AI-maintenance entry point.
+Documentation for **PdfEditor v3.11.0** — an offline-first, 100% client-side PDF editor (Next.js 16). Start at `AGENTS.md` (repo root) for the AI-maintenance entry point.
 
 > Everything runs in the browser. No server-side PDF processing, no uploads. Documents never leave the tab (ADR-0001).
 
-## Current implementation docs — code-derived, up to date (2026-10-27)
+## Current implementation docs — code-derived, up to date (2026-11-23)
 
 | Document | Read this when… |
 |---|---|
@@ -19,7 +19,7 @@ Documentation for **PdfEditor v3.1.0** — an offline-first, 100% client-side PD
 | [`testing.md`](testing.md) | Verifying a change; which suite guards which area |
 | [`tech-debt.md`](tech-debt.md) | Planning cleanup; avoiding known-wonky areas |
 | [`open-questions.md`](open-questions.md) | Humans: answer the UNKNOWNs |
-| [`decisions/ADR-0001…0008`](decisions/) | Before reversing an architectural decision — each has a "Do not change unless" |
+| [`decisions/ADR-0001…0010`](decisions/) | Before reversing an architectural decision — each has a "Do not change unless" |
 | [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) | Feature-by-feature status vs PRD with E2E evidence |
 | [`ENGINES.md`](ENGINES.md) | OCR + office conversion engine internals |
 | [`CHANGELOG.md`](CHANGELOG.md) | What landed, newest first |

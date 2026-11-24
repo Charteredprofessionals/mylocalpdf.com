@@ -1,4 +1,11 @@
-// Unit tests for the pure pixel core of src/engine/ocrEngine.ts (Node harness).
+// Unit tests for the pure pixel core (Node harness).
+// The core lives in src/engine/imageOpsCore.ts (Task 58 — ONE algorithm source
+// shared with the imageops worker); ocrEngine.ts re-exports it. Compile BOTH
+// modules before running (ESM emit into an ignored, regenerable dir):
+//   npx tsc src/engine/imageOpsCore.ts src/engine/ocrEngine.ts \
+//     --outDir scripts/.ocrbuild --module commonjs --target es2020 \
+//     --skipLibCheck --lib es2020,dom
+//   node scripts/test_ocr_preprocess.mjs
 import {
   otsuThreshold,
   percentileLowHigh,

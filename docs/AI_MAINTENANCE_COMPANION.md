@@ -61,11 +61,13 @@ principles, test suites and maintenance protocols instantly, without external co
 │                              # rebuild-zips.sh, restore-ocr-assets.sh, fixtures/
 ├── platform-tests/            # platform runtime scripts — NOT app tests
 ├── public/                    # pdfjs/ (worker, cmaps, standard_fonts), ocr/ (core wasm,
-│                              # lang, worker), fonts/, fixtures/, test PDFs, ads.txt
-├── docs/                      # AGENTS.md-adjacent docs + decisions/ADR-0001..0009
+│                              # lang, worker), workers/ (generated imageops worker),
+│                              # fonts/, fixtures/, test PDFs, ads.txt
+├── docs/                      # AGENTS.md-adjacent docs + decisions/ADR-0001..0010
 │                              # + reports/ + governance/ (see AGENTS.md index)
-└── download/                  # delivery zips + DEPLOYMENT.md (zips are gitignored,
-                               # regenerate via scripts/rebuild-zips.sh)
+└── download/                  # delivery zips + DEPLOYMENT.md (the CURRENT version's
+                               # zips are force-tracked — Task 39 exception — and
+                               # replaced on each version bump via scripts/rebuild-zips.sh)
 ```
 
 ## 3. Core Architectural Principles & Decisions

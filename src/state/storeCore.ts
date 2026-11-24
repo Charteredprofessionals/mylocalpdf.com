@@ -38,6 +38,10 @@ export interface PersistedState {
   flattenForms: boolean;
   flattenAnnotations: boolean;
   imageReplacements: AppState['imageReplacements'];
+  attachments: AppState['attachments'];
+  attachmentsOpenOnLaunch: boolean;
+  hasDigitalSignatures: boolean;
+  signatureGateAck: boolean;
   activeSection: AppState['activeSection'];
   ocrLanguage: string;
 }
@@ -63,6 +67,10 @@ function partializeState(s: AppState): PersistedState {
     flattenForms: s.flattenForms,
     flattenAnnotations: s.flattenAnnotations,
     imageReplacements: s.imageReplacements,
+    attachments: s.attachments,
+    attachmentsOpenOnLaunch: s.attachmentsOpenOnLaunch,
+    hasDigitalSignatures: s.hasDigitalSignatures,
+    signatureGateAck: s.signatureGateAck,
     activeSection: s.activeSection,
     ocrLanguage: s.ocrLanguage,
   };

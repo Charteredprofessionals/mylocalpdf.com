@@ -1,7 +1,7 @@
 'use client';
 
-// SettingsModal — 5 tabs. Spec: docs/ARCHITECTURE.md §6
-// 1 Themes & Display  2 Mouse & Keyboard  3 Save & Export  4 Bug & Crash Capture  5 Shortcuts
+// SettingsModal — 6 tabs. Spec: docs/ARCHITECTURE.md §6 + Unified Workflow G2
+// 1 Themes & Display  2 Mouse & Keyboard  3 Save & Export  4 Bug & Crash Capture  5 Recent Operations  6 Shortcuts
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Download, Trash2 } from 'lucide-react';
@@ -13,10 +13,16 @@ import {
   getLogs,
   subscribeAudit,
 } from '@/engine/audit';
-import { triggerAutoDownload, BURN_DPI_PRESETS } from '@/engine/storage';
+import {
+  triggerAutoDownload,
+  BURN_DPI_PRESETS,
+  DEFAULT_FILENAME_PATTERN,
+  formatExportFileName,
+  isValidFilenamePattern,
+} from '@/engine/storage';
 import type { ThemeName } from '@/state/types';
 
-type Tab = 'themes' | 'mouse' | 'save' | 'diagnostics' | 'shortcuts';
+type Tab = 'themes' | 'mouse' | 'save' | 'diagnostics' | 'operations' | 'shortcuts';
 
 const THEME_META: Array<{ id: ThemeName; label: string; desc: string; swatches: string[] }> = [
   { id: 'light', label: 'Light', desc: 'Bright, high contrast', swatches: ['#eef2f7', '#ffffff', '#0284c7'] },
@@ -39,14 +45,36 @@ export const SHORTCUTS: Array<[string, string]> = [
   ['Duplicate selection', 'Ctrl + D'],
 ];
 
+/** Actions that only read/export/crash-report and never mutate the document —
+ *  hidden by the "Only document changes" filter on the Recent Operations tab. */
+const OPERATIONS_OUTPUT_ONLY: ReadonlySet<string> = new Set([
+  'crash',
+  'export-images',
+  'extract-text',
+  'export-markdown',
+  'export-rtf',
+  'convert-docx',
+  'convert-epub',
+  'convert-autocr',
+  'preflight-pdfa',
+  'attachment-extract',
+  'unlock-rebuild',
+  'attachments-hydrate',
+  'ocr-prefetch',
+]);
+
 export function SettingsModal({ initialTab = 'themes' }: { initialTab?: Tab }) {
   const [tab, setTab] = useState<Tab>(initialTab);
   const [logsTick, setLogsTick] = useState(0);
+  const [opsOnlyDocChanges, setOpsOnlyDocChanges] = useState(true);
   const { theme, prefs } = useAppStore();
   void logsTick;
 
   useEffect(() => subscribeAudit(() => setLogsTick((t) => t + 1)), []);
   const logs = getLogs();
+  const visibleOps = (opsOnlyDocChanges ? logs.filter((e) => !OPERATIONS_OUTPUT_ONLY.has(e.action)) : logs)
+    .slice(-100)
+    .reverse();
 
   return (
     <Modal title="Settings" onClose={() => store.closeModal()} wide>
@@ -57,6 +85,7 @@ export function SettingsModal({ initialTab = 'themes' }: { initialTab?: Tab }) {
             ['mouse', 'Mouse & Keyboard'],
             ['save', 'Save & Export'],
             ['diagnostics', 'Bug & Crash Capture'],
+            ['operations', 'Recent Operations'],
             ['shortcuts', 'Keyboard Shortcuts'],
           ] as Array<[Tab, string]>
         ).map(([id, label]) => (
@@ -177,9 +206,40 @@ export function SettingsModal({ initialTab = 'themes' }: { initialTab?: Tab }) {
               showing JPEG ringing below ~75%. 100% ≈ visually lossless, biggest files.
             </span>
           </div>
+          <div className="field">
+            <label className="field-label">Saved PDF name</label>
+            <input
+              className="pe-input"
+              type="text"
+              value={prefs.filenamePattern}
+              onChange={(e) => store.setPrefs({ filenamePattern: e.target.value })}
+              aria-label="Saved PDF filename pattern"
+            />
+            <span className="hint">
+              Preview: {formatExportFileName(prefs.filenamePattern, 'my-file')}.pdf
+            </span>
+            <span className="hint">
+              Tokens: <code>{'{name}'}</code> = original file name, <code>{'{date}'}</code> = today,{' '}
+              <code>{'{time}'}</code> = HHmm. Sanitized automatically.
+            </span>
+            {!isValidFilenamePattern(prefs.filenamePattern) && (
+              <span className="hint" style={{ color: '#b45309' }}>
+                Pattern falls back to the default (invalid characters or unknown token).
+              </span>
+            )}
+            <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+              <button
+                className="btn small"
+                onClick={() => store.setPrefs({ filenamePattern: DEFAULT_FILENAME_PATTERN })}
+              >
+                Reset to default
+              </button>
+            </div>
+          </div>
           <p className="hint">
-            Both settings persist to localStorage and apply to the next save (Ctrl + S), including the
-            lossless Compress path and the pre-encryption bake-in of Protect.
+            Persists to localStorage and applies to the next central Save (Ctrl + S). Protect,
+            Compress and Unlock outputs keep their fixed <code>-protected / -optimized / …</code>{" "}
+            suffixes.
           </p>
         </>
       )}
@@ -213,6 +273,35 @@ export function SettingsModal({ initialTab = 'themes' }: { initialTab?: Tab }) {
           <p className="hint">
             The log is process-local (src/engine/audit.ts) and never leaves your machine — Export JSON
             is the only way it moves, and only when you choose.
+          </p>
+        </>
+      )}
+
+      {tab === 'operations' && (
+        <>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={opsOnlyDocChanges}
+              onChange={(e) => setOpsOnlyDocChanges(e.target.checked)}
+            />
+            <span>Only document changes — hide export/extract/convert outputs and crash events</span>
+          </label>
+          <div className="log-list pe-scroll" aria-label="Recent operations">
+            {visibleOps.length === 0 && (
+              <div className="log-row">No operations yet — actions you take on the document will appear here.</div>
+            )}
+            {visibleOps.map((e, i) => (
+              <div key={`${e.ts}-${i}`} className="log-row">
+                <span style={{ opacity: 0.6 }}>{new Date(e.ts).toLocaleTimeString()}</span>{' '}
+                <code>{e.action}</code> <span style={{ opacity: 0.75 }}>{e.target}</span>
+                {e.detail ? <span style={{ opacity: 0.6 }}> — {e.detail}</span> : null}
+              </div>
+            ))}
+          </div>
+          <p className="hint">
+            Entries come from the in-memory audit ring (last 250) and stay on this machine — they are
+            cleared with Bug &amp; Crash Capture&apos;s Clear button.
           </p>
         </>
       )}

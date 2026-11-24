@@ -3,7 +3,7 @@
 // Activity Rail — left vertical icon navigation. Spec: docs/WORKFLOW.md
 // 7 workflow sections + settings entry (opens SettingsModal).
 
-import { Eye, FileText, Highlighter, Home, LayoutGrid, PenLine, Settings, Share2, Shield } from 'lucide-react';
+import { Eye, FileText, Highlighter, Home, LayoutGrid, Paperclip, PenLine, Settings, Share2, Shield } from 'lucide-react';
 import { useAppStore, store } from '@/state/store';
 import type { WorkflowSection } from '@/state/types';
 import { logAction } from '@/engine/audit';
@@ -19,7 +19,7 @@ const SECTIONS: Array<{ id: WorkflowSection; label: string; icon: React.ReactNod
 ];
 
 export function ActivityRail() {
-  const { activeSection, docLoaded } = useAppStore();
+  const { activeSection, docLoaded, attachments } = useAppStore();
 
   return (
     <nav className="activity-rail" aria-label="Workflow sections">
@@ -43,6 +43,18 @@ export function ActivityRail() {
           {s.icon}
         </button>
       ))}
+      {/* Task 56: document-level attachments — slide-in drawer */}
+      <button
+        className="rail-btn att-rail-btn"
+        title="Attachments"
+        aria-label={`Attachments${attachments.length ? ` (${attachments.length})` : ''}`}
+        aria-haspopup="dialog"
+        disabled={!docLoaded}
+        onClick={() => store.toggleAttachmentsDrawer()}
+      >
+        <Paperclip size={19} />
+        {attachments.length > 0 && <span className="att-badge" aria-hidden="true">{attachments.length}</span>}
+      </button>
       <div className="rail-spacer" />
       <button
         className="rail-btn"

@@ -4,8 +4,9 @@
 
 import { store } from '@/state/store';
 import { exportModifiedPdf, rasterizeToPdfBytes } from '@/engine/pdfExporter';
+import { getLastAttachmentApply } from '@/engine/attachments';
 import { renderPageToDataUrl } from '@/engine/pdfRenderer';
-import { triggerAutoDownload } from '@/engine/storage';
+import { formatExportFileName, triggerAutoDownload } from '@/engine/storage';
 import { logAction } from '@/engine/audit';
 import { OCR_LANGS } from '@/engine/ocrLangs';
 
@@ -41,12 +42,23 @@ export async function savePdfNow(): Promise<void> {
       flattenForms: s.flattenForms,
       flattenAnnotations: s.flattenAnnotations,
       imageReplacements: s.imageReplacements,
+      attachments: s.attachments,
+      attachmentsOpenOnLaunch: s.attachmentsOpenOnLaunch,
       burnDpi: s.prefs.burnDpi,
       burnJpegQuality: s.prefs.burnJpegQuality,
     });
     const base = s.fileName.replace(/\.pdf$/i, '') || 'document';
-    triggerAutoDownload(`${base}-edited.pdf`, bytes as unknown as BlobPart, 'application/pdf');
-    store.toast('PDF exported — check your downloads');
+    // G4 (Unified Workflow close-out): the output name follows the user's
+    // filenamePattern pref; the default '{name}-edited' preserves the
+    // historical <base>-edited.pdf behavior byte-for-byte.
+    triggerAutoDownload(`${formatExportFileName(s.prefs.filenamePattern, base)}.pdf`, bytes as unknown as BlobPart, 'application/pdf');
+    // Task 56: honest reporting when a record could not be re-embedded
+    const attStats = getLastAttachmentApply();
+    if (attStats && attStats.dropped > 0) {
+      store.toast(`PDF exported — ${attStats.dropped} attachment(s) could not be embedded`);
+    } else {
+      store.toast('PDF exported — check your downloads');
+    }
   } catch (error) {
     store.toast(`Export failed: ${error instanceof Error ? error.message : 'unknown'}`);
   } finally {

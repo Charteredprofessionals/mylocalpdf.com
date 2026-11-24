@@ -61,7 +61,7 @@ const eslintConfig = [...nextCoreWebVitals, ...nextTypescript, {
   files: ["src/components/pdfedit/PdfEditorApp.tsx"],
   rules: { "no-restricted-imports": "off" },
 }, {
-  ignores: ["node_modules/**", ".next/**", "out/**", "build/**", "next-env.d.ts", "examples/**", "skills", "public/**", "tests/**", "mini-services/**"]
+  ignores: ["node_modules/**", ".next/**", "out/**", "build/**", "next-env.d.ts", "examples/**", "skills", "public/**", "tests/**", "mini-services/**", "scripts/.ocrbuild/**", "references/**", "upload/**", "download/**", "tool-results/**"]
 }];
 
 export default eslintConfig;

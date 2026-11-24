@@ -18,6 +18,48 @@ import type { PageInfo } from '@/state/types';
 
 const thumbCache = new Map<string, string>();
 
+// ---- serialized thumbnail render queue (Task 58, ADR-0010) ----
+// On sidebar reveal every visible card used to fire its own offscreen pdf.js
+// render + JPEG encode AT ONCE — a jank spike that scaled with page count
+// (all cards mount; only painting is lazy). Renders now run ONE at a time
+// with an idle gap between them, so input/paint wins every race and typing
+// stays responsive on large documents. Cache hits bypass the queue.
+const thumbQueue: Array<() => Promise<void>> = [];
+let thumbDraining = false;
+
+function thumbYield(next: () => void): void {
+  const w = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  };
+  if (typeof w.requestIdleCallback === 'function') {
+    w.requestIdleCallback(next, { timeout: 150 });
+  } else {
+    setTimeout(next, 16);
+  }
+}
+
+function scheduleThumbRender(job: () => Promise<void>): void {
+  thumbQueue.push(job);
+  if (thumbDraining) return;
+  thumbDraining = true;
+  void drainThumbQueue();
+}
+
+async function drainThumbQueue(): Promise<void> {
+  while (thumbQueue.length) {
+    const job = thumbQueue.shift();
+    if (!job) break;
+    try {
+      await job();
+    } catch {
+      // individual render failures are already swallowed by the job itself
+    }
+    // idle gap: yield to input/paint before the next render starts
+    await new Promise<void>((resolve) => thumbYield(resolve));
+  }
+  thumbDraining = false;
+}
+
 // memo: thumbnails re-render only when their own page/pdfDoc changes — sidebar
 // state churn (current page, pin state) must not touch every thumbnail (perf).
 const Thumb = memo(function Thumb({ pdfDoc, page }: { pdfDoc: PdfDocumentProxy; page: PageInfo }) {
@@ -35,18 +77,17 @@ const Thumb = memo(function Thumb({ pdfDoc, page }: { pdfDoc: PdfDocumentProxy; 
     if (source < 0) return;
     if (thumbCache.has(cacheKey)) return;
     let alive = true;
-    renderPageToDataUrl(pdfDoc, source, page.rotation, 150)
-      .then((url) => {
-        // cap the cache so long sessions with many large documents can't
-        // accumulate hundreds of data URLs indefinitely
-        if (thumbCache.size >= 500) {
-          const oldest = thumbCache.keys().next().value;
-          if (oldest !== undefined) thumbCache.delete(oldest);
-        }
-        thumbCache.set(cacheKey, url);
-        if (alive) setFetched(url);
-      })
-      .catch(() => undefined);
+    scheduleThumbRender(async () => {
+      const url = await renderPageToDataUrl(pdfDoc, source, page.rotation, 150);
+      // cap the cache so long sessions with many large documents can't
+      // accumulate hundreds of data URLs indefinitely
+      if (thumbCache.size >= 500) {
+        const oldest = thumbCache.keys().next().value;
+        if (oldest !== undefined) thumbCache.delete(oldest);
+      }
+      thumbCache.set(cacheKey, url);
+      if (alive) setFetched(url);
+    });
     return () => {
       alive = false;
     };

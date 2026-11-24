@@ -15,6 +15,7 @@ const ExtractPagesModal = dynamic(() => import('./modals/DocumentModals').then((
 const ImageToPdfModal = dynamic(() => import('./modals/DocumentModals').then((m) => ({ default: m.ImageToPdfModal })));
 const MergeModal = dynamic(() => import('./modals/DocumentModals').then((m) => ({ default: m.MergeModal })));
 const PageReorganizerModal = dynamic(() => import('./modals/DocumentModals').then((m) => ({ default: m.PageReorganizerModal })));
+const SigWarningModal = dynamic(() => import('./modals/DocumentModals').then((m) => ({ default: m.SigWarningModal })));
 const BatesModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.BatesModal })));
 const LinkModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.LinkModal })));
 const TextExtractModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.TextExtractModal })));
@@ -40,6 +41,8 @@ export function Modals() {
       return <SettingsModal />;
     case 'reorganizer':
       return <PageReorganizerModal />;
+    case 'sigwarning':
+      return <SigWarningModal />;
     case 'merge':
       return <MergeModal />;
     case 'extract':

@@ -20,6 +20,7 @@ import { NumberInput } from '../controls';
 import { parseRanges } from './DocumentModals';
 import { extractPagesBytes, exportModifiedPdf, rasterizeToPdfBytes } from '@/engine/pdfExporter';
 import { encryptPdfBytes } from '@/engine/protect';
+import { getLastAttachmentApply } from '@/engine/attachments';
 import { extractEmbeddedImages } from '@/engine/pdfRenderer';
 import { triggerAutoDownload } from '@/engine/storage';
 import { logAction } from '@/engine/audit';
@@ -205,7 +206,7 @@ const PRESETS = [
 ] as const;
 
 export function CompressModal() {
-  const { fileBytes, pdfDoc, pages, annotations, bates, watermark, headerFooter, flattenForms, prefs } = store.getSnapshot();
+  const { fileBytes, pdfDoc, pages, annotations, bates, watermark, headerFooter, flattenForms, prefs, attachments, attachmentsOpenOnLaunch } = store.getSnapshot();
   const [preset, setPreset] = useState<(typeof PRESETS)[number]['id'] | 'lossless'>('balanced');
   const [colorMode, setColorMode] = useState<'color' | 'gray' | 'bw'>('color');
   const [busy, setBusy] = useState(false);
@@ -228,6 +229,11 @@ export function CompressModal() {
           watermark: watermark ?? undefined,
           headerFooter: headerFooter ?? undefined,
           flattenForms,
+          // G1 (Unified Workflow close-out): the lossless path rebuilds the
+          // document like every other export — carry the session's
+          // document-level attachments through instead of silently dropping them.
+          attachments,
+          attachmentsOpenOnLaunch,
           burnDpi: prefs.burnDpi,
           burnJpegQuality: prefs.burnJpegQuality,
         });
@@ -239,7 +245,9 @@ export function CompressModal() {
       setResult({ before, after: bytes.length });
       const tag = preset === 'lossless' ? 'optimized' : colorMode === 'color' ? 'compressed' : `compressed-${colorMode}`;
       triggerAutoDownload(`${baseName()}-${tag}.pdf`, bytes as unknown as BlobPart, 'application/pdf');
-      store.toast(`Compressed: ${fmtSize(before)} → ${fmtSize(bytes.length)}`);
+      const attStats = preset === 'lossless' ? getLastAttachmentApply() : null;
+      const droppedNote = attStats && attStats.dropped > 0 ? ` — ${attStats.dropped} attachment(s) could not be embedded` : '';
+      store.toast(`Compressed: ${fmtSize(before)} → ${fmtSize(bytes.length)}${droppedNote}`);
       logAction('compress', preset === 'lossless' ? 'lossless' : `${preset}:${colorMode}`, `${fmtSize(before)} → ${fmtSize(bytes.length)}`);
     } catch (error) {
       store.toast(`Compress failed: ${error instanceof Error ? error.message : 'unknown'}`);
@@ -350,6 +358,12 @@ export function ProtectModal() {
                   watermark: s.watermark ?? undefined,
                   headerFooter: s.headerFooter ?? undefined,
                   flattenForms: s.flattenForms,
+                  // G1 (Unified Workflow close-out): carry the session's
+                  // document-level attachments into the encrypted copy — the
+                  // rebuild drops source /Names, so without the re-embed step
+                  // every -protected.pdf silently lost embedded files.
+                  attachments: s.attachments,
+                  attachmentsOpenOnLaunch: s.attachmentsOpenOnLaunch,
                   burnDpi: s.prefs.burnDpi,
                   burnJpegQuality: s.prefs.burnJpegQuality,
                 });
@@ -365,8 +379,11 @@ export function ProtectModal() {
                 });
                 triggerAutoDownload(`${baseName()}-protected.pdf`, bytes as unknown as BlobPart, 'application/pdf');
                 store.closeModal();
-                store.toast('Encrypted copy downloading (AES-256)');
-                logAction('protect', s.fileName, 'AES-256');
+                // Honest reporting, same contract as the central Save (Task 56)
+                const attStats = getLastAttachmentApply();
+                const droppedNote = attStats && attStats.dropped > 0 ? ` — ${attStats.dropped} attachment(s) could not be embedded` : '';
+                store.toast(droppedNote ? `Encrypted copy downloading${droppedNote}` : 'Encrypted copy downloading (AES-256)');
+                logAction('protect', s.fileName, `AES-256${droppedNote}`);
               } catch (error) {
                 store.toast(`Encryption failed: ${error instanceof Error ? error.message : 'unknown'}`);
               } finally {
@@ -420,7 +437,8 @@ export function ProtectModal() {
       </div>
       <p className="hint">
         AES-256 encryption (ISO 32000-2 recommended cipher) applied fully in your browser. The
-        result is a new <code>-protected.pdf</code> download; your editing session stays open.
+        result is a new <code>-protected.pdf</code> download that includes the document&apos;s
+        current attachments; your editing session stays open and unencrypted.
       </p>
     </Modal>
   );

@@ -56,6 +56,7 @@ import {
   zustandSubscribe,
 } from './storeCore';
 import { annotationActions } from './actions/annotationActions';
+import { attachmentActions, clearPendingAttachmentOp } from './actions/attachmentActions';
 import { documentActions } from './actions/documentActions';
 import { pageActions } from './actions/pageActions';
 
@@ -66,6 +67,14 @@ export { useAppSelector, useAppStore } from './storeCore';
 /** Toast without going through the composed object (used by the base facade
  * and rehydrate before/without self-references). */
 const toastNow = (message: string) => set({ toast: { message, at: Date.now() } });
+
+/** Task 56: late-bound attachment hydration hook — base.openBytes triggers
+ * source-attachment parsing through this indirection instead of calling the
+ * attachment action group directly. A direct call would create a circular
+ * type-inference chain (base → attachmentApi → ctx → base.openBytes) that
+ * collapses the composed store type to `any` downstream (debugHook,
+ * ProtectModals implicit-any cascade). */
+let loadSourceAttachmentsHook: ((bytes: Uint8Array) => void) | null = null;
 
 /** Reload the persisted document (pdfDoc is not serializable) after hydration. */
 async function rehydrateDocument(): Promise<void> {
@@ -247,6 +256,7 @@ const base = {
   async openBytes(bytes: Uint8Array, fileName: string, size: number, password?: string): Promise<void> {
     await ready; // hydration must land first — a late session restore must not clobber this doc
     invalidateImageAnalysis(); // Task 26: drop any cached XObject analysis for the previous file
+    clearPendingAttachmentOp(); // Task 56: a stashed signature-gate op must never leak across documents
     const { pdfDoc, pages } = await loadDocument(bytes, undefined, password);
     setHistory(new HistoryManager({ annotations: [], pages }));
     set({
@@ -264,10 +274,21 @@ const base = {
       selectedAnnotationId: null,
       imageReplacements: [],
       selectedImage: null,
+      // Task 56: attachments reset to empty until the async source parse lands
+      // (loadSourceAttachments hydrates embedded files + signature scan)
+      attachments: [],
+      attachmentsOpenOnLaunch: false,
+      attachmentsDrawerOpen: false,
+      hasDigitalSignatures: false,
+      signatureGateAck: false,
       recovery: null,
       passwordGate: null,
       recentFiles: (await import('@/engine/storage')).addRecentFile(fileName, size),
     });
+    // Task 56: hydrate source attachments + signature scan off the open path
+    // (parse must not delay first render; identity-guarded against doc switch;
+    // hook is bound after the attachment action group exists — see its comment)
+    loadSourceAttachmentsHook?.(bytes);
     toastNow(`Opened ${fileName}`);
   },
 };
@@ -291,11 +312,23 @@ const ctx = {
   flushPersistNow,
 };
 
+const attachmentApi = attachmentActions(ctx);
+loadSourceAttachmentsHook = (bytes) => void attachmentApi.loadSourceAttachments(bytes);
+
+// Task 56: a flat Object.assign with FIVE sources escapes TypeScript's typed
+// overloads (lib.es2015 covers 2..4 sources) and falls back to
+// `(...sources: any[]) => any` — silently collapsing `store` to `any` and
+// cascading implicit-any errors through every consumer. Nesting keeps every
+// call inside the typed overloads so the intersection type survives.
 export const store = Object.assign(
-  base,
-  documentActions(ctx),
-  annotationActions(ctx),
-  pageActions(ctx),
+  Object.assign(
+    Object.assign(
+      Object.assign(base, documentActions(ctx)),
+      annotationActions(ctx),
+    ),
+    pageActions(ctx),
+  ),
+  attachmentApi,
 );
 
 // The persist middleware's rehydrate callback fires before this module's eval

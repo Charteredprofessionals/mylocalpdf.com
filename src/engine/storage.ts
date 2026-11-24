@@ -131,10 +131,18 @@ export interface EditorPrefs {
   burnDpi: number;
   /** JPEG quality (0.5..1) of the burned pages' image. */
   burnJpegQuality: number;
+  /** Output filename body for the central Save (Unified Workflow G4).
+   *  Tokens: {name} = source base name, {date} = YYYY-MM-DD, {time} = HHmm.
+   *  Validated at loadPrefs (trust boundary) and sanitized again at format time. */
+  filenamePattern: string;
 }
 
 /** DPI choices surfaced in Settings → Save & Export (also the snap targets). */
 export const BURN_DPI_PRESETS = [150, 200, 300, 400] as const;
+
+/** Default output name body for the central Save — preserves the historical
+ *  `<base>-edited.pdf` behavior exactly (Unified Workflow close-out G4). */
+export const DEFAULT_FILENAME_PATTERN = '{name}-edited';
 
 const DEFAULT_PREFS: EditorPrefs = {
   wheelZoomInverted: false,
@@ -143,6 +151,7 @@ const DEFAULT_PREFS: EditorPrefs = {
   sidebarFlex: true,
   burnDpi: 200,
   burnJpegQuality: 0.92,
+  filenamePattern: DEFAULT_FILENAME_PATTERN,
 };
 
 export function loadPrefs(): EditorPrefs {
@@ -169,10 +178,44 @@ export function loadPrefs(): EditorPrefs {
         typeof p?.burnJpegQuality === 'number' && Number.isFinite(p.burnJpegQuality)
           ? Math.min(1, Math.max(0.5, p.burnJpegQuality))
           : DEFAULT_PREFS.burnJpegQuality,
+      filenamePattern:
+        typeof p?.filenamePattern === 'string' && isValidFilenamePattern(p.filenamePattern)
+          ? p.filenamePattern
+          : DEFAULT_PREFS.filenamePattern,
     };
   } catch {
     return { ...DEFAULT_PREFS };
   }
+}
+
+/**
+ * Build the central-Save output file name body from the user's pattern.
+ * Tokens: {name} = source base name (extension stripped), {date} = YYYY-MM-DD,
+ * {time} = HHmm (local time). The result is sanitized to a safe download
+ * filename body — path separators become '-', other non-safe characters
+ * become '_' — so a tampered localStorage pattern can never traverse paths
+ * or smuggle control characters into the download name.
+ */
+export function formatExportFileName(pattern: string, baseName: string, now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const out = pattern
+    .replace(/\{name\}/g, baseName)
+    .replace(/\{date\}/g, `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`)
+    .replace(/\{time\}/g, `${pad(now.getHours())}${pad(now.getMinutes())}`)
+    .replace(/[\\/]+/g, '-')
+    .replace(/[^\w .()-]/g, '_')
+    .trim();
+  return out || baseName || 'document';
+}
+
+/** Trust-boundary validation for a stored filename pattern (loadPrefs):
+ *  only safe filename characters allowed outside tokens, and every '{' must
+ *  belong to a {name}/{date}/{time} token — anything else falls back to the
+ *  default instead of reaching formatExportFileName. */
+export function isValidFilenamePattern(pattern: unknown): boolean {
+  if (typeof pattern !== 'string' || pattern.length > 120 || !pattern.trim()) return false;
+  const withoutTokens = pattern.replace(/\{(name|date|time)\}/g, '');
+  return /^[A-Za-z0-9 .()_-]*$/.test(withoutTokens);
 }
 
 export function savePrefs(prefs: EditorPrefs) {

@@ -8,7 +8,7 @@
 // fractions of that. Callers must release it via terminateOcrWorker() when the
 // batch ends (the Protect/convert modals do this in `finally`).
 
-import { preprocessImageForOcr, type OcrPreprocessStats } from './ocrEngine';
+import { preprocessImageForOcrAsync, type OcrPreprocessStats } from './ocrEngine';
 import { isBundledOcrLang, ocrLangCdnUrl, OCR_LANG_CACHE_PATH } from './ocrLangs';
 
 export interface OcrWordItem {
@@ -249,7 +249,9 @@ export async function performPageOcr(
   let stats: OcrPreprocessStats | null = null;
   if (enhance) {
     try {
-      const pre = preprocessImageForOcr(canvas);
+      // Worker-first (Task 58): the enhance pipeline runs in the imageops
+      // worker with a pixel-identical sync fallback inside the callee.
+      const pre = await preprocessImageForOcrAsync(canvas);
       working = pre.canvas;
       stats = pre.stats;
     } catch {

@@ -20,21 +20,24 @@ bash scripts/e2e_*.sh     # relevant suite(s) below
 
 | Suite | Checks | Guards |
 |---|---|---|
+| `scripts/e2e_task56_attachments.sh` | 37 | Task 56 document-level attachments: paperclip → drawer dialog contract (role/label/initial focus), empty state, add via file input (badge count, exact row size), live search filter, inline rename + description commit, two-step delete confirm, open-on-launch toggle, `debugExportFull` → pypdf round-trip (flat /EmbeddedFiles tree, raw `/application#2Fpdf` /Subtype, /UF BOM, no /CheckSum, /PageMode /UseAttachments, exact payload bytes), att-fixture hydration (/Desc, origin=source) + delete-survives-export, sig-fixture digital-signature blocking gate (cancel=no-op, continue=apply, ack, second op skips), focus trap + Esc + restore to paperclip, zero page errors. Companion bun harness `scripts/verify_attachments.ts` (49 checks) + fixtures via `scripts/make_attachments_fixtures.ts` |
+| `scripts/e2e_task57_workflow_closeout.sh` | 17 | Task 57 Unified Workflow close-out: Recent Operations panel (newest-first rows, 'Only document changes' filter hides output-only rows, shows them when off), filename pattern (default `{name}-edited` preserved, custom pattern changes the REAL Ctrl+S download name via a createElement/createObjectURL spy, live preview, Reset restores), REAL Protect flow on att-fixture → downloaded encrypted copy → pypdf `enc=True` + BOTH hydrated attachment names + payload sizes survive (product-level proof of the @cantoo plaintext-string fix), protect modal copy mentions attachments, `encrypt` audit row carries the string count, zero page errors. Companion bun harness `scripts/verify_task57_closeout.ts` (30 checks: filename codec + trust-boundary validator; AES string round-trip via qpdf incl. plaintext-leak guard; pypdf arbiter) |
+| `scripts/e2e_task58_perf_workerization.sh` | 21 | Task 58 workerization + OCR auto-fetch: in-page imageops worker ops under the REAL CSP (gray/bwpack/preprocess vs in-page reimplementation), scanned-open engine warm-up (`ocr-prefetch … engine warmed` audit row, worker.min.js same-origin, zero jsdelivr, `fra` stays not-downloaded, warm re-boot succeeds), text PDF in a FRESH profile fetches zero `/ocr/*` (session-restore gotcha — see invariants), thumbnail queue first-render + full drain, bw rasterize round-trip, 150-page latency probes (open/jump/crop/undo/export numbers recorded), zero page errors. Companion harnesses: `bun scripts/test_imageops_worker.ts` (15 checks — worker artifact byte-identical to the sync core) + `scripts/test_ocr_preprocess.mjs` (10 checks, pixel core; compile recipe in-file) + `scripts/make-large-fixture.mjs` (150-page probe fixture, regenerable) |
 | `scripts/e2e_task50_crop_scope.sh` | 19 | Edit-workflow drag-crop confirm bar (This page / All pages / Cancel): single-page crop isolated to page 2 (exact dragged-rect match + audit row), /CropBox verified per page via pypdf round-trip (page 2 only; pages 1+3 full mediabox), single-undo revert, All-pages regression on 3 pages (same rect everywhere + crop-all audit), Escape cancel, clean console/dev.log |
 | `scripts/e2e_task13_ocr_engines.sh` | 17 | Nav buttons+keyboard (A1–A5), font dropdown groups+live switch (B1–B3), OCR modal+engine on 12-page scan: 756 words @95% conf, searchable layer (C1–C3), DOCX zip (D1), EPUB payload (E1), preflight (F1), DOCX→PDF render (G1), no errors (H1) |
 | `scripts/e2e_task12_scanned.sh` | 20 | Scanned notice (exact copy, learn-more, dismissal persistence across reload), locate outlines, dual-mode text tool, too-small guard, empty-click box + undo, honest toasts |
 | `scripts/e2e_crop_margins.sh` | 18 | Margins panel, live preview rect, odd/even scoping, single-step undo, /CropBox verified via pdf.js round-trip, degenerate guard, Escape close |
-| `scripts/e2e_fonts.sh` | A/B/C/D | Dropdown structure, live switch, 7-font export embedding, console health |
 | `scripts/e2e_live_ink.sh` | — | Pen/highlighter progressive ink, commit, tail capture |
 | `scripts/e2e_flex_sidebar_convert.sh` | — | Sidebar flex-hide, convert menu |
-| `scripts/e2e_crop_margins.sh`/others (one-off) | — | earlier task suites retained as regression bank |
+| others (one-off) | — | earlier task suites retained as regression bank (see worklog per task) |
 
 `scripts/audit-verify-encrypted-export.mjs` — byte-level verification of encrypted exports (protect flow). `platform-tests/*.sh` are platform runtime-build scripts, NOT app tests (renamed from `tests/` 2026-10-27). One-shot gate: `bash scripts/verify.sh [--quick]`.
 
 ## Coverage gaps (what is NOT guarded — INFERRED from suite list)
 
-- No automated coverage: protect/password flow (manual only + audit script), merge/split/compress modals, signature modal, form fields, links, image stamping, themes, recents/autosave recovery, prod-mode (CSP) smoke, i18n, mobile viewports, >100-page perf.
-- OCR asserted with `eng` only; other languages untested.
+- No automated coverage: protect/password flow (manual only + audit script), merge/split modals, signature modal, form fields, links, image stamping, themes, recents/autosave recovery, prod-mode (CSP) smoke, i18n, mobile viewports.
+- Large-doc: text-only 150-page baseline MEASURED (Task 58, e2e F-section); image-dense >100-page fixtures and the sequential per-page OCR loop remain unbenchmarked (tech-debt #15 remainder).
+- OCR asserted with `eng` only; other languages untested beyond the e2e_ocr_langs download/cache lifecycle.
 
 ## How to verify a change safely
 

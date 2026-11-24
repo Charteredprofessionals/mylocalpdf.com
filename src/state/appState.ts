@@ -7,6 +7,7 @@
 import type { PdfDocumentProxy } from '@/engine/pdfRenderer';
 import { loadPrefs, type EditorPrefs } from '@/engine/storage';
 import type { ImageReplacement } from '@/engine/imageReplace';
+import type { AttachmentRecord } from '@/engine/attachments';
 import type {
   AnyAnnotation,
   BackgroundTask,
@@ -49,7 +50,8 @@ export type ModalId =
   | 'formats'
   | 'scanned'
   | 'advancedocr'
-  | 'preflight';
+  | 'preflight'
+  | 'sigwarning';
 
 export interface ToolDefaults {
   textColor: string;
@@ -137,6 +139,20 @@ export interface AppState {
   /** Currently selected embedded image (Properties panel shows the replace card). */
   selectedImage: { pageIndex: number; imageName: string } | null;
 
+  // Task 56: document-level attachments (ISO 32000-1 §7.11), applied at export.
+  // Source-embedded files are hydrated into this list at open; user adds join
+  // it; Save re-embeds the full list into the rebuilt document.
+  attachments: AttachmentRecord[];
+  /** Auto-open the attachments pane on launch (catalog /PageMode /UseAttachments). */
+  attachmentsOpenOnLaunch: boolean;
+  /** Slide-in attachments drawer visibility (transient UI). */
+  attachmentsDrawerOpen: boolean;
+  /** Source document carries digital signatures (/ByteRange) — first
+   * attachment mutation must pass the blocking warning. */
+  hasDigitalSignatures: boolean;
+  /** The signature warning was acknowledged for this document session. */
+  signatureGateAck: boolean;
+
   // encrypted-source open flow (Unlock)
   passwordGate: { fileName: string; bytes: Uint8Array; size: number } | null;
 
@@ -221,6 +237,12 @@ export const initialState: AppState = {
 
   imageReplacements: [],
   selectedImage: null,
+
+  attachments: [],
+  attachmentsOpenOnLaunch: false,
+  attachmentsDrawerOpen: false,
+  hasDigitalSignatures: false,
+  signatureGateAck: false,
 
   passwordGate: null,
 

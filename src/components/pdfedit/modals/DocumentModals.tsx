@@ -143,6 +143,37 @@ export function PageReorganizerModal() {
   );
 }
 
+/* ------------------ Signature mutation warning (Task 56) ------------------ */
+
+export function SigWarningModal() {
+  return (
+    <Modal
+      title="Digital signatures detected"
+      onClose={() => store.cancelSignatureGate()}
+      footer={
+        <>
+          <button className="btn ghost" onClick={() => store.cancelSignatureGate()}>
+            Cancel
+          </button>
+          <button className="btn primary" onClick={() => store.confirmSignatureGate()}>
+            Continue — allow attachment changes
+          </button>
+        </>
+      }
+    >
+      <p>
+        This document contains one or more <b>digital signatures</b> (a /ByteRange signature
+        covers the file bytes). Changing attachments and saving alters those bytes, so the
+        signatures will no longer validate in Acrobat or other strict viewers.
+      </p>
+      <p>
+        Continue only if that is acceptable — the signature detection is informational and the
+        document itself stays fully editable.
+      </p>
+    </Modal>
+  );
+}
+
 /* --------------------------- Merge --------------------------- */
 
 export function MergeModal() {

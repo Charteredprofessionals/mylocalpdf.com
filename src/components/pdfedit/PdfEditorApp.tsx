@@ -21,6 +21,7 @@ import {
 } from './Toolbars';
 import { ThumbnailSidebar } from './ThumbnailSidebar';
 import { Viewport } from './Viewport';
+import { AttachmentsDrawer } from './AttachmentsDrawer';
 import { InkToolbar } from './InkToolbar';
 import { ErrorBoundary } from './ErrorBoundary';
 // Task 51: PropertiesPanel links imageReplace (redact/pdf-lib) — dynamic so
@@ -31,6 +32,7 @@ import { Modals } from './Modals';
 import { logAction } from '@/engine/audit';
 import { getPdfJs } from '@/engine/pdfRenderer';
 import { isDocumentScanned } from '@/engine/textEdit';
+import { scheduleOcrPrefetch } from '@/engine/ocrPrefetch';
 import { isScanNoticeDismissed } from './ScannedNotice';
 import { validateImageFile } from '@/engine/sanitize';
 import { OPEN_ACCEPT } from '@/engine/fileAccept';
@@ -110,7 +112,10 @@ export function PdfEditorApp() {
     const onDragEnter = (e: DragEvent) => {
       e.preventDefault();
       dragDepth.current++;
-      if (e.dataTransfer?.types?.includes('Files')) setDragOver(true);
+      // Task 56: with the attachments drawer open, files are meant to attach
+      // to the current document — never flash the global "Drop to open" overlay
+      if (e.dataTransfer?.types?.includes('Files') && !store.getSnapshot().attachmentsDrawerOpen)
+        setDragOver(true);
     };
     const onDragLeave = (e: DragEvent) => {
       e.preventDefault();
@@ -121,6 +126,11 @@ export function PdfEditorApp() {
       e.preventDefault();
       dragDepth.current = 0;
       setDragOver(false);
+      // Task 56: a drop that landed inside the attachments drawer attaches
+      // files to the CURRENT document — it must not also open as a document
+      // (this is the native window handler; React stopPropagation can't stop it).
+      const target = e.target instanceof Element ? e.target : null;
+      if (store.getSnapshot().attachmentsDrawerOpen && target?.closest('.att-drawer')) return;
       const file = e.dataTransfer?.files?.[0];
       // openFile routes: PDF opens natively, supported files convert to PDF,
       // anything else gets an honest "not supported" toast
@@ -252,6 +262,14 @@ export function PdfEditorApp() {
         if (!cancelled) {
           scannedForRef.current = fileName;
           setDocScanned(scanned);
+          // Task 58 (ADR-0010): a scanned document makes OCR the likely next
+          // action — warm the engine stack on idle so the first OCR click
+          // skips ~10 MB of fetches + worker boot. Bundled/already-cached
+          // languages only; never an implicit CDN fetch (ocrLangs policy).
+          if (scanned) {
+            const saved = store.getSnapshot().ocrLanguage;
+            scheduleOcrPrefetch(saved && saved !== 'eng' ? ['eng', saved] : ['eng']);
+          }
         }
       });
     } else {
@@ -429,6 +447,9 @@ export function PdfEditorApp() {
 
       <Modals />
       <Toast />
+
+      {/* Task 56: fixed slide-in overlay — never displaces the layout/ads */}
+      <AttachmentsDrawer />
 
       {dragOver && (
         <div className="drop-zone-overlay">

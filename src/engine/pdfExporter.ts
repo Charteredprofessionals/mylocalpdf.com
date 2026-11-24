@@ -26,6 +26,7 @@ import {
 import fontkit from '@pdf-lib/fontkit';
 import { ERROR_CODES, PdfEditError, wrapError } from './errors';
 import { logAction } from './audit';
+import { applyAttachmentsToDoc, setLastAttachmentApply, type AttachmentRecord } from './attachments';
 import { isSafeLinkUrl } from './sanitize';
 import { applyTrueRedaction, setLastRedactStats, type RedactRect } from './redact';
 import { flattenSourceAnnotations } from './flatten';
@@ -697,6 +698,12 @@ export interface ExportInput {
   burnDpi?: number;
   /** JPEG quality 0..1 of burned pages. Absent/invalid → BURN_JPEG_QUALITY (0.92). */
   burnJpegQuality?: number;
+  /** Task 56: document-level attachments — re-embedded into the rebuilt doc.
+   *  The rebuild (create + copyPages) drops source /Names, so persistence is
+   *  an explicit final step before save. */
+  attachments?: AttachmentRecord[];
+  /** Task 56: auto-open the attachments pane (catalog /PageMode /UseAttachments). */
+  attachmentsOpenOnLaunch?: boolean;
 }
 
 /** Apply the page's display-space crop as a /CropBox in user space. */
@@ -1042,6 +1049,39 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
       }
     }
 
+    // TASK 56 — ATTACHMENTS: re-embed the session's document-level files into
+    // the rebuilt document. The create+copyPages rebuild drops the source
+    // /Names tree, so this explicit step is the only persistence path and a
+    // deleted record vanishes naturally (its stream is never copied). Runs
+    // AFTER the text-edit burn (which can swap the document object) and
+    // directly before save. Fail-open: an unreadable record is dropped with
+    // an audit row rather than failing the whole save (Unified Workflow:
+    // a failed step keeps the last valid document).
+    if (input.attachments) {
+      try {
+        const attStats = applyAttachmentsToDoc(
+          doc,
+          input.attachments,
+          input.attachmentsOpenOnLaunch ?? false,
+        );
+        setLastAttachmentApply(attStats);
+        if (attStats.embedded > 0 || attStats.dropped > 0) {
+          logAction(
+            'attachment-apply',
+            input.fileName,
+            `embedded:${attStats.embedded} dropped:${attStats.dropped}${attStats.openOnLaunch ? ' openOnLaunch' : ''}`,
+          );
+        }
+      } catch (attachError) {
+        setLastAttachmentApply({ embedded: 0, dropped: input.attachments.length, openOnLaunch: false });
+        logAction(
+          'attachment-apply-failed',
+          input.fileName,
+          attachError instanceof Error ? attachError.message : String(attachError),
+        );
+      }
+    }
+
     await ensureFontFileLength1(doc); // Acrobat: FontFile2 needs /Length1
     const bytes = await doc.save({ useObjectStreams: true });
     logAction('export', input.fileName, `${pages.length} pages, ${annotations.length} annotations`);
@@ -1150,6 +1190,11 @@ export async function imagesToPdfBytes(
 
 import type { PdfDocumentProxy } from './pdfRenderer';
 import { getPdfJs, renderPageToDataUrl, renderPageToImageData } from './pdfRenderer';
+// Task 58 (ADR-0010): the rasterize pixel math lives in imageOpsCore.ts (ONE
+// algorithm source) and runs in the imageops worker when healthy — the helpers
+// below fall back to the identical main-thread core on any worker failure.
+import { grayToBitPack, otsuThresholdFirstMax, rgbaToGray } from './imageOpsCore';
+import { bwPackInWorker, isImageOpsWorkerAvailable, rgbaToGrayInWorker } from './imageOpsClient';
 
 export type RasterizeColorMode = 'color' | 'gray' | 'bw';
 
@@ -1160,66 +1205,36 @@ export interface RasterizeOptions {
   mode?: RasterizeColorMode;
 }
 
-/** ITU-R BT.601 luma — the same conversion scanners and image pipelines use. */
-function rgbaToGray(rgba: Uint8ClampedArray): Uint8Array {
-  const n = rgba.length >> 2;
-  const out = new Uint8Array(n);
-  for (let i = 0, j = 0; i < n; i++, j += 4) {
-    out[i] = (rgba[j] * 0.299 + rgba[j + 1] * 0.587 + rgba[j + 2] * 0.114) | 0;
+/** RGBA → 8-bit gray: imageops worker first (transferred buffer, zero-copy),
+ *  identical main-thread core as fallback (ADR-0010). */
+async function rgbaToGrayOffThread(data: Uint8ClampedArray): Promise<Uint8Array> {
+  try {
+    if (!isImageOpsWorkerAvailable()) throw new Error('imageops unavailable');
+    const owned = new Uint8ClampedArray(data); // owned copy — data stays valid for the fallback
+    const res = await rgbaToGrayInWorker(owned.buffer as ArrayBuffer);
+    return new Uint8Array(res.buf);
+  } catch {
+    return rgbaToGray(data);
   }
-  return out;
 }
 
-/**
- * Otsu's method over the gray histogram — picks the inter-class variance
- * maximum, so off-white/yellowed scans still split cleanly at the ink line
- * instead of relying on a fixed 128 cut.
- */
-function otsuThreshold(gray: Uint8Array): number {
-  const hist = new Uint32Array(256);
-  for (let i = 0; i < gray.length; i++) hist[gray[i]]++;
-  const total = gray.length;
-  let sum = 0;
-  for (let t = 0; t < 256; t++) sum += t * hist[t];
-  let sumB = 0;
-  let wB = 0;
-  let best = 128;
-  let bestVar = -1;
-  for (let t = 0; t < 256; t++) {
-    wB += hist[t];
-    if (wB === 0) continue;
-    const wF = total - wB;
-    if (wF === 0) break;
-    sumB += t * hist[t];
-    const mB = sumB / wB;
-    const mF = (sum - sumB) / wF;
-    const between = wB * wF * (mB - mF) * (mB - mF);
-    if (between > bestVar) {
-      bestVar = between;
-      best = t;
-    }
+/** RGBA → Otsu-thresholded 1-bit packed rows: imageops worker first, identical
+ *  main-thread core as fallback (ADR-0010). */
+async function grayToBitPackOffThread(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+): Promise<{ bytes: Uint8Array; threshold: number }> {
+  try {
+    if (!isImageOpsWorkerAvailable()) throw new Error('imageops unavailable');
+    const owned = new Uint8ClampedArray(data);
+    const res = await bwPackInWorker(owned.buffer as ArrayBuffer, width, height);
+    return { bytes: new Uint8Array(res.buf), threshold: res.threshold };
+  } catch {
+    const gray = rgbaToGray(data);
+    const threshold = otsuThresholdFirstMax(gray);
+    return { bytes: grayToBitPack(gray, width, height, threshold), threshold };
   }
-  return best;
-}
-
-/**
- * Pack gray samples into 1-bit rows (MSB first, rows padded to byte
- * boundaries). DeviceGray 1-bit: sample 0 = black, 1 = white — so light
- * pixels (>= threshold) set their bit, ink stays 0.
- */
-function grayToBitPack(gray: Uint8Array, width: number, height: number, threshold: number): Uint8Array {
-  const rowBytes = (width + 7) >> 3;
-  const out = new Uint8Array(rowBytes * height);
-  for (let y = 0; y < height; y++) {
-    const rowOff = y * rowBytes;
-    const srcOff = y * width;
-    for (let x = 0; x < width; x++) {
-      if (gray[srcOff + x] >= threshold) {
-        out[rowOff + (x >> 3)] |= 0x80 >> (x & 7);
-      }
-    }
-  }
-  return out;
 }
 
 /**
@@ -1278,14 +1293,15 @@ export async function rasterizeToPdfBytes(
           p.rotation,
           pxW,
         );
-        const gray = rgbaToGray(data);
+        // pixel math runs in the imageops worker when available (ADR-0010)
         let payload: Uint8Array;
         let bpc: number;
         if (mode === 'bw') {
-          payload = grayToBitPack(gray, width, height, otsuThreshold(gray));
+          const packed = await grayToBitPackOffThread(data, width, height);
+          payload = packed.bytes;
           bpc = 1;
         } else {
-          payload = gray;
+          payload = await rgbaToGrayOffThread(data);
           bpc = 8;
         }
         const compressed = await flateCompress(payload);

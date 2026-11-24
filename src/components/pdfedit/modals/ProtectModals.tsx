@@ -12,7 +12,7 @@ import { isSafeLinkUrl } from '@/engine/sanitize';
 import { extractPageText, renderPageToDataUrl } from '@/engine/pdfRenderer';
 import { triggerAutoDownload } from '@/engine/storage';
 import { logAction } from '@/engine/audit';
-import { loadImageFromUrl, preprocessImageForOcr, type OcrPreprocessStats } from '@/engine/ocrEngine';
+import { loadImageFromUrl, preprocessImageForOcrAsync, type OcrPreprocessStats } from '@/engine/ocrEngine';
 
 /* --------------------------- Watermark --------------------------- */
 
@@ -301,9 +301,10 @@ export function TextExtractModal() {
           let ocrInput: string = dataUrl;
           if (enhance) {
             // Advanced pre-processing: contrast stretch -> deskew -> Otsu
-            // binarize -> denoise (src/engine/ocrEngine.ts).
+            // binarize -> denoise (imageOpsCore, off-thread via the imageops
+            // worker with a pixel-identical sync fallback — Task 58).
             const img = await loadImageFromUrl(dataUrl);
-            const pre = preprocessImageForOcr(img);
+            const pre = await preprocessImageForOcrAsync(img);
             preStats.push(pre.stats);
             ocrInput = pre.canvas.toDataURL('image/png');
           }

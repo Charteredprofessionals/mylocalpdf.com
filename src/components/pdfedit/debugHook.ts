@@ -38,6 +38,9 @@ export function installDebugHook() {
         flattenForms: s.flattenForms,
         flattenAnnotations: s.flattenAnnotations,
         imageReplacements: s.imageReplacements,
+        // Task 56: exports must carry attachments exactly like savePdfNow
+        attachments: s.attachments,
+        attachmentsOpenOnLaunch: s.attachmentsOpenOnLaunch,
         burnDpi: s.prefs.burnDpi,
         burnJpegQuality: s.prefs.burnJpegQuality,
       });

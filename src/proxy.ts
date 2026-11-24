@@ -91,7 +91,8 @@ export function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     // App routes only — skip bundled static assets, self-hosted pdf.js/OCR
-    // assets and misc public files; they never execute as app documents.
-    '/((?!_next/static|_next/image|pdfjs/|ocr/|favicon\\.ico|robots\\.txt|logo\\.svg).*)',
+    // assets, generated workers and misc public files; they never execute as
+    // app documents.
+    '/((?!_next/static|_next/image|pdfjs/|ocr/|workers/|favicon\\.ico|robots\\.txt|logo\\.svg).*)',
   ],
 };

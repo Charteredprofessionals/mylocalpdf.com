@@ -82,3 +82,10 @@ scripts/.ocr_*_raw.json
 
 # split-part fallbacks for chat delivery (regenerable via split from the tracked zips)
 /download/parts/
+
+# task 58 workspace tidy: regenerable probe/verification artifacts (never track)
+/scratch/
+scripts/annot_page1.txt
+scripts/.ocrbuild/
+public/ink-outline-check.pdf
+/public/large-bench-*.pdf
