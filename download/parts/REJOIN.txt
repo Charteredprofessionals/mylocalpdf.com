@@ -1,2 +1,0 @@
-REJOIN: cat download/parts/pdf-editor-workspace.zip.part-* > pdf-editor-workspace.zip (expect 36605656 bytes)
-REJOIN: cat download/parts/pdf-editor-source.zip.part-* > pdf-editor-source.zip (expect 14071259 bytes)
