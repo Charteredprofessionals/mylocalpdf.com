@@ -171,15 +171,21 @@ export function pageActions(ctx: PageCtx) {
       set({ pdfDoc });
     },
 
-    /** Replace the whole document (merge result / image→pdf). History resets. */
-    replaceDocument(bytes: Uint8Array, pdfDoc: PdfDocumentProxy, pages: PageInfo[], fileName?: string) {
+    /** Replace the whole document (merge result / image→pdf). History resets.
+     *  `resetAnnotations` (Bug-Hunt B7): WHOLESALE swaps like Image→PDF must
+     *  start annotation-free — the old code carried the previous document's
+     *  boxes onto the new pages with an empty undo stack, so they silently
+     *  shipped in the saved file. The merge path keeps them (deliberate). */
+    replaceDocument(bytes: Uint8Array, pdfDoc: PdfDocumentProxy, pages: PageInfo[], fileName?: string, resetAnnotations = false) {
       const s = getState();
-      setHistory(new HistoryManager({ annotations: s.annotations, pages }));
+      const annotations = resetAnnotations ? [] : s.annotations;
+      setHistory(new HistoryManager({ annotations, pages }));
       clearRenderCache(); // new backing document — rasters are stale
       set({
         fileBytes: bytes,
         pdfDoc,
         pages,
+        annotations,
         fileName: fileName ?? s.fileName,
         currentPageIndex: 0,
         canUndo: false,

@@ -149,7 +149,8 @@ function resolveResources(doc: PDFDocument, pageNode: PDFDict): PDFDict | null {
 }
 
 /** user rect (unrotated, y-up) → display rect (top-left origin) — exact
- * inverse of geometry.displayRectToUser. */
+ * inverse of geometry.displayRectToUser. `viewX/viewY` subtract the page's
+ * user-space view origin before the rotation math (Bug-Hunt A3). */
 export function userRectToDisplay(
   x: number,
   y: number,
@@ -158,16 +159,22 @@ export function userRectToDisplay(
   pageWidth: number,
   pageHeight: number,
   rotation: Rotation,
+  viewX = 0,
+  viewY = 0,
 ): { x: number; y: number; width: number; height: number } {
+  const xu = x - viewX;
+  const yu = y - viewY;
   switch (rotation) {
     case 90:
-      return { x: y, y: x, width: height, height: width };
+      return { x: yu, y: xu, width: height, height: width };
     case 180:
-      return { x: pageWidth - x - width, y: pageHeight - y - height, width, height };
+      // Bug-Hunt A3 — mirror of the corrected display→user 180 mapping:
+      // display y follows user y (no flip) on 180°-rotated pages.
+      return { x: pageWidth - xu - width, y: yu, width, height };
     case 270:
-      return { x: pageHeight - y - height, y: pageWidth - x - width, width: height, height: width };
+      return { x: pageHeight - yu - height, y: pageWidth - xu - width, width: height, height: width };
     default:
-      return { x, y: pageHeight - y - height, width, height };
+      return { x: xu, y: pageHeight - yu - height, width, height };
   }
 }
 
@@ -249,7 +256,11 @@ function pageContentBytes(doc: PDFDocument, pageNode: PDFDict): Uint8Array[] {
  * placement rects in user + display space. Never throws — errors surface as
  * an empty list so a malformed page cannot break the editor.
  */
-export async function analyzePageImages(bytes: Uint8Array, pageIndex: number): Promise<ImagePlacement[]> {
+export async function analyzePageImages(
+  bytes: Uint8Array,
+  pageIndex: number,
+  extraRotation: Rotation = 0,
+): Promise<ImagePlacement[]> {
   const hit = pageCache.get(pageIndex);
   if (hit) return hit;
   try {
@@ -282,9 +293,23 @@ export async function analyzePageImages(bytes: Uint8Array, pageIndex: number): P
     }
     const result: ImagePlacement[] = [];
     if (images.size > 0) {
-      const rot = (doc.getPage(pageIndex).getRotation().angle % 360) as Rotation;
-      const rotNorm = ((rot % 360) + 360) % 360 as Rotation;
-      const { width: pw, height: ph } = page.getSize();
+      const rot = ((doc.getPage(pageIndex).getRotation().angle % 360) + 360) % 360;
+      // extraRotation folds the session's user-applied rotation in so the
+      // display rect matches the canvas the user hit-tested against.
+      const rotNorm = ((rot + extraRotation) % 360) as Rotation;
+      // Bug-Hunt A2 — display space is the pdf.js VIEW (CropBox-derived), not
+      // the MediaBox: dims and origin come from the crop box (falls back to
+      // MediaBox when absent), and the origin rides into the display mapping.
+      let box: { x: number; y: number; width: number; height: number };
+      try {
+        box = page.getCropBox();
+      } catch {
+        box = { x: 0, y: 0, ...page.getSize() };
+      }
+      const pw = box.width;
+      const ph = box.height;
+      const viewX = box.x;
+      const viewY = box.y;
       const bboxes = new Map<string, { x0: number; y0: number; x1: number; y1: number; n: number }>();
       for (const bytesChunk of pageContentBytes(doc, pageNode)) {
         let ctm: number[] | null = [1, 0, 0, 1, 0, 0];
@@ -344,7 +369,7 @@ export async function analyzePageImages(bytes: Uint8Array, pageIndex: number): P
       for (const [nm, meta] of images) {
         const bb = bboxes.get(nm);
         if (!bb) continue; // defined in resources but never painted here
-        const disp = userRectToDisplay(bb.x0, bb.y0, bb.x1 - bb.x0, bb.y1 - bb.y0, pw, ph, rotNorm);
+        const disp = userRectToDisplay(bb.x0, bb.y0, bb.x1 - bb.x0, bb.y1 - bb.y0, pw, ph, rotNorm, viewX, viewY);
         result.push({
           name: nm,
           width: meta.width,

@@ -101,7 +101,7 @@ function ContinuousScroller() {
       io.disconnect();
       container.removeEventListener('scrollend', onScrollEnd);
     };
-  }, [pages.length]);
+  }, [pages.length, pages.map((p) => `${p.originalIndex}:${p.isBlank ? 1 : 0}`).join('|')]);
 
   // scroll to current page when changed externally (page bar / thumbnails)
   const { currentPageIndex } = useAppStore();
@@ -145,6 +145,10 @@ export function Viewport() {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      // Bug-Hunt B3 — with an annotation selected, arrows nudge it (PdfEditorApp
+      // handler); this listener must not ALSO flip the page. PageUp/PageDown
+      // keep their page-flip role in both modes.
+      if (e.key.startsWith('Arrow') && store.getSnapshot().selectedAnnotationId) return;
       const { currentPageIndex: idx, pages: all } = store.getSnapshot();
       if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
         if (idx > 0) {

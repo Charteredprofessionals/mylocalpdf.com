@@ -24,6 +24,12 @@ export function Modal({
   useEffect(() => {
     const card = cardRef.current;
     if (!card) return;
+    // Bug-Hunt B12 — remember the trigger and lock background scroll: closing
+    // used to dump keyboard focus to <body> and wheel events scrolled the
+    // editor underneath the dialog.
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const focusables = () =>
       Array.from(
         card.querySelectorAll<HTMLElement>(
@@ -64,7 +70,11 @@ export function Modal({
       }
     };
     card.addEventListener('keydown', onKey);
-    return () => card.removeEventListener('keydown', onKey);
+    return () => {
+      card.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+      opener?.focus();
+    };
   }, [onClose]);
 
   return (

@@ -9,7 +9,7 @@
 
 import { PDFDocument, PDFOperator, PDFOperatorNames, PDFNumber, StandardFonts, degrees } from 'pdf-lib';
 import type { PdfDocumentProxy } from '@/engine/pdfRenderer';
-import type { Rotation } from '@/state/types';
+import type { PageInfo, Rotation } from '@/state/types';
 import { performPageOcr, terminateOcrWorker, type OcrWordItem } from './ocrRecognize';
 import { renderPageToCanvasEl } from './office/render';
 import { sanitizeForWinAnsi } from './office/winAnsi';
@@ -54,7 +54,7 @@ function isBlankText(text: string): boolean {
 export async function buildSearchableOcrPdf(
   sourceBytes: Uint8Array,
   pdfDoc: PdfDocumentProxy,
-  pageInfos: Array<{ originalIndex: number; rotation: Rotation; width: number; height: number; isBlank?: boolean }>,
+  pageInfos: PageInfo[],
   opts: SearchableOcrOptions = {},
 ): Promise<SearchableOcrResult> {
   const {
@@ -109,7 +109,7 @@ export async function buildSearchableOcrPdf(
       if (!text.trim()) continue;
       // baseline ≈ bbox top + 0.8 × glyph height (display space, y-down)
       const baselineDisplay = w.y + w.height * 0.8;
-      const p = displayPointToUser(w.x, baselineDisplay, W, H, info.rotation);
+      const p = displayPointToUser(w.x, baselineDisplay, W, H, info.rotation, info.viewX ?? 0, info.viewY ?? 0);
       page.drawText(text, {
         x: p.x,
         y: p.y,

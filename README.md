@@ -1,4 +1,4 @@
-# PdfEditor v3.11.0
+# PdfEditor v3.13.0
 
 **Offline-first, 100% client-side PDF editor** — Sejda/Acrobat-grade editing that runs entirely in your browser. No uploads, no server processing, no telemetry: your documents never leave the tab.
 
@@ -61,6 +61,16 @@ npx tsc --noEmit && npm run lint         # type + lint gates
 ```
 
 E2E drives the real UI via agent-browser and inspects state through `window.__pdfedit.store` / `window.__pdfedit.debug*` hooks.
+
+## Vendored binary assets (fresh checkout → working tree)
+
+This repository intentionally does NOT carry the ~59 MB of vendored binaries under `public/pdfjs`, `public/ocr` and `public/fonts` in git — they are all lockfile- or URL-pinned and byte-verified against the committed sha256 manifest (`docs/asset-integrity.json`, enforced by `verify.sh`). After `bun install` / `npm install`:
+
+```bash
+bash scripts/restore-vendored-assets.sh   # rebuilds public/ byte-exact, verifies 219/219 hashes
+```
+
+Sources: pdf.js runtime + cmaps + standard fonts and the Tesseract wasm cores/worker come from node_modules (no network); `eng.traineddata.gz` from the same jsDelivr package the app itself pins; Carlito/Tinos from pinned google/fonts raw URLs (byte-identical upstreams); Liberation/DejaVu restore from system font packages (`fonts-liberation`, `fonts-dejavu-core`). A wrong or drifted download fails the run — nothing unverified can ship.
 
 ## Privacy
 

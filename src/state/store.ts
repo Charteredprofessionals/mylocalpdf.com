@@ -274,6 +274,12 @@ const base = {
       selectedAnnotationId: null,
       imageReplacements: [],
       selectedImage: null,
+      // Bug-Hunt B8 — export-time configs are per-document; openBytes used to
+      // leak doc A's watermark/Bates/header-footer into doc B (unlike the
+      // attachments family, which IS reset — inconsistent, now consistent).
+      watermark: null,
+      bates: null,
+      headerFooter: null,
       // Task 56: attachments reset to empty until the async source parse lands
       // (loadSourceAttachments hydrates embedded files + signature scan)
       attachments: [],
@@ -290,6 +296,11 @@ const base = {
     // hook is bound after the attachment action group exists — see its comment)
     loadSourceAttachmentsHook?.(bytes);
     toastNow(`Opened ${fileName}`);
+    // Quick-tools flow: a WelcomeScreen card picked this file to jump straight
+    // into a tool — open the promised modal now that the document is loaded.
+    // (Encrypted opens resolve here only after the password gate succeeds.)
+    const pendingModal = getState().pendingModal;
+    if (pendingModal) set({ pendingModal: null, modal: pendingModal, linkTargetId: null });
   },
 };
 

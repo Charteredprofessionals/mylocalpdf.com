@@ -39,14 +39,17 @@ export function useManipulate(deps: ManipulateDeps) {
     const target = e.target as HTMLElement;
     if (target.closest('input, textarea, select, [data-no-drag]')) return;
     e.stopPropagation();
-    if (coverAdjust) store.selectSilent(ann.id);
-    else store.select(ann.id);
+    // selectSilent at pointerdown: mounting the properties panel mid-drag
+    // re-centers the viewport and teleports the annotation (Bug-Hunt B4).
+    // The panel opens on pointerup instead (endMove), after the drag settles.
+    store.selectSilent(ann.id);
     const pt = toDisplay(e);
-    dragRef.current = { mode: 'move', startX: pt.x, startY: pt.y, orig: { ...ann } };
+    dragRef.current = { mode: 'move', startX: pt.x, startY: pt.y, orig: { ...ann }, selectOnUp: !coverAdjust };
     capturePointer(e);
   };
 
   const beginResize = (e: ReactPointerEvent, ann: AnyAnnotation, dir: 'nw' | 'ne' | 'sw' | 'se') => {
+    if (e.button !== 0) return; // Bug-Hunt B10 — siblings guard; context-menu/middle-click must not drag
     e.stopPropagation();
     const pt = toDisplay(e);
     dragRef.current = { mode: 'resize', startX: pt.x, startY: pt.y, orig: { ...ann }, dir };
@@ -86,6 +89,9 @@ export function useManipulate(deps: ManipulateDeps) {
     } else if (d.mode === 'resize') {
       const dx = pt.x - d.startX;
       const dy = pt.y - d.startY;
+      // Bug-Hunt B1 — resize MUST mark moved or the drag is never committed:
+      // any later undo would silently revert the user's resize.
+      if (Math.abs(dx) + Math.abs(dy) > 2) d.moved = true;
       const o = d.orig;
       let { x, y, width, height } = o;
       if (d.dir === 'se') {
@@ -126,6 +132,8 @@ export function useManipulate(deps: ManipulateDeps) {
     const d = dragRef.current;
     dragRef.current = null;
     if (d && d.moved) store.commitAnnotationHistory();
+    // Bug-Hunt B4 — panel opens after the drag settles (click = open, drag = open post-commit)
+    if (d && d.selectOnUp && d.orig) store.select(d.orig.id);
   };
 
   return { beginPointDrag, beginMove, beginResize, onMovePointerMove, endMove };

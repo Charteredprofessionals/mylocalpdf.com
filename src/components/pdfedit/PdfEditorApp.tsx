@@ -75,6 +75,7 @@ export function PdfEditorApp() {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const dragDepth = useRef(0);
+  const arrowLiveRef = useRef(false); // Bug-Hunt B5 — arrow auto-repeat is live-updating, commit on keyup
   // scanned-document detection (Sejda parity) — file-level, from page 1
   const [docScanned, setDocScanned] = useState(false);
   const scanShownForRef = useRef<string | null>(null);
@@ -172,6 +173,11 @@ export function PdfEditorApp() {
 
       if (e.key === 'Escape') {
         if (modal) return; // modal handles its own ESC
+        // Bug-Hunt B9 — blur first: properties-panel textareas commit history
+        // on blur; deselecting without blurring skipped the commit and the
+        // typed text silently became non-undoable.
+        const ae = document.activeElement;
+        if (ae instanceof HTMLElement && (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT')) ae.blur();
         store.select(null);
         return;
       }
@@ -185,18 +191,26 @@ export function PdfEditorApp() {
         savePdf();
         return;
       }
+      // Bug-Hunt B2 — the typing guard MUST sit above the destructive mod
+      // shortcuts: Ctrl+Z inside a properties textarea used to revert the whole
+      // annotation list instead of the user's text. Ctrl+O / Ctrl+S stay above
+      // (app-level, non-destructive; Task-43 keeps Ctrl+S passing through).
+      if (typing) return;
       if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
+        if (e.repeat) return; // Bug-Hunt B5 — held key must not flood the undo stack
         store.undo();
         return;
       }
       if ((mod && e.key.toLowerCase() === 'y') || (mod && e.shiftKey && e.key.toLowerCase() === 'z')) {
         e.preventDefault();
+        if (e.repeat) return; // Bug-Hunt B5
         store.redo();
         return;
       }
       if (mod && e.key.toLowerCase() === 'd') {
         e.preventDefault();
+        if (e.repeat) return; // Bug-Hunt B5 — held key must not duplicate continuously
         if (selectedAnnotationId) store.duplicateAnnotation(selectedAnnotationId);
         return;
       }
@@ -215,7 +229,6 @@ export function PdfEditorApp() {
         store.setZoom(1);
         return;
       }
-      if (typing) return;
       // P — pin/unpin the page sidecar (flex mode peeks on left-edge proximity)
       if (!mod && e.key.toLowerCase() === 'p') {
         store.toggleSidebar();
@@ -233,17 +246,36 @@ export function PdfEditorApp() {
         const step = e.shiftKey ? 10 : 1;
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-        store.updateAnnotation(ann.id, {
+        const patch = {
           x: ann.x + dx,
           y: ann.y + dy,
           ...(ann.type === 'draw'
             ? { points: ann.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) }
             : {}),
-        } as never);
+        } as never;
+        // Bug-Hunt B5 — key auto-repeat live-updates (no history); the keyup
+        // handler commits ONE snapshot per nudge burst instead of dozens.
+        if (e.repeat) {
+          arrowLiveRef.current = true;
+          store.updateAnnotationLive(ann.id, patch);
+        } else {
+          store.updateAnnotation(ann.id, patch);
+        }
+      }
+    };
+    // Bug-Hunt B5 — commit the live-nudge burst when the held key releases
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key.startsWith('Arrow') && arrowLiveRef.current) {
+        arrowLiveRef.current = false;
+        store.commitAnnotationHistory();
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKeyUp);
+    };
   }, [selectedAnnotationId, modal]);
 
   // autosave (debounced) — session recovery support

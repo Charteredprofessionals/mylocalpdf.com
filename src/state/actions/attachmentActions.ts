@@ -74,6 +74,21 @@ export function attachmentActions(ctx: AttachmentCtx) {
           '@/engine/attachments'
         );
         const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+        // Bug-Hunt A4 — a password-opened document's embedded files are still
+        // ciphertext to plain pdf-lib: hydration listed mojibake names and
+        // "Download" silently wrote garbage. Encrypted sources keep the drawer
+        // empty (same honesty as the exporter's assertNotEncrypted guard).
+        if (doc.isEncrypted) {
+          if (getState().fileBytes !== bytes) return;
+          set({
+            attachments: [],
+            hasDigitalSignatures: false,
+            signatureGateAck: false,
+            attachmentsOpenOnLaunch: false,
+            attachmentsDrawerOpen: false,
+          });
+          return;
+        }
         // Doc-switch guard: the user may have opened another file meanwhile.
         if (getState().fileBytes !== bytes) return;
         const parsed = await parseSourceAttachments(doc);

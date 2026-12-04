@@ -3,7 +3,7 @@
 // Document-level modals: PageReorganizer, Merge, Extract/Split, Image→PDF.
 
 import { useEffect, useRef, useState } from 'react';
-import { FileText, Images, Scissors } from 'lucide-react';
+import { FileText, Images, Scissors, X } from 'lucide-react';
 import { store } from '@/state/store';
 import { Modal } from './Modal';
 import { renderPageToDataUrl } from '@/engine/pdfRenderer';
@@ -246,6 +246,110 @@ export function MergeModal() {
   );
 }
 
+/* ------------------------ Quick merge (home screen) ------------------------ */
+
+/** Welcome-screen quick tool: merge 2+ picked PDFs headlessly (no document
+ *  open yet) and land the result in the editor. The in-editor MergeModal
+ *  appends to the CURRENT document — this one builds a fresh file from the
+ *  picked list, folding mergePdfBytes pairwise in user-ordered sequence. */
+export function QuickMergeModal() {
+  const [files, setFiles] = useState<File[]>([]);
+  const [busy, setBusy] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const move = (i: number, dir: -1 | 1) =>
+    setFiles((prev) => {
+      const j = i + dir;
+      if (j < 0 || j >= prev.length) return prev;
+      const next = [...prev];
+      [next[i], next[j]] = [next[j], next[i]];
+      return next;
+    });
+
+  const run = async () => {
+    if (files.length < 2) return;
+    setBusy(true);
+    try {
+      let acc: Uint8Array = new Uint8Array(await files[0].arrayBuffer());
+      for (let i = 1; i < files.length; i++) {
+        const append = new Uint8Array(await files[i].arrayBuffer());
+        const { bytes } = await mergePdfBytes(acc, append, files[i].name);
+        acc = bytes;
+      }
+      // openBytes drives the FULL editor transition (docLoaded, section,
+      // recents) plus the per-document reset (B7/B8) — replaceDocument alone
+      // assumes the editor is already open, which strands the Welcome screen.
+      await store.openBytes(acc, 'Merged.pdf', acc.length);
+      store.closeModal();
+      store.toast(`Merged ${files.length} files — opened in editor`);
+      logAction('quick-merge', 'Merged.pdf', `${files.length} files`);
+    } catch (error) {
+      store.toast(
+        `Merge failed: ${error instanceof Error ? error.message : 'unknown'} — encrypted PDFs must be unlocked first`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      title="Merge PDFs"
+      onClose={() => store.closeModal()}
+      footer={
+        <>
+          <button className="btn" onClick={() => store.closeModal()}>Cancel</button>
+          <button
+            className="btn primary"
+            disabled={files.length < 2 || busy}
+            onClick={() => void run()}
+          >
+            {busy ? <span className="pe-spinner" /> : <>{`Merge ${files.length || ''} files`} &amp; open</>}
+          </button>
+        </>
+      }
+    >
+      <input
+        ref={inputRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        multiple
+        hidden
+        onChange={(e) => {
+          const picked = Array.from(e.target.files ?? []);
+          if (picked.length) setFiles((prev) => [...prev, ...picked]);
+          e.target.value = '';
+        }}
+      />
+      <button className="btn" style={{ alignSelf: 'flex-start' }} onClick={() => inputRef.current?.click()}>
+        <FileText size={14} /> Add PDFs…
+      </button>
+      {files.length > 0 && (
+        <div className="pe-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260 }}>
+          {files.map((f, i) => (
+            <div key={`${f.name}-${i}`} className="recent-row" style={{ cursor: 'default' }}>
+              <FileText size={16} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+              <span className="name">{i + 1}. {f.name}</span>
+              <span style={{ display: 'flex', gap: 4 }}>
+                <button className="btn small ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">↑</button>
+                <button className="btn small ghost" disabled={i === files.length - 1} onClick={() => move(i, 1)} aria-label="Move down">↓</button>
+                <button className="btn small ghost" onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))} aria-label="Remove">
+                  <X size={13} />
+                </button>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      <p className="hint">
+        Pick 2+ PDFs, order them, merge — pages are copied byte-level via pdf-lib{' '}
+        <code>copyPages</code>, no re-rendering, no quality loss. The result opens in the
+        editor as <b>Merged.pdf</b>.
+      </p>
+    </Modal>
+  );
+}
+
 /* ----------------------- Extract / Split ----------------------- */
 
 export function parseRanges(input: string, max: number): number[] {
@@ -349,9 +453,11 @@ export function ImageToPdfModal() {
               setBusy(true);
               try {
                 const bytes = await imagesToPdfBytes(images.map((i) => ({ dataUrl: i.dataUrl, mimeType: i.mimeType })));
-                const { loadDocument } = await import('@/engine/pdfRenderer');
-                const { pdfDoc, pages } = await loadDocument(bytes);
-                store.replaceDocument(bytes, pdfDoc, pages, 'Images.pdf');
+                // openBytes drives the FULL editor transition (docLoaded,
+                // section, recents) plus the per-document reset (B7/B8) —
+                // replaceDocument alone assumed the editor was already open,
+                // leaving the Welcome screen stuck after Image → PDF.
+                await store.openBytes(bytes, 'Images.pdf', bytes.length);
                 store.closeModal();
                 store.toast(`PDF created from ${images.length} image(s)`);
               } catch (error) {

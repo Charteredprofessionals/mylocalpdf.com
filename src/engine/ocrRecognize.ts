@@ -9,7 +9,7 @@
 // batch ends (the Protect/convert modals do this in `finally`).
 
 import { preprocessImageForOcrAsync, type OcrPreprocessStats } from './ocrEngine';
-import { isBundledOcrLang, ocrLangCdnUrl, OCR_LANG_CACHE_PATH } from './ocrLangs';
+import { isBundledOcrLang, OCR_LANGS, ocrLangCdnUrl, OCR_LANG_CACHE_PATH } from './ocrLangs';
 
 export interface OcrWordItem {
   /** Recognized text (single word or short word-group). */
@@ -44,7 +44,36 @@ type TesseractWorker = {
   terminate: () => Promise<unknown>;
 };
 
+/** Public alias — components that drive the worker directly (TextExtract) type against this. */
+export type TesseractWorkerLike = TesseractWorker;
+
 const workerCache = new Map<string, Promise<TesseractWorker>>();
+
+// Per-boot settlement state (Bug-Hunt C2) — lets any caller's deadline catch
+// distinguish "boot still pending" from "boot already rejected" for a shared
+// cached promise.
+const bootMeta = new WeakMap<Promise<TesseractWorker>, { settled: boolean }>();
+
+// Bug-Hunt C3 — concurrency guard: tesseract workers are per-language
+// singletons, and a batch-end terminate used to kill a CONCURRENT run's
+// in-flight recognize (no deadline → permanent silent hang). Languages with an
+// active recognize are marked busy; terminate defers until they go idle.
+const busyLangs = new Set<string>();
+const deferredRelease = new Set<string>();
+
+/** Mark a language's worker mid-recognize (paired with markOcrWorkerIdle). */
+export function markOcrWorkerBusy(lang: string): void {
+  busyLangs.add(lang);
+}
+
+/** Recognize finished/crashed — release a deferred batch-end terminate. */
+export function markOcrWorkerIdle(lang: string): void {
+  busyLangs.delete(lang);
+  if (deferredRelease.has(lang) && !busyLangs.has(lang)) {
+    deferredRelease.delete(lang);
+    void terminateOcrWorker(lang);
+  }
+}
 
 /**
  * Worker boot options, resolved per language:
@@ -84,13 +113,22 @@ export interface OcrWorkerEvent {
   progress: number;
 }
 
-/** Create (or reuse) the recognition worker for a language. */
+/**
+ * Create (or reuse) the recognition worker for a language.
+ *
+ * `optsOverride` merges LAST into the boot options — used by the OCR prefetch
+ * to fail closed (Bug-Hunt C8): a warmed non-bundled language boots with the
+ * same-origin `/ocr/lang` path so a corrupted/missing cache can only 404
+ * locally instead of silently re-fetching from the CDN.
+ */
 export function getOcrWorker(
   lang = 'eng',
   onWorkerEvent?: (e: OcrWorkerEvent) => void,
+  optsOverride?: Record<string, unknown>,
 ): Promise<TesseractWorker> {
   let cached = workerCache.get(lang);
   if (!cached) {
+    const meta = { settled: false };
     cached = (async () => {
       const { createWorker } = await import('tesseract.js');
       // LSTM_ONLY (1) — fastest, best quality on enhanced scans. tesseract.js
@@ -98,6 +136,7 @@ export function getOcrWorker(
       // *_best_int models. logger surfaces language-download progress.
       return (await createWorker(lang, 1, {
         ...ocrWorkerOptions(lang),
+        ...(optsOverride ?? {}),
         ...(onWorkerEvent
           ? {
               logger: (m: { status?: string; progress?: number }) => {
@@ -119,6 +158,7 @@ export function getOcrWorker(
         },
       })) as unknown as TesseractWorker;
     })();
+    bootMeta.set(cached, meta);
     workerCache.set(lang, cached);
     // The raw cached promise must never surface as an unhandled rejection
     // (every caller observes it through the per-call race below; when all
@@ -126,10 +166,22 @@ export function getOcrWorker(
     cached.catch(() => {
       /* handled by callers / watchdog */
     });
-    // Watchdog: upstream v7 can leave the createWorker promise unsettled
-    // forever after a failed loadLanguage. If the boot has not settled within
-    // 60s, drop the cache entry and kill the zombie worker so the NEXT call
-    // starts a clean boot instead of racing the same hung promise.
+    cached.then(
+      () => {
+        meta.settled = true;
+      },
+      () => {
+        meta.settled = true;
+      },
+    );
+    // Watchdog (sole reaper — Bug-Hunt C2/C6): upstream v7 can leave the
+    // createWorker promise unsettled forever after a failed loadLanguage.
+    // The window scales with the language's download size (a fixed 60s made
+    // large languages undownloadable on slow links) and is intentionally LONGER
+    // than the per-caller deadline below, so a retry re-races the same boot
+    // (and a slow boot that settles late SUCCEEDS on retry) instead of every
+    // retry leaking one more compiled-WASM worker.
+    const approxMb = OCR_LANGS.find((l) => l.code === lang)?.approxMb ?? 3;
     const watchdog = setTimeout(() => {
       if (workerCache.get(lang) === cached) {
         workerCache.delete(lang);
@@ -137,7 +189,7 @@ export function getOcrWorker(
           ?.then((w) => w.terminate())
           .catch(() => {});
       }
-    }, 60000);
+    }, Math.min(120000 + approxMb * 60000, 300000));
     cached.then(
       () => clearTimeout(watchdog),
       () => clearTimeout(watchdog),
@@ -165,13 +217,16 @@ export function getOcrWorker(
   return Promise.race([cached, deadline])
     .finally(() => clearTimeout(timer))
     .catch((error) => {
-      // Deadline fired (or boot failed): if this boot is still the cached one,
-      // drop it and terminate the eventual zombie worker.
       if (workerCache.get(lang) === cached) {
-        workerCache.delete(lang);
-        cached
-          ?.then((w) => w.terminate())
-          .catch(() => {});
+        // Bug-Hunt C2 — settle state via bootMeta (shared across callers):
+        // pending boot → LEAVE it (retries re-race; watchdog is the reaper);
+        // rejected boot → drop the dead entry for a clean next boot.
+        if (bootMeta.get(cached)?.settled) {
+          workerCache.delete(lang);
+          cached
+            ?.then((w) => w.terminate())
+            .catch(() => {});
+        }
       }
       throw error;
     });
@@ -182,6 +237,12 @@ export async function terminateOcrWorker(lang?: string): Promise<void> {
   const keys = lang ? [lang] : [...workerCache.keys()];
   await Promise.all(
     keys.map(async (k) => {
+      // Bug-Hunt C3 — a concurrent run is mid-recognize on this singleton:
+      // defer the release; markOcrWorkerIdle triggers it when the run ends.
+      if (busyLangs.has(k)) {
+        deferredRelease.add(k);
+        return;
+      }
       const p = workerCache.get(k);
       workerCache.delete(k);
       if (p) {
@@ -197,6 +258,12 @@ export async function terminateOcrWorker(lang?: string): Promise<void> {
           // already dead — nothing to release
         }
       }
+      // Bug-Hunt C7 — the prefetch "warmed" set must not claim this language
+      // is still warm after a release, or later docs pay a full re-boot for
+      // nothing (dynamic import: no static ocrRecognize↔ocrPrefetch cycle).
+      import('./ocrPrefetch')
+        .then((m) => m.noteOcrWorkerTerminated(k))
+        .catch(() => {});
     }),
   );
 }
@@ -263,9 +330,12 @@ export async function performPageOcr(
   let worker: TesseractWorker;
   try {
     worker = await getOcrWorker(lang, ({ status, progress }) => {
-      // Surface the one-time language download (and core boot) phases while
-      // the worker boots; recognition progress is reported further below.
-      if (status !== 'recognizing text') {
+      // Boot phases map to the 0.12–0.19 pre-window; recognition progress
+      // (Bug-Hunt C10 — it used to be swallowed, freezing the bar at ~20% per
+      // page) maps to 0.2–0.95 of THIS page's slot.
+      if (status === 'recognizing text') {
+        onProgress?.(0.2 + progress * 0.75, 'recognizing text…');
+      } else {
         onProgress?.(Math.min(0.19, 0.12 + progress * 0.07), status || 'loading recognition model…');
       }
     });
@@ -275,7 +345,39 @@ export async function performPageOcr(
   }
 
   onProgress?.(0.2, 'recognizing text…');
-  const { data } = await worker.recognize(working, {}, { blocks: true, text: true });
+  // Bug-Hunt C3 — mark the singleton busy so a concurrent batch-end terminate
+  // defers instead of killing this recognize (which never settles), and give
+  // the recognize its own deadline: a killed/stuck worker must surface as a
+  // rejection, not a permanent silent hang.
+  markOcrWorkerBusy(lang);
+  let data: Record<string, unknown>;
+  try {
+    let recTimer: ReturnType<typeof setTimeout> | undefined;
+    const recDeadline = new Promise<never>((_, reject) => {
+      recTimer = setTimeout(
+        () => reject(new Error(`OCR recognition timed out (page stuck >180s) — try again`)),
+        180000,
+      );
+    });
+    recDeadline.catch(() => {}); // losing the race must not be unhandled
+    try {
+      const res = await Promise.race([
+        worker.recognize(working, {}, { blocks: true, text: true }),
+        recDeadline,
+      ]);
+      data = res.data;
+    } catch (error) {
+      // Stuck/killed worker: hard-release the singleton so the NEXT run boots
+      // clean instead of reusing a poisoned worker.
+      busyLangs.delete(lang);
+      await terminateOcrWorker(lang);
+      throw error;
+    } finally {
+      clearTimeout(recTimer);
+    }
+  } finally {
+    markOcrWorkerIdle(lang);
+  }
   const raw = traverseWords(data);
 
   // Map canvas pixels → PDF display points; drop empty/noise tokens.

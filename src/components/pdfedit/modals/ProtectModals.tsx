@@ -4,7 +4,6 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Download, Sparkles } from 'lucide-react';
-import type { Worker as OcrWorker } from 'tesseract.js';
 import { store } from '@/state/store';
 import { Modal } from './Modal';
 import { NumberInput } from '../controls';
@@ -13,6 +12,13 @@ import { extractPageText, renderPageToDataUrl } from '@/engine/pdfRenderer';
 import { triggerAutoDownload } from '@/engine/storage';
 import { logAction } from '@/engine/audit';
 import { loadImageFromUrl, preprocessImageForOcrAsync, type OcrPreprocessStats } from '@/engine/ocrEngine';
+import {
+  getOcrWorker,
+  markOcrWorkerBusy,
+  markOcrWorkerIdle,
+  terminateOcrWorker,
+  type TesseractWorkerLike,
+} from '@/engine/ocrRecognize';
 
 /* --------------------------- Watermark --------------------------- */
 
@@ -269,51 +275,56 @@ export function TextExtractModal() {
     setOcrRunning(true);
     const taskId = `ocr-${Date.now()}`;
     store.setBackgroundTask({ id: taskId, label: 'OCR running (background)', progress: 0, startedAt: Date.now() });
-    let worker: OcrWorker | null = null;
+    let worker: TesseractWorkerLike | null = null;
     try {
-      const { createWorker } = await import('tesseract.js');
       // R8 (audit §9.1): worker core + English language data are self-hosted
-      // under /ocr/ (copied from the pinned tesseract.js packages, same files
-      // the CDN used to serve). Zero third-party network traffic — the CDN
-      // supply-chain dependency is gone. Subresource integrity is not
-      // supported by tesseract.js's internal fetch/importScripts calls;
-      // same-origin delivery + the CSP (src/proxy.ts) is the integrity
-      // mechanism instead.
-      worker = await createWorker('eng', 1, {
-        workerPath: '/ocr/worker.min.js',
-        corePath: '/ocr/core',
-        langPath: '/ocr/lang',
-        workerBlobURL: false, // same-origin worker — no blob wrapper needed
-        logger: (m: { status: string; progress: number }) => {
-          if (m.status === 'recognizing text') store.updateBackgroundTaskProgress(taskId, m.progress);
-        },
+      // under /ocr/ — zero third-party network traffic. Bug-Hunt C1: this boot
+      // used to call raw createWorker with NO errorHandler, deadline or
+      // watchdog — a failed/absent asset fetch hung the modal forever with no
+      // error. Route through getOcrWorker (errorHandler + per-caller deadline
+      // + size-scaled watchdog) and share the per-language singleton, so the
+      // Task-58 prefetch warm-up is reused at zero boot cost when it fired.
+      worker = await getOcrWorker('eng', (m) => {
+        if (m.status === 'recognizing text') store.updateBackgroundTaskProgress(taskId, m.progress);
       });
       const scope_ = scope === 'current' ? [currentPageIndex] : pages.map((_, i) => i);
       const parts: string[] = [];
       const preStats: OcrPreprocessStats[] = [];
-      for (let n = 0; n < scope_.length; n++) {
-        const i = scope_[n];
-        const p = pages[i];
-        parts.push(`----- Page ${i + 1} -----\n`);
-        if (!p.isBlank) {
-          // PNG (not JPEG) — binarization-friendly edges, no chroma artifacts.
-          const dataUrl = await renderPageToDataUrl(pdfDoc, p.originalIndex, p.rotation, 1700, 'image/png');
-          let ocrInput: string = dataUrl;
-          if (enhance) {
-            // Advanced pre-processing: contrast stretch -> deskew -> Otsu
-            // binarize -> denoise (imageOpsCore, off-thread via the imageops
-            // worker with a pixel-identical sync fallback — Task 58).
-            const img = await loadImageFromUrl(dataUrl);
-            const pre = await preprocessImageForOcrAsync(img);
-            preStats.push(pre.stats);
-            ocrInput = pre.canvas.toDataURL('image/png');
+      // Bug-Hunt C3 — mark the shared singleton busy across the batch so a
+      // concurrent Advanced-OCR run's batch-end terminate defers instead of
+      // killing this recognize (which would never settle).
+      markOcrWorkerBusy('eng');
+      let batchError: unknown;
+      try {
+        for (let n = 0; n < scope_.length; n++) {
+          const i = scope_[n];
+          const p = pages[i];
+          parts.push(`----- Page ${i + 1} -----\n`);
+          if (!p.isBlank) {
+            // PNG (not JPEG) — binarization-friendly edges, no chroma artifacts.
+            const dataUrl = await renderPageToDataUrl(pdfDoc, p.originalIndex, p.rotation, 1700, 'image/png');
+            let ocrInput: string = dataUrl;
+            if (enhance) {
+              // Advanced pre-processing: contrast stretch -> deskew -> Otsu
+              // binarize -> denoise (imageOpsCore, off-thread via the imageops
+              // worker with a pixel-identical sync fallback — Task 58).
+              const img = await loadImageFromUrl(dataUrl);
+              const pre = await preprocessImageForOcrAsync(img);
+              preStats.push(pre.stats);
+              ocrInput = pre.canvas.toDataURL('image/png');
+            }
+            const { data } = (await worker.recognize(ocrInput)) as { data: { text: string } };
+            parts.push(data.text);
           }
-          const { data } = await worker.recognize(ocrInput);
-          parts.push(data.text);
+          parts.push('\n\n');
+          store.updateBackgroundTaskProgress(taskId, (n + 1) / scope_.length);
         }
-        parts.push('\n\n');
-        store.updateBackgroundTaskProgress(taskId, (n + 1) / scope_.length);
+      } catch (error) {
+        batchError = error;
+      } finally {
+        markOcrWorkerIdle('eng');
       }
+      if (batchError) throw batchError;
       const result = parts.join('');
       setText(result);
       // store-level auto download — survives navigating away (docs/ARCHITECTURE.md §9)
@@ -340,12 +351,11 @@ export function TextExtractModal() {
       store.toast('OCR failed — see Settings → Bug & Crash Capture');
     } finally {
       // Always release the WASM worker thread — previously leaked on error paths.
-      if (worker) {
-        try {
-          await worker.terminate();
-        } catch {
-          // terminate best-effort
-        }
+      // (terminateOcrWorker honors the C3 busy-guard and notes prefetch state.)
+      try {
+        await terminateOcrWorker('eng');
+      } catch {
+        // terminate best-effort
       }
       setOcrRunning(false);
     }
@@ -489,7 +499,7 @@ export function AdvancedOcrModal() {
       const out = await buildSearchableOcrPdf(
         fileBytes,
         pdfDoc,
-        targets.map((p) => ({ originalIndex: p.originalIndex, rotation: p.rotation, width: p.width, height: p.height, isBlank: p.isBlank })),
+        targets, // full PageInfo — viewX/viewY ride through for origin-correct text placement (Bug-Hunt A3)
         {
           lang,
           onProgress: (fraction, status) => {

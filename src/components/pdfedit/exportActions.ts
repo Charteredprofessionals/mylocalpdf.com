@@ -5,7 +5,7 @@
 import { store } from '@/state/store';
 import { exportModifiedPdf, rasterizeToPdfBytes } from '@/engine/pdfExporter';
 import { getLastAttachmentApply } from '@/engine/attachments';
-import { renderPageToDataUrl } from '@/engine/pdfRenderer';
+import { renderPageToDataUrl, clampScale } from '@/engine/pdfRenderer';
 import { formatExportFileName, triggerAutoDownload } from '@/engine/storage';
 import { logAction } from '@/engine/audit';
 import { OCR_LANGS } from '@/engine/ocrLangs';
@@ -80,9 +80,15 @@ export async function exportPagesToImages(format: 'png' | 'jpeg' = 'png'): Promi
       const page = s.pages[i];
       const source = page.isBlank ? -1 : page.originalIndex;
       const eff = page.rotation === 90 || page.rotation === 270 ? { w: page.height, h: page.width } : { w: page.width, h: page.height };
+      // Bug-Hunt A6 — clamp the 2× render target to the browser canvas limits
+      // (8192/side, 32 MP): poster/CAD pages used to silently export BLANK.
+      // Also fixes the rotated-page basis: render width follows the EFFECTIVE
+      // width (pdf.js renders with total rotation), not the physical one.
+      const k = clampScale(eff.w * 2, eff.h * 2);
+      const pxW = Math.max(64, Math.round(eff.w * 2 * k));
       const canvas = document.createElement('canvas');
-      canvas.width = eff.w * 2;
-      canvas.height = eff.h * 2;
+      canvas.width = Math.max(1, Math.round(eff.w * 2 * k));
+      canvas.height = Math.max(1, Math.round(eff.h * 2 * k));
       const ctx = canvas.getContext('2d');
       // JPEG has no alpha — every page needs an opaque white background
       if (ctx && format === 'jpeg') {
@@ -92,7 +98,7 @@ export async function exportPagesToImages(format: 'png' | 'jpeg' = 'png'): Promi
       if (source < 0) {
         // blank page stays a white canvas
       } else {
-        const dataUrl = await renderPageToDataUrl(s.pdfDoc, source, page.rotation, page.width * 2);
+        const dataUrl = await renderPageToDataUrl(s.pdfDoc, source, page.rotation, pxW);
         const img = new Image();
         await new Promise<void>((resolve, reject) => {
           img.onload = () => resolve();

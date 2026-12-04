@@ -47,6 +47,7 @@ export type ModalId =
   | 'link'
   | 'textextract'
   | 'imagetopdf'
+  | 'quickmerge'
   | 'formats'
   | 'scanned'
   | 'advancedocr'
@@ -105,6 +106,10 @@ export interface AppState {
   toast: { message: string; at: number } | null;
   backgroundTask: BackgroundTask | null;
   modal: ModalId | null;
+  /** Welcome-screen quick tools: the modal a picked file should auto-open
+   *  once the document finishes loading (consumed by openBytes, cleared on
+   *  every failure path — deliberately NOT persisted, see PersistedState). */
+  pendingModal: ModalId | null;
   linkTargetId: string | null;
   saving: boolean;
   lastSavedAt: number | null;
@@ -188,6 +193,7 @@ export const initialState: AppState = {
   toast: null,
   backgroundTask: null,
   modal: null,
+  pendingModal: null,
   linkTargetId: null,
   saving: false,
   lastSavedAt: null,

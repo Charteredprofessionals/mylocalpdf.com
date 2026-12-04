@@ -31,7 +31,7 @@ export interface DocumentCtx {
 
 export function documentActions(ctx: DocumentCtx) {
   const { getState, set, ready, openBytes, toast, openModal, setHistory, flushPersistNow } = ctx;
-  return {
+  const actions = {
     async openFile(file: File): Promise<void> {
       // Non-PDF files route through the local conversion pipeline (images,
       // text family, Office/OpenDocument XML — see engine/convert.ts).
@@ -39,6 +39,7 @@ export function documentActions(ctx: DocumentCtx) {
       if (!isPdf) {
         const route = routeForFileName(file.name);
         if (!route) {
+          set({ pendingModal: null }); // quick-tool promise dies with the failed open
           toast(`${file.name}: this format cannot be converted in-browser — see the Supported formats list`);
           return;
         }
@@ -49,6 +50,7 @@ export function documentActions(ctx: DocumentCtx) {
           logAction('convert-open', file.name, route);
           toast(`Converted to PDF — ${result.note}`);
         } catch (error) {
+          set({ pendingModal: null });
           logCrash('convertOpen', error);
           toast(`Conversion failed: ${error instanceof Error ? error.message : 'unknown error'}`);
         }
@@ -67,8 +69,20 @@ export function documentActions(ctx: DocumentCtx) {
         }
         logCrash('openFile', error);
         toast(`Could not open file: ${error instanceof Error ? error.message : 'unknown error'}`);
+        set({ pendingModal: null }); // quick-tool promise dies with the failed open
         throw error;
       }
+    },
+
+    /** Welcome-screen quick tools: pick a file, then jump straight into the
+     *  tool (compress/protect/split/…) once the document is loaded. The
+     *  pending modal is consumed by openBytes on success — including the
+     *  encrypted path, where it survives until the password gate clears —
+     *  and cleared on every openFile failure branch above, so it can never
+     *  fire on a later unrelated open. */
+    async openFileThen(file: File, modal: ModalId): Promise<void> {
+      set({ pendingModal: modal });
+      await actions.openFile(file);
     },
 
     /** Unlock flow: open an encrypted document with the user-provided password. */
@@ -91,7 +105,8 @@ export function documentActions(ctx: DocumentCtx) {
     },
 
     cancelPasswordGate() {
-      set({ passwordGate: null });
+      // pendingModal cleared too: cancelling unlock also cancels the quick-tool jump
+      set({ passwordGate: null, pendingModal: null });
     },
 
     async createBlank(): Promise<void> {
@@ -114,6 +129,10 @@ export function documentActions(ctx: DocumentCtx) {
           canUndo: false,
           canRedo: false,
           selectedAnnotationId: null,
+          // Bug-Hunt B8 — same per-document reset as openBytes
+          watermark: null,
+          bates: null,
+          headerFooter: null,
           recovery: null,
           recentFiles: addRecentFile('Untitled.pdf', bytes.length),
         });
@@ -189,4 +208,5 @@ export function documentActions(ctx: DocumentCtx) {
       set({ ocrLanguage });
     },
   };
+  return actions;
 }

@@ -30,8 +30,23 @@ import { logAction } from './audit';
 /** Languages already warmed this session (per-page singleton stays cached). */
 const warmed = new Set<string>();
 
+/** Languages requested but not yet warmed (a second schedule while one is
+ *  in-flight used to DROP the newly requested languages — Bug-Hunt C7). */
+const pendingWarm = new Set<string>();
+
 /** One idle warm-up scheduled at a time. */
 let scheduled = false;
+
+/**
+ * Bug-Hunt C7 — the OCR batch paths terminate the warmed singleton when a
+ * run finishes; the warmed set must forget it, or later scanned docs pay a
+ * full re-boot while prefetch believes it is still warm. Called from
+ * terminateOcrWorker (dynamic import — avoids the static module cycle).
+ */
+export function noteOcrWorkerTerminated(lang?: string): void {
+  if (lang) warmed.delete(lang);
+  else warmed.clear();
+}
 
 interface NavigatorConnection {
   connection?: { saveData?: boolean };
@@ -63,12 +78,16 @@ export function scheduleOcrPrefetch(langs: readonly string[] = ['eng']): void {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
   if (navigator.onLine === false) return;
   if (saveDataRequested()) return;
-  const wanted = langs.filter((l) => l && !warmed.has(l));
-  if (!wanted.length || scheduled) return;
+  for (const l of langs) {
+    if (l && !warmed.has(l)) pendingWarm.add(l);
+  }
+  if (!pendingWarm.size || scheduled) return;
   scheduled = true;
   onIdle(() => {
     scheduled = false;
-    void warmOcr(wanted);
+    const batch = [...pendingWarm];
+    pendingWarm.clear();
+    void warmOcr(batch);
   }, 8000);
 }
 
@@ -85,7 +104,13 @@ async function warmOcr(langs: readonly string[]): Promise<void> {
       // Boots the worker + fetches chunk/core/traineddata (all same-origin for
       // bundled langs; cached-IDB read for warmed non-bundled ones) and leaves
       // the singleton cached for the first real OCR run.
-      await getOcrWorker(lang);
+      // Bug-Hunt C8 (fail-closed): for non-bundled languages, boot with the
+      // same-origin /ocr/lang path overriding the CDN langPath. A valid cache
+      // is read from IDB (langPath never contacted); a corrupted/missing cache
+      // can only 404 LOCALLY — upstream's deleteCache-and-refetch retry can
+      // never turn the idle warm-up into an implicit CDN download.
+      const override = isBundledOcrLang(lang) ? undefined : { langPath: '/ocr/lang' };
+      await getOcrWorker(lang, undefined, override);
       warmed.add(lang);
       logAction('ocr-prefetch', lang, 'engine warmed');
     } catch (error) {

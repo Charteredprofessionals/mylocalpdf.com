@@ -15,7 +15,7 @@ import { store, useAppSelector } from '@/state/store';
 import type { PdfDocumentProxy } from '@/engine/pdfRenderer';
 import { setCursor } from '@/state/cursorStore';
 import type { ImagePlacement } from '@/engine/imageReplace';
-import type { AnyAnnotation, PageInfo } from '@/state/types';
+import type { AnyAnnotation, PageInfo, Rotation } from '@/state/types';
 import {
   EMPTY_ANNOTATIONS,
   type AnnotationCtx,
@@ -67,14 +67,23 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
     }
     // Task 51: lazy — imageReplace links redact (pdf-lib), so the module is
     // fetched on first need instead of riding in the first-load bundle.
-    void import('@/engine/imageReplace').then((m) => m.analyzePageImages(fileBytes, sequenceIndex)).then((imgs) => {
+    // Bug-Hunt A2 — analyze the SOURCE page (originalIndex): the analyzer loads
+    // the original bytes, so a sequence index diverges from the source page
+    // after ANY delete/reorder/insert, listing (and later replacing) the wrong
+    // page's images. extraRotation folds the session's user rotation into the
+    // display mapping so hit-testing matches the canvas for rotated pages.
+    void import('@/engine/imageReplace').then((m) => m.analyzePageImages(
+      fileBytes,
+      page.originalIndex,
+      ((((page.rotation - page.baseRotation) % 360) + 360) % 360) as Rotation,
+    )).then((imgs) => {
       if (!dead) setImageRects(imgs);
     });
     return () => {
       dead = true;
     };
-  }, [fileBytes, sequenceIndex]);
-  const pageImageReplacements = imageReplacements.filter((r) => r.pageIndex === sequenceIndex);
+  }, [fileBytes, page.originalIndex, page.rotation, page.baseRotation]);
+  const pageImageReplacements = imageReplacements.filter((r) => r.pageIndex === page.originalIndex);
   // Per-page slice: stable array ref unless THIS page's annotations changed.
   const pageAnnotations = useAppSelector(
     (s) => s.annotationsByPage.get(sequenceIndex) ?? EMPTY_ANNOTATIONS,
@@ -193,7 +202,11 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
       );
       if (hitImage) {
         store.select(null);
-        store.selectImage({ pageIndex: sequenceIndex, imageName: hitImage.name });
+        // Bug-Hunt A2 — the replacement record's pageIndex drives
+        // applyImageReplacements against the SOURCE doc: it must be the
+        // originalIndex, or reorganizations made replacements skip (or, on
+        // name collisions, replace the wrong image).
+        store.selectImage({ pageIndex: page.originalIndex, imageName: hitImage.name });
       } else {
         store.select(null);
         store.selectImage(null);
@@ -269,6 +282,16 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
     shapes.onDraftMove(pt, d);
   };
 
+  // Bug-Hunt B11 — pen/touch gesture takeover (palm rejection, second touch,
+  // browser gesture) fires pointercancel, which nothing handled: the drag
+  // state and live preview stayed mounted and the next pointerup committed a
+  // stray annotation. Cancel clears the gesture WITHOUT committing.
+  const onOverlayPointerCancel = () => {
+    if (!drag.current) return;
+    drag.current = null;
+    setPreview(null);
+  };
+
   const onOverlayPointerUp = (e?: React.PointerEvent) => {
     ink.cancelPendingFrame();
     const d = drag.current;
@@ -327,6 +350,7 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
         onPointerDown={onOverlayPointerDown}
         onPointerMove={onOverlayPointerMove}
         onPointerUp={onOverlayPointerUp}
+        onPointerCancel={onOverlayPointerCancel}
         onDoubleClick={() => {
           // polyline/polygon: double-click ends the vertex run (Enter also works)
           if (polyTool && shapes.polyDraft && shapes.polyDraft.length >= 2) shapes.commitPoly(shapes.polyDraft);

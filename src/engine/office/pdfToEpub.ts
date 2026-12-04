@@ -24,7 +24,10 @@ export interface EpubConversionOptions {
 
 interface PageParagraphItem {
   str: string;
-  y: number;
+  // pdf.js text items carry a 6-element transform, NOT a `y` field — baseline
+  // is transform[5] (same convention as the docx converter). Bug-Hunt A5:
+  // reading it.y collapsed every page into one paragraph.
+  transform?: number[];
 }
 
 export async function convertPdfToEpub(
@@ -107,7 +110,7 @@ export async function convertPdfToEpub(
         for (const it of items) {
           const str = it.str;
           if (!str) continue;
-          const y = Math.round(it.y ?? 0);
+          const y = Math.round(it.transform?.[5] ?? 0);
           if (Math.abs(y - currentLineY) > 8 && currentLineText.trim()) {
             pageParagraphs.push(currentLineText.trim());
             currentLineText = str;

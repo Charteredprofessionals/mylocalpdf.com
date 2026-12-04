@@ -80,6 +80,7 @@ export interface DragState {
   points?: Array<{ x: number; y: number }>;
   draft?: AnyAnnotation | null; // mutable commit source (state mirror may be stale)
   moved?: boolean;
+  selectOnUp?: boolean; // open the properties panel on pointerup (post-drag — never mid-drag, see Bug-Hunt B4)
   erasePath?: Array<{ x: number; y: number }>; // eraser gesture trail (display pt)
   erasedAny?: boolean;
 }

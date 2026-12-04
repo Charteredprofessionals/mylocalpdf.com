@@ -101,7 +101,12 @@ check('B2 export succeeds without canvas (fail-open)', burnFellBack && !!bytes2)
 if (bytes2) {
   const texts = await pageTexts(bytes2);
   check('B2a page count preserved', texts.length === 2, `pages=${texts.length}`);
-  check('B2b original page-1 text intact (vector fallback)', texts[0]?.includes('EDITME-ORIGINAL-ALPHA-42') === true);
+  // Task 42 anti-ghost contract (this harness predated it): PHASE A excises
+  // the ORIGINAL show-text operators under every Edit-Text cover BEFORE the
+  // replacement is drawn — including on the vector fail-open path — so the
+  // original glyphs are NOT extractable anymore (verify_textedit_excision
+  // 26/26 owns the excision contract; this harness only asserts the outcome).
+  check('B2b original text excised under cover (anti-ghost, Task 42)', texts[0]?.includes('EDITME-ORIGINAL-ALPHA-42') === false);
   check('B2c replacement text drawn (vector form)', texts[0]?.includes('EDITED-REPLACEMENT-XYZ') === true);
   check('B2d control page intact', texts[1]?.includes('KEEPME-OMEGA-77') === true);
 }
@@ -132,7 +137,8 @@ const bytes5 = await exportModifiedPdf({
   burnJpegQuality: 0.1,
 });
 const texts5 = await pageTexts(bytes5);
-check('B5 custom burn options fail open identically', texts5.length === 2 && texts5[0]?.includes('EDITME-ORIGINAL-ALPHA-42') === true && texts5[0]?.includes('EDITED-REPLACEMENT-XYZ') === true);
+// Task 42 contract: same excision outcome as B2 (custom options change nothing).
+check('B5 custom burn options fail open identically', texts5.length === 2 && texts5[0]?.includes('EDITME-ORIGINAL-ALPHA-42') === false && texts5[0]?.includes('EDITED-REPLACEMENT-XYZ') === true);
 
 console.log(failures === 0 ? '\nALL CHECKS PASS' : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

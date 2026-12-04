@@ -84,6 +84,10 @@ export async function loadDocument(
         baseRotation,
         rotation: (((baseRotation + userExtra) % 360) as Rotation),
         isBlank: false,
+        // Bug-Hunt A3 — CropBox/MediaBox lower-left: every display→user mapping
+        // at export time must translate by this origin (0 for most pages).
+        viewX: view[0],
+        viewY: view[1],
       });
     }
     docEpoch++; // new document → old rasters must never be reused
@@ -111,7 +115,8 @@ export interface RenderTarget {
 // allocations. Clamp both sides and total area.
 const MAX_CANVAS_SIDE = 8192;
 const MAX_CANVAS_PIXELS = 33_554_432; // 32 MP
-function clampScale(w: number, h: number): number {
+/** Exported for the Export-as-images path (Bug-Hunt A6) — same limits everywhere. */
+export function clampScale(w: number, h: number): number {
   const W = Math.max(1, w);
   const H = Math.max(1, h);
   return Math.min(

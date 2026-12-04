@@ -110,7 +110,7 @@ export function installDebugHook() {
         const out = await buildSearchableOcrPdf(
           s.fileBytes,
           s.pdfDoc,
-          targets.map((p) => ({ originalIndex: p.originalIndex, rotation: p.rotation, width: p.width, height: p.height, isBlank: p.isBlank })),
+          targets, // full PageInfo — viewX/viewY ride through for origin-correct text placement (Bug-Hunt A3)
           { lang },
         );
         (window as unknown as Record<string, unknown>).__lastSearchableBytes = out.bytes;

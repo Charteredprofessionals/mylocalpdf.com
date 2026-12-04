@@ -193,30 +193,21 @@ export function displayRectToUser(
   pageWidth: number,
   pageHeight: number,
   rotation: Rotation,
+  viewX = 0,
+  viewY = 0,
 ): UserRect {
-  switch (rotation) {
-    case 90:
-      return { x: yd, y: xd, width: hd, height: wd, rotate: 90 };
-    case 180:
-      return {
-        x: pageWidth - xd - wd,
-        y: pageHeight - yd - hd,
-        width: wd,
-        height: hd,
-        rotate: 180,
-      };
-    case 270:
-      return {
-        x: pageWidth - yd - hd,
-        y: pageHeight - xd - wd,
-        width: hd,
-        height: wd,
-        rotate: 270,
-      };
-    case 0:
-    default:
-      return { x: xd, y: pageHeight - yd - hd, width: wd, height: hd, rotate: 0 };
-  }
+  // Bug-Hunt A3 — rect derived from its two corners through the point mapping,
+  // guaranteeing rect/point consistency for every rotation; then translated by
+  // the page's view origin (CropBox/MediaBox lower-left, user space).
+  const a = displayPointToUser(xd, yd, pageWidth, pageHeight, rotation, viewX, viewY);
+  const b = displayPointToUser(xd + wd, yd + hd, pageWidth, pageHeight, rotation, viewX, viewY);
+  return {
+    x: Math.min(a.x, b.x),
+    y: Math.min(a.y, b.y),
+    width: Math.abs(b.x - a.x),
+    height: Math.abs(b.y - a.y),
+    rotate: rotation,
+  };
 }
 
 export function displayPointToUser(
@@ -225,17 +216,24 @@ export function displayPointToUser(
   pageWidth: number,
   pageHeight: number,
   rotation: Rotation,
+  viewX = 0,
+  viewY = 0,
 ): { x: number; y: number } {
+  // Bug-Hunt A3 — origin-aware display→user mapping, verified against pdf.js
+  // getViewport().convertToPdfPoint for all four rotations (including a
+  // non-zero CropBox origin). rot 180 additionally FIXES a pre-existing
+  // error: pdf.js maps display top to user y (view-origin-relative), not the
+  // y-flipped value the old formula used (scripts/check_viewport_mapping.mjs).
   switch (rotation) {
     case 90:
-      return { x: yd, y: xd };
+      return { x: viewX + yd, y: viewY + xd };
     case 180:
-      return { x: pageWidth - xd, y: pageHeight - yd };
+      return { x: viewX + pageWidth - xd, y: viewY + yd };
     case 270:
-      return { x: pageWidth - yd, y: pageHeight - xd };
+      return { x: viewX + pageWidth - yd, y: viewY + pageHeight - xd };
     case 0:
     default:
-      return { x: xd, y: pageHeight - yd };
+      return { x: viewX + xd, y: viewY + pageHeight - yd };
   }
 }
 

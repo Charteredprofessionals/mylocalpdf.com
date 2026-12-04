@@ -35,48 +35,56 @@ function openDb(): Promise<IDBDatabase> {
 }
 
 export async function saveSession(session: WorkingSession): Promise<void> {
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openDb();
+    db = await openDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(WORKING_STATE, 'readwrite');
+      const tx = db!.transaction(WORKING_STATE, 'readwrite');
       tx.objectStore(WORKING_STATE).put(session, 'session');
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(wrapError(ERROR_CODES.STORAGE_FAILED, tx.error, 'saveSession'));
     });
-    db.close();
   } catch {
     // Storage failures must never break the editing session (guarded, B10)
+  } finally {
+    // Bug-Hunt C9 — close on EVERY path: a failed autosave used to leak one
+    // IndexedDB connection per save (~every 1.5 s while editing near quota).
+    db?.close();
   }
 }
 
 export async function loadSession(): Promise<WorkingSession | null> {
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openDb();
+    db = await openDb();
     const result = await new Promise<WorkingSession | null>((resolve, reject) => {
-      const tx = db.transaction(WORKING_STATE, 'readonly');
+      const tx = db!.transaction(WORKING_STATE, 'readonly');
       const req = tx.objectStore(WORKING_STATE).get('session');
       req.onsuccess = () => resolve((req.result as WorkingSession) ?? null);
       req.onerror = () => reject(wrapError(ERROR_CODES.STORAGE_FAILED, req.error, 'loadSession'));
     });
-    db.close();
     return result;
   } catch {
     return null;
+  } finally {
+    db?.close(); // Bug-Hunt C9 — same leak on the read path
   }
 }
 
 export async function clearSession(): Promise<void> {
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openDb();
+    db = await openDb();
     await new Promise<void>((resolve) => {
-      const tx = db.transaction(WORKING_STATE, 'readwrite');
+      const tx = db!.transaction(WORKING_STATE, 'readwrite');
       tx.objectStore(WORKING_STATE).delete('session');
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
-    db.close();
   } catch {
     // guarded
+  } finally {
+    db?.close(); // Bug-Hunt C9 — same leak on the clear path
   }
 }
 

@@ -5,8 +5,21 @@
 
 import { useRef, useState } from 'react';
 import Link from 'next/link';
-import { FilePlus2, FileText, FolderOpen, Image as ImageIcon, X } from 'lucide-react';
+import {
+  Combine,
+  FileDown,
+  FileOutput,
+  FilePlus2,
+  FileText,
+  FolderOpen,
+  Image as ImageIcon,
+  Lock,
+  Scissors,
+  Stamp,
+  X,
+} from 'lucide-react';
 import { useAppStore, store } from '@/state/store';
+import type { ModalId } from '@/state/store';
 import { OPEN_ACCEPT } from '@/engine/fileAccept';
 import { logAction } from '@/engine/audit';
 import { AdsBanner } from './AdsBanner';
@@ -25,6 +38,15 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
   const { recentFiles } = useAppStore();
   const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  // Quick tools: document-bound cards (Compress/Split/Protect/…) share one
+  // hidden PDF picker; the card remembers WHICH tool modal to auto-open once
+  // the picked file loads (store.openFileThen → pendingModal).
+  const [quickTool, setQuickTool] = useState<ModalId | null>(null);
+  const quickRef = useRef<HTMLInputElement>(null);
+  const pickFor = (modal: ModalId) => {
+    setQuickTool(modal);
+    quickRef.current?.click();
+  };
 
   return (
     <div
@@ -84,6 +106,81 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
           </button>
         </div>
       </div>
+
+      {/* Quick tools — one-click jumps mirroring the editor's tool sections.
+          Headless tools (Image → PDF, Merge) open their modal directly;
+          document tools pick a PDF and land in the editor with the tool modal
+          already open. Everything stays local — no uploads, per ADR-0001. */}
+      <div className="quick-tools-section">
+        <h4>Quick tools</h4>
+        <div className="welcome-cards quick-tools">
+          <button className="welcome-card" onClick={() => store.openModal('imagetopdf')}>
+            <span className="icon"><ImageIcon size={20} /></span>
+            <b>Image → PDF</b>
+            <span>PNG / JPG → PDF</span>
+          </button>
+          <button className="welcome-card" onClick={() => store.openModal('quickmerge')}>
+            <span className="icon"><Combine size={20} /></span>
+            <b>Merge PDFs</b>
+            <span>2+ files → one</span>
+          </button>
+          <button className="welcome-card" onClick={() => pickFor('compress')}>
+            <span className="icon"><FileDown size={20} /></span>
+            <b>Compress</b>
+            <span>Shrink file size</span>
+          </button>
+          <button className="welcome-card" onClick={() => pickFor('split')}>
+            <span className="icon"><Scissors size={20} /></span>
+            <b>Split PDF</b>
+            <span>Extract page ranges</span>
+          </button>
+          <button className="welcome-card" onClick={() => pickFor('protect')}>
+            <span className="icon"><Lock size={20} /></span>
+            <b>Protect PDF</b>
+            <span>Password + encrypt</span>
+          </button>
+          <button className="welcome-card" onClick={() => pickFor('extractimages')}>
+            <span className="icon"><FileOutput size={20} /></span>
+            <b>PDF → Images</b>
+            <span>Export embedded images</span>
+          </button>
+          <button className="welcome-card" onClick={() => pickFor('watermark')}>
+            <span className="icon"><Stamp size={20} /></span>
+            <b>Watermark</b>
+            <span>Stamp every page</span>
+          </button>
+          <button
+            className="welcome-card"
+            onClick={() => {
+              logAction('create-blank');
+              void store.createBlank();
+            }}
+          >
+            <span className="icon"><FilePlus2 size={20} /></span>
+            <b>Create Blank</b>
+            <span>New empty document</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Shared picker for document-bound quick tools — the card sets
+          quickTool, this input hands the file to openFileThen. */}
+      <input
+        ref={quickRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          const modal = quickTool;
+          setQuickTool(null);
+          if (file && modal) {
+            logAction('quick-tool-open', file.name, modal);
+            void store.openFileThen(file, modal);
+          }
+          e.target.value = '';
+        }}
+      />
 
       {recentFiles.length > 0 && (
         <div className="recent-files">

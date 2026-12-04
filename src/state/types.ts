@@ -19,6 +19,11 @@ export interface PageInfo {
   baseRotation: Rotation; // /Rotate baked into the source page (0 for blank pages)
   isBlank: boolean; // true for pages created inside the editor
   crop?: CropRect; // user crop, display space; applied as /CropBox on export
+  /** Bug-Hunt A3 — user-space origin of the visible area (CropBox/MediaBox
+   *  lower-left). Non-zero on prepress/cropped pages; every display→user
+   *  mapping at export must translate by it. 0 for editor-created pages. */
+  viewX?: number;
+  viewY?: number;
 }
 
 export type ToolType =

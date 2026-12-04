@@ -214,10 +214,17 @@ async function drawAnnotation(
   const W = pageInfo.width;
   const H = pageInfo.height;
   const rot = pageInfo.rotation;
+  // Bug-Hunt A3 — user-space origin of the visible (CropBox-derived) area.
+  // Mapping display→user assumed every page's view starts at (0,0); pages with
+  // a non-zero CropBox/MediaBox lower-left (prepress docs, or the editor's own
+  // crop output re-opened) shifted every annotation, crop and redaction rect
+  // by exactly that origin — worst case, redaction boxes covered nothing.
+  const VX = pageInfo.viewX ?? 0;
+  const VY = pageInfo.viewY ?? 0;
 
   switch (ann.type) {
     case 'whiteout': {
-      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot);
+      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot, VX, VY);
       const fill = ann.fill ? colorOf(ann.fill) : rgb(1, 1, 1);
       page.drawRectangle({
         x: r.x, y: r.y, width: r.width, height: r.height,
@@ -239,11 +246,11 @@ async function drawAnnotation(
         // export's own documented honest limit: path deltas do not survive
         // the /Rotate remap.
         const pts = ann.points ?? [];
-        const mapped = pts.map((q) => displayPointToUser(q.x, q.y, W, H, rot));
+        const mapped = pts.map((q) => displayPointToUser(q.x, q.y, W, H, rot, VX, VY));
         if (rot === 0 && pts.length >= 3) {
           const minX = Math.min(...pts.map((q) => q.x));
           const minY = Math.min(...pts.map((q) => q.y));
-          const anchor = displayPointToUser(minX, minY, W, H, rot);
+          const anchor = displayPointToUser(minX, minY, W, H, rot, VX, VY);
           const dPath = cloudPathData(pts, { x: minX, y: minY }, ann.bumpDensity);
           if (dPath) {
             page.drawSvgPath(dPath, {
@@ -272,7 +279,7 @@ async function drawAnnotation(
       if (ann.shape === 'polyline' || ann.shape === 'polygon') {
         // vertex shapes: one line per edge (rotation-safe at every angle)
         const pts = ann.points ?? [];
-        const mapped = pts.map((q) => displayPointToUser(q.x, q.y, W, H, rot));
+        const mapped = pts.map((q) => displayPointToUser(q.x, q.y, W, H, rot, VX, VY));
         const segs = ann.shape === 'polygon' && mapped.length > 2 ? [...mapped, mapped[0]] : mapped;
         for (let i = 1; i < segs.length; i++) {
           page.drawLine({
@@ -287,7 +294,7 @@ async function drawAnnotation(
         if (ann.shape === 'polygon' && ann.fillColor !== 'transparent' && rot === 0 && pts.length > 2) {
           const minX = Math.min(...pts.map((q) => q.x));
           const minY = Math.min(...pts.map((q) => q.y));
-          const anchor = displayPointToUser(minX, minY, W, H, rot);
+          const anchor = displayPointToUser(minX, minY, W, H, rot, VX, VY);
           const dPath =
             pts.map((q, i) => `${i === 0 ? 'M' : 'L'} ${q.x - minX} ${q.y - minY}`).join(' ') + ' Z';
           page.drawSvgPath(dPath, {
@@ -298,7 +305,7 @@ async function drawAnnotation(
         break;
       }
       if (ann.shape === 'rectangle') {
-        const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot);
+        const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot, VX, VY);
         page.drawRectangle({
           x: r.x, y: r.y, width: r.width, height: r.height,
           rotate: degrees(r.rotate),
@@ -312,7 +319,7 @@ async function drawAnnotation(
       } else if (ann.shape === 'ellipse') {
         const cx = ann.x + ann.width / 2;
         const cy = ann.y + ann.height / 2;
-        const c = displayPointToUser(cx, cy, W, H, rot);
+        const c = displayPointToUser(cx, cy, W, H, rot, VX, VY);
         const swap = rot === 90 || rot === 270;
         page.drawEllipse({
           x: c.x, y: c.y,
@@ -327,8 +334,8 @@ async function drawAnnotation(
         });
       } else {
         // line / arrow — endpoints mapped through the point transform
-        const p1 = displayPointToUser(ann.x, ann.y, W, H, rot);
-        const p2 = displayPointToUser(ann.x + ann.width, ann.y + ann.height, W, H, rot);
+        const p1 = displayPointToUser(ann.x, ann.y, W, H, rot, VX, VY);
+        const p2 = displayPointToUser(ann.x + ann.width, ann.y + ann.height, W, H, rot, VX, VY);
         page.drawLine({
           start: { x: p1.x, y: p1.y }, end: { x: p2.x, y: p2.y },
           thickness: ann.strokeWidth, color: colorOf(ann.strokeColor),
@@ -341,7 +348,7 @@ async function drawAnnotation(
           for (const a of [angle + Math.PI - spread, angle + Math.PI + spread]) {
             const hx = ann.x + ann.width + headLen * Math.cos(a);
             const hy = ann.y + ann.height + headLen * Math.sin(a);
-            const hp = displayPointToUser(hx, hy, W, H, rot);
+            const hp = displayPointToUser(hx, hy, W, H, rot, VX, VY);
             page.drawLine({
               start: { x: p2.x, y: p2.y }, end: { x: hp.x, y: hp.y },
               thickness: ann.strokeWidth, color: colorOf(ann.strokeColor),
@@ -380,7 +387,7 @@ async function drawAnnotation(
         if (outline) {
           const d = getSvgPathFromStroke(
             outline.map(([x, y]): [number, number] => {
-              const u = displayPointToUser(x, y, W, H, rot);
+              const u = displayPointToUser(x, y, W, H, rot, VX, VY);
               return [u.x, -u.y];
             }),
           );
@@ -392,8 +399,8 @@ async function drawAnnotation(
       // strokes export as dash runs, wavy as the sine polyline.
       const styl = stylizeInk(ann.points, ann.style, ann.strokeWidth);
       const drawSeg = (a: { x: number; y: number }, b: { x: number; y: number }) => {
-        const ua = displayPointToUser(a.x, a.y, W, H, rot);
-        const ub = displayPointToUser(b.x, b.y, W, H, rot);
+        const ua = displayPointToUser(a.x, a.y, W, H, rot, VX, VY);
+        const ub = displayPointToUser(b.x, b.y, W, H, rot, VX, VY);
         page.drawLine({
           start: { x: ua.x, y: ua.y }, end: { x: ub.x, y: ub.y },
           thickness: ann.strokeWidth, color: colorOf(ann.color), opacity,
@@ -416,8 +423,8 @@ async function drawAnnotation(
       // zero-length round-cap line (dot), like the draw export above.
       const paint = rgb(1, 1, 1);
       const drawEraseSeg = (a: { x: number; y: number }, b: { x: number; y: number }) => {
-        const ua = displayPointToUser(a.x, a.y, W, H, rot);
-        const ub = displayPointToUser(b.x, b.y, W, H, rot);
+        const ua = displayPointToUser(a.x, a.y, W, H, rot, VX, VY);
+        const ub = displayPointToUser(b.x, b.y, W, H, rot, VX, VY);
         page.drawLine({
           start: { x: ua.x, y: ua.y }, end: { x: ub.x, y: ub.y },
           thickness: ann.strokeWidth, color: paint, opacity: 1,
@@ -435,7 +442,7 @@ async function drawAnnotation(
       const bars = ann.lines ?? [{ x: ann.x, y: ann.y, width: ann.width, height: Math.max(ann.height, 2) }];
       for (const b of bars) {
         if (ann.style === 'highlight') {
-          const r = displayRectToUser(b.x, b.y, b.width, b.height, W, H, rot);
+          const r = displayRectToUser(b.x, b.y, b.width, b.height, W, H, rot, VX, VY);
           page.drawRectangle({
             x: r.x, y: r.y, width: r.width, height: r.height,
             rotate: degrees(r.rotate),
@@ -448,11 +455,11 @@ async function drawAnnotation(
           const wl = Math.max(5, ann.thickness * 3);
           const yLine = b.y + b.height - ann.thickness / 2;
           const steps = Math.max(8, Math.round(b.width / (wl / 8)));
-          let prev = displayPointToUser(b.x, yLine, W, H, rot);
+          let prev = displayPointToUser(b.x, yLine, W, H, rot, VX, VY);
           for (let i = 1; i <= steps; i++) {
             const fx = b.x + (b.width * i) / steps;
             const fy = yLine - amp * Math.sin((2 * Math.PI * (fx - b.x)) / wl);
-            const u = displayPointToUser(fx, fy, W, H, rot);
+            const u = displayPointToUser(fx, fy, W, H, rot, VX, VY);
             page.drawLine({
               start: prev, end: u,
               thickness: ann.thickness, color: colorOf(ann.color), opacity: 0.85,
@@ -463,8 +470,8 @@ async function drawAnnotation(
           continue;
         }
         const yLine = ann.style === 'underline' ? b.y + b.height : b.y + b.height / 2;
-        const p1 = displayPointToUser(b.x, yLine, W, H, rot);
-        const p2 = displayPointToUser(b.x + b.width, yLine, W, H, rot);
+        const p1 = displayPointToUser(b.x, yLine, W, H, rot, VX, VY);
+        const p2 = displayPointToUser(b.x + b.width, yLine, W, H, rot, VX, VY);
         page.drawLine({
           start: { x: p1.x, y: p1.y }, end: { x: p2.x, y: p2.y },
           thickness: ann.thickness, color: colorOf(ann.color), opacity: 0.85,
@@ -500,8 +507,8 @@ async function drawAnnotation(
           : ann.align === 'center' ? ann.x + (ann.width - lw) / 2
             : ann.x + ann.width - lw - 2;
         const yd = ann.y + ann.fontSize * 0.85 + i * lineHeight;
-        const p = displayPointToUser(xd, yd, W, H, rot);
-        const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot);
+        const p = displayPointToUser(xd, yd, W, H, rot, VX, VY);
+        const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot, VX, VY);
         page.drawText(line, {
           x: p.x, y: p.y, size: ann.fontSize, font,
           color: colorOf(ann.color), rotate: degrees(r.rotate),
@@ -510,7 +517,7 @@ async function drawAnnotation(
       break;
     }
     case 'sticky': {
-      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot);
+      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot, VX, VY);
       page.drawRectangle({
         x: r.x, y: r.y, width: r.width, height: r.height, rotate: degrees(r.rotate),
         color: colorOf(ann.color), opacity: 0.92,
@@ -520,7 +527,7 @@ async function drawAnnotation(
       const lines = wrapText(sanitizeForStandardFont(ann.text), ann.width - 12,
         (t, s) => font.widthOfTextAtSize(t, s), 10);
       lines.slice(0, Math.floor(ann.height / 13)).forEach((line, i) => {
-        const p = displayPointToUser(ann.x + 6, ann.y + 14 + i * 13, W, H, rot);
+        const p = displayPointToUser(ann.x + 6, ann.y + 14 + i * 13, W, H, rot, VX, VY);
         page.drawText(line, { x: p.x, y: p.y, size: 10, font, color: rgb(0.2, 0.15, 0), rotate: degrees(r.rotate) });
       });
       break;
@@ -528,7 +535,7 @@ async function drawAnnotation(
     case 'stamp': {
       // Drawboard dynamic stamp — badge rect + bold label + optional date
       // line (the date was frozen at insert time, not recomputed here).
-      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot);
+      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot, VX, VY);
       const label = STAMP_PRESET_MAP[ann.preset]?.label ?? ann.preset.toUpperCase();
       const font = await getFont(fonts, doc, 'inter', true, false); // Helvetica-Bold class
       const lw = 2;
@@ -549,7 +556,7 @@ async function drawAnnotation(
       const ly = twoLines
         ? ann.y + (ann.height - blockH) / 2 + dateSize * 1.35 + (labelSize * 1.15 - labelSize * 0.8) - labelSize * 0.2
         : ann.y + (ann.height - labelSize * 0.8) / 2;
-      const lp = displayPointToUser(lx, ly, W, H, rot);
+      const lp = displayPointToUser(lx, ly, W, H, rot, VX, VY);
       page.drawText(label, {
         x: lp.x, y: lp.y, size: labelSize, font,
         color: colorOf(ann.color), rotate: degrees(r.rotate),
@@ -558,7 +565,7 @@ async function drawAnnotation(
         const dateW = font.widthOfTextAtSize(ann.dateText, dateSize);
         const dx = ann.x + (ann.width - dateW) / 2;
         const dy = ly + labelSize * 0.95 + dateSize * 0.45;
-        const dp = displayPointToUser(dx, dy, W, H, rot);
+        const dp = displayPointToUser(dx, dy, W, H, rot, VX, VY);
         page.drawText(ann.dateText, {
           x: dp.x, y: dp.y, size: dateSize, font,
           color: colorOf(ann.color), opacity: 0.85, rotate: degrees(r.rotate),
@@ -568,7 +575,7 @@ async function drawAnnotation(
     }
     case 'callout': {
       // box → knee → tip leader with arrowhead + wrapped text in the box
-      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot);
+      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot, VX, VY);
       page.drawRectangle({
         x: r.x, y: r.y, width: r.width, height: r.height,
         rotate: degrees(r.rotate),
@@ -578,8 +585,8 @@ async function drawAnnotation(
       });
       const lw = Math.max(1, ann.borderWidth);
       const drawLeaderSeg = (a: { x: number; y: number }, b: { x: number; y: number }) => {
-        const ua = displayPointToUser(a.x, a.y, W, H, rot);
-        const ub = displayPointToUser(b.x, b.y, W, H, rot);
+        const ua = displayPointToUser(a.x, a.y, W, H, rot, VX, VY);
+        const ub = displayPointToUser(b.x, b.y, W, H, rot, VX, VY);
         page.drawLine({
           start: { x: ua.x, y: ua.y }, end: { x: ub.x, y: ub.y },
           thickness: lw, color: colorOf(ann.strokeColor), lineCap: LineCapStyle.Round,
@@ -607,7 +614,7 @@ async function drawAnnotation(
         lines.slice(0, maxLines).forEach((line, i) => {
           const xd = ann.x + 4;
           const yd = ann.y + ann.fontSize * 0.95 + i * ann.fontSize * 1.25;
-          const p = displayPointToUser(xd, yd, W, H, rot);
+          const p = displayPointToUser(xd, yd, W, H, rot, VX, VY);
           page.drawText(line, {
             x: p.x, y: p.y, size: ann.fontSize, font,
             color: colorOf(ann.textColor), rotate: degrees(r.rotate),
@@ -621,7 +628,7 @@ async function drawAnnotation(
       let n = 1;
       while (usedFieldNames.has(name)) name = `${ann.name || 'field'}_${n++}`;
       usedFieldNames.add(name);
-      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot);
+      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot, VX, VY);
       const helv = await getFont(fonts, doc, 'inter', false, false);
       const widgetOpts = {
         x: r.x, y: r.y, width: r.width, height: r.height,
@@ -664,7 +671,7 @@ async function drawAnnotation(
       // URI allowlist: only http(s)/mailto are written into the output PDF —
       // blocks javascript:/data:/file: URIs injected via tampered sessions.
       if (!isSafeLinkUrl(ann.url)) break;
-      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot);
+      const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot, VX, VY);
       const annot = doc.context.obj({
         Type: 'Annot',
         Subtype: 'Link',
@@ -709,7 +716,7 @@ export interface ExportInput {
 /** Apply the page's display-space crop as a /CropBox in user space. */
 function applyCropBox(page: PDFPage, p: PageInfo): void {
   if (!p.crop) return;
-  const r = displayRectToUser(p.crop.x, p.crop.y, p.crop.width, p.crop.height, p.width, p.height, p.rotation);
+  const r = displayRectToUser(p.crop.x, p.crop.y, p.crop.width, p.crop.height, p.width, p.height, p.rotation, p.viewX ?? 0, p.viewY ?? 0);
   page.setCropBox(r.x, r.y, r.width, r.height);
 }
 
@@ -726,7 +733,7 @@ function collectRedactRects(pages: PageInfo[], annotations: AnyAnnotation[]): Ma
     const rects: RedactRect[] = [];
     for (const a of annotations) {
       if (a.pageIndex !== i || a.type !== 'whiteout' || !a.redact) continue;
-      const r = displayRectToUser(a.x, a.y, a.width, a.height, p.width, p.height, p.rotation);
+      const r = displayRectToUser(a.x, a.y, a.width, a.height, p.width, p.height, p.rotation, p.viewX ?? 0, p.viewY ?? 0);
       rects.push({ x: r.x, y: r.y, w: r.width, h: r.height });
     }
     if (rects.length) map.set(i, rects);
@@ -750,7 +757,7 @@ function collectTextCoverRects(pages: PageInfo[], annotations: AnyAnnotation[]):
     const rects: RedactRect[] = [];
     for (const a of annotations) {
       if (a.pageIndex !== i || a.type !== 'whiteout' || a.origin !== 'textedit' || a.isTextCover === false) continue;
-      const r = displayRectToUser(a.x, a.y, a.width, a.height, p.width, p.height, p.rotation);
+      const r = displayRectToUser(a.x, a.y, a.width, a.height, p.width, p.height, p.rotation, p.viewX ?? 0, p.viewY ?? 0);
       rects.push({ x: r.x, y: r.y, w: r.width, h: r.height });
     }
     if (rects.length) map.set(i, rects);
@@ -803,7 +810,7 @@ async function drawHeaderFooter(
             : (part.align === 'left' ? 'bottom-left' : part.align === 'center' ? 'bottom-center' : 'bottom-right'),
           We, He, tw, config.fontSize, config.margin,
         );
-        const pt = displayPointToUser(pos.xd, pos.yd, p.width, p.height, p.rotation);
+        const pt = displayPointToUser(pos.xd, pos.yd, p.width, p.height, p.rotation, p.viewX ?? 0, p.viewY ?? 0);
         doc.getPage(i).drawText(text, {
           x: pt.x, y: pt.y, size: config.fontSize, font,
           color: colorOf(config.color), rotate: degrees(p.rotation),
@@ -953,7 +960,7 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
         const He = effectiveDims(p.width, p.height, p.rotation).height;
         const tw = font.widthOfTextAtSize(text, bates.fontSize);
         const pos = batesPosition(bates.position, We, He, tw, bates.fontSize);
-        const pt = displayPointToUser(pos.xd, pos.yd, p.width, p.height, p.rotation);
+        const pt = displayPointToUser(pos.xd, pos.yd, p.width, p.height, p.rotation, p.viewX ?? 0, p.viewY ?? 0);
         doc.getPage(i).drawText(text, {
           x: pt.x, y: pt.y, size: bates.fontSize, font,
           color: colorOf(bates.color), rotate: degrees(p.rotation),
@@ -976,7 +983,7 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
         const uy = -Math.sin(rad); // display space y-down
         const cx = We / 2 - (tw / 2) * ux;
         const cy = He / 2 - (tw / 2) * uy + watermark.fontSize * 0.35;
-        const pt = displayPointToUser(cx, cy, p.width, p.height, p.rotation);
+        const pt = displayPointToUser(cx, cy, p.width, p.height, p.rotation, p.viewX ?? 0, p.viewY ?? 0);
         doc.getPage(i).drawText(text, {
           x: pt.x, y: pt.y, size: watermark.fontSize, font,
           color: colorOf(watermark.color),
@@ -1268,9 +1275,15 @@ export async function rasterizeToPdfBytes(
     const scale = options.dpi / 72;
     const mode: RasterizeColorMode = options.mode ?? 'color';
     for (const p of pages) {
-      const page = doc.addPage([p.width, p.height]); // physical size preserved
-      if (p.isBlank || p.originalIndex < 0) continue; // blank page stays blank
+      // Bug-Hunt A1 — pdf.js renders with the TOTAL rotation (effective-oriented
+      // image: w/h swapped for /Rotate 90/270 pages), so the output page must
+      // use the EFFECTIVE size and carry NO /Rotate. The old code kept the
+      // physical box and drew the landscape render into a portrait page —
+      // squashing every rotated page and silently dropping its rotation.
       const effW = p.rotation === 90 || p.rotation === 270 ? p.height : p.width;
+      const effH = p.rotation === 90 || p.rotation === 270 ? p.width : p.height;
+      const page = doc.addPage([effW, effH]);
+      if (p.isBlank || p.originalIndex < 0) continue; // blank page stays blank
       const pxW = Math.max(64, Math.round(effW * scale));
       if (mode === 'color') {
         const dataUrl = await renderPageToDataUrl(
@@ -1284,7 +1297,7 @@ export async function rasterizeToPdfBytes(
         const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
         const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
         const img = await doc.embedJpg(bytes);
-        page.drawImage(img, { x: 0, y: 0, width: p.width, height: p.height });
+        page.drawImage(img, { x: 0, y: 0, width: effW, height: effH });
       } else {
         // gray / bw — raw pixel access, luma-convert, embed as DeviceGray
         const { data, width, height } = await renderPageToImageData(
@@ -1323,7 +1336,7 @@ export async function rasterizeToPdfBytes(
         page.node.setXObject(PDFName.of(name), doc.context.register(stream));
         page.pushOperators(
           pushGraphicsState(),
-          concatTransformationMatrix(p.width, 0, 0, p.height, 0, 0),
+          concatTransformationMatrix(effW, 0, 0, effH, 0, 0),
           drawObject(PDFName.of(name)),
           popGraphicsState(),
         );

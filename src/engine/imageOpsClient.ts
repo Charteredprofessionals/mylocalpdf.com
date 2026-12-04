@@ -62,12 +62,19 @@ function ensureWorker(): Worker | null {
     return null;
   }
   worker.onmessage = (e: MessageEvent) => {
-    const msg = e.data as { id?: number };
+    const msg = e.data as { id?: number; error?: string };
     if (typeof msg?.id !== 'number') return;
     const entry = pending.get(msg.id);
     if (!entry) return;
     pending.delete(msg.id);
     clearTimeout(entry.timer);
+    // Bug-Hunt C4 — the worker signals failures as {id, error}; resolving them
+    // as success silently produced empty gray/bw buffers downstream. Reject so
+    // every caller takes its designed synchronous fallback.
+    if (msg.error) {
+      entry.reject(new Error(`imageops worker error: ${msg.error}`));
+      return;
+    }
     entry.resolve(msg);
   };
   worker.onerror = () => {
