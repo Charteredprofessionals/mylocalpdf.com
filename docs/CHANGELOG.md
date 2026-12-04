@@ -2,6 +2,18 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.13.1] — 2026-12-04
+
+### Security — Task 61: `next upgrade --agent=security` — Next.js 16.4.3 → 16.5.0
+
+- **Request**: "Run `next upgrade --agent=security` and follow its instructions." Baseline v3.13.0.
+- The official CLI reported 16.4.3 is affected by published Next.js security advisories and picked **16.5.0** as the safe target; its agent handoff (shared.md + same-major.md) was followed: exact-version install (`next@16.5.0`, save-exact), version verified via `next --version`, no codemods required for a same-major bump.
+- `experimental.agentUpgrade: "security"` set in next.config.ts per the handoff prompt (upgrade-mode marker; unrelated configuration preserved).
+- **npm audit: 9 vulnerabilities (1 critical, 8 moderate) → 0.** All Next.js advisories cleared by 16.5.0; the remaining dev-tooling transitives (cross-spawn critical — Windows-only batch-file command injection; minimatch DoS chain under typescript-eslint) were patched in-range via `npm audit fix` (non-force, no config changes, no new dependencies — ADR-0001 intact).
+- App-impact verification: tsc 0; eslint clean; build:static GREEN on 16.5.0 (all routes prerendered; out/_headers regenerated — 41 unique inline-script CSP hashes vs the previous 15 because 16.5.0 emits new bootstrap chunks); verify_csp_headers PASS (hash sets exactly match every exported document); verify.sh --quick PASS (debug-hook contract, vendored assets 219/219, imageops no drift). Shipped-artifact impact was nil even before the upgrade — the app is a fully static export with no Node runtime, so the fixed advisories (edge-runtime response-header exposure, self-hosted response forwarding, use-cache poisoning) were not reachable in production; the upgrade removes the dev/build-time exposure and keeps the line patchable.
+- The handoff's separate-worktree default was deliberately replaced by an in-place upgrade (single complete sandbox environment; pre-upgrade commit 35723fb is the rollback point) — rationale recorded in worklog Task 61.
+- DOCS: this entry; worklog Task 61; README version bump.
+
 ## [3.13.0] — 2026-12-04
 
 ### Added — Task 60: home-screen Quick Tools grid + GitHub-ready slim packaging

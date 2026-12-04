@@ -32,8 +32,11 @@ const nextConfig: NextConfig = {
   allowedDevOrigins: ["**.space-z.ai"],
   // lucide-react is imported in 18 files — tree-shake per-icon instead of
   // pulling the full icon barrel (bundle size + compile time).
+  // agentUpgrade: set by `next upgrade --agent=security` (2026-12-04, Task 61)
+  // — marks agent-driven security upgrades for the Next.js upgrade workflow.
   experimental: {
     optimizePackageImports: ["lucide-react"],
+    agentUpgrade: "security",
   },
   // R10: TypeScript errors now fail the build (audit required restoring this
   // gate once the build was verified clean — see scripts + tsconfig excludes).

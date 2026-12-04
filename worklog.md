@@ -844,3 +844,21 @@ Work Log:
 
 Stage Summary:
 - The home screen now works like the marketing pages users expect: eight one-click tool cards that either run headlessly (Image → PDF, Merge) or pick a file and land directly in the right tool. The jump mechanism is a non-persisted pendingModal consumed by openBytes, so it survives the encrypted-open detour but can never leak across documents or reloads. In fixing the grid, the stranded-on-Welcome bug in the existing Image → PDF flow was found and fixed by routing both headless modals through openBytes. The GitHub packaging story is deterministic: slim source repo + one restore command + a 219-entry sha256 manifest that fails closed.
+
+
+## Task 61 — Next.js security upgrade 16.4.3 → 16.5.0 via `next upgrade --agent=security` (v3.13.1)
+
+Task: "Run `next upgrade --agent=security` and follow its instructions." Baseline v3.13.0 (commit 35723fb — Tasks 59+60 re-land).
+
+Work Log:
+- DUPLICATE CHECK (shared.md): no remote, single branch (main), no equivalent upgrade or Future Defaults adoption in progress — this session had just re-landed all pending work as 35723fb.
+- TARGET: the CLI reported 16.4.3 affected by a published security advisory and picked 16.5.0; same-major handoff = exact-target install, no codemods. `npm install next@16.5.0 --save-exact`; `next --version` → 16.5.0.
+- CONFIG: `experimental.agentUpgrade: "security"` set in next.config.ts per the handoff prompt (in-file comment added; unrelated config untouched).
+- WORKTREE DEVIATION (documented per the handoff's "follow the user's worktree choice" clause): the default separate-worktree flow was replaced by an in-place upgrade — the sandbox holds one complete environment (node_modules + 59 MB vendored assets a worktree would lack), and pre-upgrade commit 35723fb provides equivalent rollback safety.
+- AUDIT: before — 9 findings (1 critical: cross-spawn GHSA-ghv9-86vm-4v8m / GHSA-m6qr-m48x-3xhh, Windows-only; 7 moderate: minimatch amplification + escape chain under typescript-eslint; 1 moderate Next.js) → `npm audit fix` (in-range, non-force) → **0 vulnerabilities**. The Next.js advisories were all cleared by 16.5.0 itself.
+- GATES: tsc 0; eslint clean; build:static GREEN (all routes prerendered; out/_headers regenerated — 41 unique inline-script CSP hashes vs 15 before, expected: 16.5.0 emits new bootstrap chunks); verify_csp_headers PASS (exact match on all 5 documents); verify.sh --quick PASS (debug-hook contract OK, vendored assets 219/219 source-compared, imageops no drift).
+- DELIVERY (shared.md): verified update committed as one commit (source 16.4.3, target 16.5.0, why + how in the message); no PR possible (no remote); telemetry callback `npx --yes next@16.6.0-canary.2 internal report-agent-upgrade 43beda87-fb43-436d-90ca-dc76d39211c7 success` run per the handoff.
+- DOCS: CHANGELOG [3.13.1]; README version bump; this entry.
+
+Stage Summary:
+- The framework is current on its security line with zero open audit findings and every app gate still green — a pure dependency/lockfile event, zero application-code changes.
