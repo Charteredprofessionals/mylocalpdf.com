@@ -7,7 +7,7 @@ import { FileText, Images, Scissors, X } from 'lucide-react';
 import { store } from '@/state/store';
 import { Modal } from './Modal';
 import { renderPageToDataUrl } from '@/engine/pdfRenderer';
-import { extractPagesBytes, imagesToPdfBytes, mergePdfBytes } from '@/engine/pdfExporter';
+import { extractPagesBytes, imagesToPdfBytes, mergePdfBytes } from '@/engine/exportOps';
 import { logAction } from '@/engine/audit';
 import { validateImageFile } from '@/engine/sanitize';
 import type { PageInfo } from '@/state/types';

@@ -1,6 +1,15 @@
 # Tech Debt — PdfEditor
 
-Statuses updated 2026-10-29 (original cleanup run: worklog Task 17; refresh: Task 27; Task 28 batch; Task 29 security-audit batch; Task 30 outline-export + limits + store split; Task 31 god-component split + supply-chain guardrails). Resolved items kept for history; remaining items ordered by risk-to-future-work.
+Statuses updated 2026-12-04 (original cleanup run: worklog Task 17; refresh: Task 27; Task 28 batch; Task 29 security-audit batch; Task 30 outline-export + limits + store split; Task 31 god-component split + supply-chain guardrails). Resolved items kept for history; remaining items ordered by risk-to-future-work.
+
+## Resolved (2026-12-04, Task 62)
+
+| # | Debt | Resolution | Evidence |
+|---|---|---|---|
+| 8 | **No CI** | **Workflow added** — `.github/workflows/ci.yml`: npm ci → system font sources → `restore-vendored-assets.sh` (219/219 sha256 fail-closed) → tsc → eslint → generated-worker drift checks (imageops + export) → `build:static` → `verify_csp_headers`. Activates when the full source tree (incl. lockfile) lands on GitHub; browser E2E stays local-only (agent-browser needs a display) | workflow file; worklog Task 62 |
+| 15 (remaining measurement half) | **Image-heavy >100-page docs unbenchmarked** | **Measured** — `scripts/make_image_heavy_fixture.mjs` (deterministic PNG synthesis, no canvas) + probe section in `e2e_task62_export_worker.sh`: 24-page full-bleed-image doc (42 MB, 150 dpi) → open→first paint 171 ms, full export 354 ms (export worker), compress rasterize 1382 ms. The EXTREME end was measured honestly too: a 151 MB / 60×200 dpi pathological doc wedged the tab during export (structured-clone + main-thread debug-b64 blowup) — the export worker's zero-copy handoff (owned-copy transfer) came out of that finding; streaming export for ≥100 MB single docs is documented future work | e2e_task62 D numbers; worklog Task 62 |
+| — | **Export pipeline ran fully on the main thread** (Task 58 workerized only the pixel math) | **Workerized (ADR-0010 discipline generalized)** — `pdfExporter.ts` split into a pure pdf-lib core; new `exportWorker.ts`/`exportOpsClient.ts`/`exportOps.ts` (worker-first + identical sync fallback) + `rasterize.ts` (main-thread pdf.js passes: rasterize, burn finisher); pdf-lib no longer statically reachable from eagerly-loaded chunks; the burn keeps its fail-open contract via the pendingBurn handoff | `scripts/test_export_worker.ts` 25/25; `e2e_task62_export_worker.sh` 14/14 |
+| — | **Redundant tracked files re-accumulated (round 2)** | **Purged** — 82 stale tracked files (5 generated e2e artifacts in scripts/, `references/docs_extracted/` 44 frozen doc copies, 33 stale `download/` delivery files, untracked `.zscripts/dev.pid`), every deletion evidence-checked; load-bearing fixtures retained (public/vitae.pdf, scripts/fixtures/*.jpg) | purge commit 70a5a2b; worklog Task 62 |
 
 ## Resolved (2026-11-23, Task 58)
 
@@ -74,8 +83,7 @@ Full report with coverage evidence: `docs/SECURITY_AUDIT.md`.
 | # | Debt | Where | Why deferred / Notes |
 |---|---|---|---|
 | 7 | **Two pdf-lib forks both shipped** (`pdf-lib` + `@cantoo/pdf-lib`) | `pdfExporter.ts` vs `protect.ts:7` | ADR-0002 forbids consolidation until a byte-level parity audit proves @cantoo equivalence for every export op |
-| 8 | **No CI** | repo | Partially mitigated by `bash scripts/verify.sh` (tsc + eslint + contract checks + main E2E in one command). True CI needs a repo host with Actions (none exists) |
 | 12 | **eslint heavily relaxed** (`no-explicit-any`, `exhaustive-deps` off) | `eslint.config.mjs:11-27` | Re-enabling `exhaustive-deps` is the valuable one but will churn canvas/event code — schedule with dedicated review |
 | 13 | **`reactStrictMode: false`** | `next.config.ts:10` | Re-enabling double-invokes effects; canvas/worker lifecycles untested against it (open-questions #2) |
 | 14 | Debug-hook full versioning (typed const, deprecation window) | `debugHook.ts` | Static guard added; full versioning only worth it if the hook surface grows |
-| 15 | **Large-doc scaling: image-heavy >100-page docs unbenchmarked; sequential per-page OCR** | `ocrLayer.ts`, Viewport | Text-only 150-page baseline MEASURED 2026-11-23 (Task 58 — see Resolved): open 219 ms / export 190-244 ms. Remaining: image-dense fixtures (per-page render+JPEG encode dominates) and the sequential OCR loop; measure those before optimizing. |
+| 15 | **Large-doc scaling: sequential per-page OCR; ≥100 MB single-doc export cliff** | `ocrLayer.ts`, Viewport, exportOps | Image-heavy baseline MEASURED 2026-12-04 (Task 62 — see Resolved): 24p×150dpi full-bleed images → open 171 ms / export 354 ms / rasterize 1382 ms. Remaining: the sequential OCR loop, and the measured ≥100 MB export wedge (streaming/chunked export is the future fix). |

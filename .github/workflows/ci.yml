@@ -1,0 +1,61 @@
+# Tech-debt #8 close-out (Task 62): minimal CI for the GitHub repo. The app is
+# 100% client-side (ADR-0001) — CI runs the same gates a local release runs:
+# types, lint, static export, CSP verification, and the generated-worker drift
+# checks. Vendored binaries are NOT in git (~59 MB): they are restored and
+# sha256-verified against the committed manifest (docs/asset-integrity.json)
+# before any gate runs — a drifted or missing asset fails the job.
+#
+# NOTE (Task 62): this workflow only executes once the FULL source tree (incl.
+# package-lock.json) is on GitHub — the delivery path is
+# scripts/push_github_clean.sh (fine-grained PAT with Contents: read/write) or
+# an equivalent manual upload. Browser E2E stays local-only (agent-browser needs
+# a display); CI covers everything deterministic.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      # bun is required by the generated-worker drift checks (gen_*_worker.ts
+      # use the Bun build API — same tooling the local verify.sh gate uses).
+      - uses: oven-sh/setup-bun@v2
+
+      - name: System font sources (vendored-asset restore inputs)
+        run: sudo apt-get update && sudo apt-get install -y fonts-liberation fonts-dejavu-core
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Restore + verify vendored assets (219/219 sha256 gate, fail-closed)
+        run: bash scripts/restore-vendored-assets.sh
+
+      - name: Types
+        run: npx tsc --noEmit
+
+      - name: Lint
+        run: npm run lint --silent
+
+      - name: Generated worker drift checks (imageops + export)
+        run: |
+          bun scripts/gen_imageops_worker.ts --check
+          bun scripts/gen_export_worker.ts --check
+
+      - name: Static export build
+        run: npm run build:static
+
+      - name: CSP header verification
+        run: node scripts/verify_csp_headers.mjs

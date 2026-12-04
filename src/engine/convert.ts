@@ -15,7 +15,7 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { wrapText } from './geometry';
 import { MAX_IMAGE_BYTES } from './sanitize';
-import { imagesToPdfBytes } from './pdfExporter';
+import { imagesToPdfBytes } from './exportOps';
 import { assertDeclaredSize, assertZipTotal } from './limits';
 
 export class ConvertError extends Error {}

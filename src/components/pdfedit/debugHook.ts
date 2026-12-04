@@ -4,7 +4,7 @@
 // engine pipeline and live state inspection from the Bug & Crash Capture tab.
 
 import { store } from '@/state/store';
-import { exportModifiedPdf, rasterizeToPdfBytes, type RasterizeColorMode } from '@/engine/pdfExporter';
+import { rasterizeToPdfBytes, type RasterizeColorMode } from '@/engine/rasterize';
 import { getLogs } from '@/engine/audit';
 
 export function installDebugHook() {
@@ -13,6 +13,7 @@ export function installDebugHook() {
     store,
     debugExport: async () => {
       const s = store.getSnapshot();
+      const { exportModifiedPdf } = await import('@/engine/exportOps');
       const bytes = await exportModifiedPdf({
         fileName: s.fileName,
         sourceBytes: s.fileBytes,
@@ -27,6 +28,7 @@ export function installDebugHook() {
     /** Full lossless export incl. header/footer + flatten — returns base64 for E2E checks. */
     debugExportFull: async () => {
       const s = store.getSnapshot();
+      const { exportModifiedPdf } = await import('@/engine/exportOps');
       const bytes = await exportModifiedPdf({
         fileName: s.fileName,
         sourceBytes: s.fileBytes,
@@ -68,6 +70,7 @@ export function installDebugHook() {
     /** Export, then round-trip through pdf.js: page-1 text + cropbox. */
     debugVerifyExport: async () => {
       const s = store.getSnapshot();
+      const { exportModifiedPdf } = await import('@/engine/exportOps');
       const bytes = await exportModifiedPdf({
         fileName: s.fileName,
         sourceBytes: s.fileBytes,
@@ -348,6 +351,7 @@ export function installDebugHook() {
       const s = store.getSnapshot();
       if (!s.fileBytes) return { error: 'no document' };
       try {
+        const { exportModifiedPdf } = await import('@/engine/exportOps');
         const bytes = await exportModifiedPdf({
           fileName: s.fileName,
           sourceBytes: s.fileBytes,

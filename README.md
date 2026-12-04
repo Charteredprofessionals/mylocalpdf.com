@@ -1,4 +1,4 @@
-# PdfEditor v3.13.1
+# PdfEditor v3.14.0
 
 **Offline-first, 100% client-side PDF editor** — Sejda/Acrobat-grade editing that runs entirely in your browser. No uploads, no server processing, no telemetry: your documents never leave the tab.
 
@@ -33,7 +33,7 @@ src/
                   Toolbars, PropertiesPanel, modals, debugHook, exportActions
 public/fonts/     18 metric-clone TTFs (Carlito/Liberation/Tinos/DejaVu)
 public/ocr/       self-hosted Tesseract worker + eng.traineddata (offline OCR)
-public/workers/   generated imageops worker (drift-checked — see ADR-0010)
+public/workers/   generated imageops + export workers (drift-checked — ADR-0010)
 docs/             full documentation — start at docs/README.md
 scripts/          E2E suites (agent-browser)
 ```

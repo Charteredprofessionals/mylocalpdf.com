@@ -112,7 +112,7 @@ export function documentActions(ctx: DocumentCtx) {
     async createBlank(): Promise<void> {
       await ready;
       try {
-        const { createBlankPdf } = await import('@/engine/pdfExporter');
+        const { createBlankPdf } = await import('@/engine/exportOps');
         const bytes = await createBlankPdf(1);
         const { pdfDoc, pages } = await loadDocument(bytes);
         setHistory(new HistoryManager({ annotations: [], pages }));

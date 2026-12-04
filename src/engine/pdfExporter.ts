@@ -13,10 +13,6 @@ import {
   PDFRawStream,
   PDFString,
   degrees,
-  drawObject,
-  concatTransformationMatrix,
-  popGraphicsState,
-  pushGraphicsState,
   rgb,
   LineCapStyle,
   type PDFFont,
@@ -713,6 +709,17 @@ export interface ExportInput {
   attachmentsOpenOnLaunch?: boolean;
 }
 
+/**
+ * Task 62 (v3.14.0) worker split — result of the worker-able export core:
+ *  - `{ bytes }`       nothing needed main-thread rendering; ready to download.
+ *  - `{ pendingBurn }` the document carries Edit-Text pages; the vector
+ *    intermediate must be finished on the MAIN thread (pdf.js render + rebuild —
+ *    `rasterize.ts finishExportWithBurn`) and stays fail-open there.
+ */
+export type ExportCoreResult =
+  | { bytes: Uint8Array; pendingBurn?: undefined }
+  | { pendingBurn: { intermediate: Uint8Array; editedPages: number[] }; bytes?: undefined };
+
 /** Apply the page's display-space crop as a /CropBox in user space. */
 function applyCropBox(page: PDFPage, p: PageInfo): void {
   if (!p.crop) return;
@@ -820,7 +827,7 @@ async function drawHeaderFooter(
   }
 }
 
-export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array> {
+export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportCoreResult> {
   try {
     const { sourceBytes, pages, annotations, bates, watermark, headerFooter } = input;
     let doc: PDFDocument;
@@ -1029,31 +1036,21 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
     }
 
     // TEXT-EDIT BURN — pages carrying Edit-Text annotations (origin
-    // 'textedit') are replaced with full-page raster images of themselves.
-    // Why: the vector export draws whiteout + replacement text ON TOP of the
-    // untouched original glyphs, which stays fragile in strict viewers (the
-    // Acrobat "Cannot extract the embedded font" class of bugs) and keeps the
-    // OLD text extractable under the cover. Burning renders the final page —
-    // by the SAME pdf.js engine as the on-screen preview, so the result is
-    // exactly what the user saw — into an image page at the user-chosen
-    // resolution (Settings → Save & Export, default 200 DPI): WYSIWYG
-    // guaranteed, original glyphs of those pages dropped. Unedited pages are
-    // copied through untouched. Fail-open: any render failure logs and keeps
-    // the vector export rather than failing the save.
+    // 'textedit') are replaced with full-page raster images of themselves
+    // (WYSIWYG: the burn renders through the SAME pdf.js engine as the
+    // on-screen preview, dropping the original glyphs entirely).
+    // Task 62 (v3.14.0) worker split: pdf.js + canvas are main-thread-only,
+    // so the worker-able core STOPS at the fully-vector intermediate and
+    // reports the flagged pages; exportOps routes it to the main-side
+    // finisher (rasterize.ts finishExportWithBurn), which keeps the
+    // historical fail-open (render failure → vector export, never a failed
+    // save). Documents without Edit-Text pages take the fully-worker path.
     const editedPages = collectTextEditedPages(annotations);
     if (editedPages.size > 0) {
-      try {
-        doc = await burnTextEditedPages(
-          doc, pages, editedPages, input.fileName,
-          input.burnDpi, input.burnJpegQuality,
-        );
-      } catch (burnError) {
-        logAction(
-          'burn-textedit-failed',
-          input.fileName,
-          burnError instanceof Error ? burnError.message : String(burnError),
-        );
-      }
+      const intermediate = await doc.save({ useObjectStreams: true });
+      return {
+        pendingBurn: { intermediate, editedPages: [...editedPages].sort((a, b) => a - b) },
+      };
     }
 
     // TASK 56 — ATTACHMENTS: re-embed the session's document-level files into
@@ -1092,7 +1089,7 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
     await ensureFontFileLength1(doc); // Acrobat: FontFile2 needs /Length1
     const bytes = await doc.save({ useObjectStreams: true });
     logAction('export', input.fileName, `${pages.length} pages, ${annotations.length} annotations`);
-    return bytes;
+    return { bytes };
   } catch (error) {
     logAction('error', 'export', error instanceof Error ? error.message : String(error));
     throw wrapError(ERROR_CODES.EXPORT_FAILED, error, 'exportModifiedPdf');
@@ -1193,165 +1190,7 @@ export async function imagesToPdfBytes(
   }
 }
 
-// ---- rasterize pipeline (Compress / Unlock) ----
-
-import type { PdfDocumentProxy } from './pdfRenderer';
-import { getPdfJs, renderPageToDataUrl, renderPageToImageData } from './pdfRenderer';
-// Task 58 (ADR-0010): the rasterize pixel math lives in imageOpsCore.ts (ONE
-// algorithm source) and runs in the imageops worker when healthy — the helpers
-// below fall back to the identical main-thread core on any worker failure.
-import { grayToBitPack, otsuThresholdFirstMax, rgbaToGray } from './imageOpsCore';
-import { bwPackInWorker, isImageOpsWorkerAvailable, rgbaToGrayInWorker } from './imageOpsClient';
-
-export type RasterizeColorMode = 'color' | 'gray' | 'bw';
-
-export interface RasterizeOptions {
-  dpi: number; // render resolution (72 = screen, 150 = print-ish)
-  jpegQuality: number; // 0..1 (color mode only)
-  /** color = JPEG per page (default). gray = 8-bit DeviceGray Flate. bw = 1-bit DeviceGray Flate (Otsu threshold). */
-  mode?: RasterizeColorMode;
-}
-
-/** RGBA → 8-bit gray: imageops worker first (transferred buffer, zero-copy),
- *  identical main-thread core as fallback (ADR-0010). */
-async function rgbaToGrayOffThread(data: Uint8ClampedArray): Promise<Uint8Array> {
-  try {
-    if (!isImageOpsWorkerAvailable()) throw new Error('imageops unavailable');
-    const owned = new Uint8ClampedArray(data); // owned copy — data stays valid for the fallback
-    const res = await rgbaToGrayInWorker(owned.buffer as ArrayBuffer);
-    return new Uint8Array(res.buf);
-  } catch {
-    return rgbaToGray(data);
-  }
-}
-
-/** RGBA → Otsu-thresholded 1-bit packed rows: imageops worker first, identical
- *  main-thread core as fallback (ADR-0010). */
-async function grayToBitPackOffThread(
-  data: Uint8ClampedArray,
-  width: number,
-  height: number,
-): Promise<{ bytes: Uint8Array; threshold: number }> {
-  try {
-    if (!isImageOpsWorkerAvailable()) throw new Error('imageops unavailable');
-    const owned = new Uint8ClampedArray(data);
-    const res = await bwPackInWorker(owned.buffer as ArrayBuffer, width, height);
-    return { bytes: new Uint8Array(res.buf), threshold: res.threshold };
-  } catch {
-    const gray = rgbaToGray(data);
-    const threshold = otsuThresholdFirstMax(gray);
-    return { bytes: grayToBitPack(gray, width, height, threshold), threshold };
-  }
-}
-
-/**
- * Flate-compress via the browser's native CompressionStream (deflate =
- * RFC1950 zlib, exactly PDF FlateDecode). Returns null when unsupported —
- * callers then emit uncompressed samples, which is bigger but spec-valid.
- */
-async function flateCompress(bytes: Uint8Array): Promise<Uint8Array | null> {
-  try {
-    const CS = (globalThis as { CompressionStream?: typeof CompressionStream }).CompressionStream;
-    if (!CS) return null;
-    const stream = new Blob([bytes as unknown as BlobPart]).stream().pipeThrough(new CS('deflate'));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Rebuild the document from rendered page images — DESTRUCTIVE by design:
- * removes the text layer, scripts and structure; visually identical at the
- * chosen DPI. Powers Compress (rasterize preset) and Unlock (strip encryption).
- */
-export async function rasterizeToPdfBytes(
-  pdfDoc: PdfDocumentProxy,
-  pages: PageInfo[],
-  options: RasterizeOptions,
-): Promise<Uint8Array> {
-  try {
-    const doc = await PDFDocument.create();
-    const scale = options.dpi / 72;
-    const mode: RasterizeColorMode = options.mode ?? 'color';
-    for (const p of pages) {
-      // Bug-Hunt A1 — pdf.js renders with the TOTAL rotation (effective-oriented
-      // image: w/h swapped for /Rotate 90/270 pages), so the output page must
-      // use the EFFECTIVE size and carry NO /Rotate. The old code kept the
-      // physical box and drew the landscape render into a portrait page —
-      // squashing every rotated page and silently dropping its rotation.
-      const effW = p.rotation === 90 || p.rotation === 270 ? p.height : p.width;
-      const effH = p.rotation === 90 || p.rotation === 270 ? p.width : p.height;
-      const page = doc.addPage([effW, effH]);
-      if (p.isBlank || p.originalIndex < 0) continue; // blank page stays blank
-      const pxW = Math.max(64, Math.round(effW * scale));
-      if (mode === 'color') {
-        const dataUrl = await renderPageToDataUrl(
-          pdfDoc,
-          p.originalIndex,
-          p.rotation,
-          pxW,
-          'image/jpeg',
-          options.jpegQuality,
-        );
-        const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
-        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        const img = await doc.embedJpg(bytes);
-        page.drawImage(img, { x: 0, y: 0, width: effW, height: effH });
-      } else {
-        // gray / bw — raw pixel access, luma-convert, embed as DeviceGray
-        const { data, width, height } = await renderPageToImageData(
-          pdfDoc,
-          p.originalIndex,
-          p.rotation,
-          pxW,
-        );
-        // pixel math runs in the imageops worker when available (ADR-0010)
-        let payload: Uint8Array;
-        let bpc: number;
-        if (mode === 'bw') {
-          const packed = await grayToBitPackOffThread(data, width, height);
-          payload = packed.bytes;
-          bpc = 1;
-        } else {
-          payload = await rgbaToGrayOffThread(data);
-          bpc = 8;
-        }
-        const compressed = await flateCompress(payload);
-        const name = `ImC${p.originalIndex}`;
-        const stream = PDFRawStream.of(
-          doc.context.obj({
-            Type: 'XObject',
-            Subtype: 'Image',
-            Width: width,
-            Height: height,
-            ColorSpace: 'DeviceGray',
-            BitsPerComponent: bpc,
-            ...(compressed ? { Filter: 'FlateDecode' } : {}),
-          }),
-          compressed ?? payload,
-        );
-        // setXObject uses the EXACT name — newXObject() uniquifies the tag
-        // (key would become /ImC0-<suffix>) and the /Do op would dangle
-        page.node.setXObject(PDFName.of(name), doc.context.register(stream));
-        page.pushOperators(
-          pushGraphicsState(),
-          concatTransformationMatrix(effW, 0, 0, effH, 0, 0),
-          drawObject(PDFName.of(name)),
-          popGraphicsState(),
-        );
-      }
-    }
-    doc.setProducer('PdfEditor');
-    const bytes = await doc.save({ useObjectStreams: true });
-    logAction('rasterize', mode, `${pages.length} pages @${options.dpi}dpi`);
-    return bytes;
-  } catch (error) {
-    throw wrapError(ERROR_CODES.EXPORT_FAILED, error, 'rasterizeToPdfBytes');
-  }
-}
-
-// ---- text-edit burn pass (WYSIWYG export of Edit-Text pages) ----
+// ---- text-edit burn resolution helpers (shared with the rasterize.ts finisher) ----
 
 /** Raster resolution for burned text-edit pages — crisp text, moderate size.
  *  These are only FALLBACKS: the user's Settings → Save & Export values
@@ -1391,92 +1230,3 @@ export function collectTextEditedPages(annotations: AnyAnnotation[]): Set<number
   return set;
 }
 
-/**
- * Replace every text-edited page with a full-page raster image of itself and
- * keep all other pages verbatim (page-level burn, not whole-document).
- *
- * How: materialize the fully-vector intermediate (all markups, forms,
- * redactions already applied by the caller), re-render ONLY the flagged
- * pages through pdf.js — the same engine that drew the on-screen preview,
- * so the pixels match what the user saw, including fonts our subsets only
- * approximate — and rebuild the document: flagged pages become a fresh
- * MediaBox + one DCTDecode image; unflagged pages are copyPages'd verbatim
- * (fonts/links/structure intact). Rebuilding (instead of mutating /Contents
- * in place) is what drops the ORIGINAL glyphs: orphaned content streams and
- * the edited pages' font programs never reach the output.
- *
- * The new page box is the pdf.js scale-1 viewport (CropBox + effective
- * rotation baked into the image), so cropped and rotated pages burn 1:1.
- * Callers must fail-open: this throws on canvas/render failure (e.g.
- * non-browser environments) and the export keeps its vector form.
- */
-async function burnTextEditedPages(
-  doc: PDFDocument,
-  pages: PageInfo[],
-  editedPages: Set<number>,
-  fileName: string,
-  dpiOption?: number,
-  qualityOption?: number,
-): Promise<PDFDocument> {
-  const dpi = resolveBurnDpi(dpiOption);
-  const jpegQuality = resolveBurnQuality(qualityOption);
-  const intermediate = await doc.save({ useObjectStreams: true });
-  const pdfjs = await getPdfJs();
-  // pdf.js transfers the data buffer to its worker — hand it a copy
-  const renderTask = pdfjs.getDocument({
-    data: new Uint8Array(intermediate),
-    cMapUrl: '/pdfjs/cmaps/',
-    cMapPacked: true,
-    standardFontDataUrl: '/pdfjs/standard_fonts/',
-  });
-  const rendered = await renderTask.promise;
-
-  try {
-    const out = await PDFDocument.create();
-    for (let i = 0; i < pages.length; i++) {
-      const p = pages[i];
-      if (!editedPages.has(i) || p.isBlank || p.originalIndex < 0) {
-        const [copied] = await out.copyPages(doc, [i]);
-        out.addPage(copied);
-        continue;
-      }
-      const rpage = await rendered.getPage(i + 1);
-      // scale-1 viewport = the exact display box the editor showed
-      // (CropBox-applied, effective rotation applied)
-      const base = rpage.getViewport({ scale: 1, rotation: p.rotation });
-      if (!(base.width > 0) || !(base.height > 0)) {
-        throw new Error(`burn: degenerate page box on page ${i + 1}`);
-      }
-      // renderPageToDataUrl clamps to browser canvas limits internally
-      const dataUrl = await renderPageToDataUrl(
-        rendered,
-        i,
-        p.rotation,
-        Math.round(base.width * (dpi / 72)),
-        'image/jpeg',
-        jpegQuality,
-      );
-      const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
-      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      const img = await out.embedJpg(bytes);
-      const page = out.addPage([base.width, base.height]);
-      page.drawImage(img, { x: 0, y: 0, width: base.width, height: base.height });
-    }
-    out.setProducer('PdfEditor');
-    out.setModificationDate(new Date());
-    logAction(
-      'burn-textedit',
-      fileName,
-      `pages:${[...editedPages].sort((a, b) => a - b).map((n) => n + 1).join(',')} @${dpi}dpi q${jpegQuality.toFixed(2)}`,
-    );
-    return out;
-  } finally {
-    // destroy the LOADING TASK (PDFDocumentProxy has no destroy) — tears the
-    // one-shot worker transport down; never fails the burn itself
-    try {
-      await renderTask.destroy();
-    } catch {
-      // already destroyed / worker gone
-    }
-  }
-}

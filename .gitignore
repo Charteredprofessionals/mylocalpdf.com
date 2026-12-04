@@ -89,3 +89,6 @@ scripts/annot_page1.txt
 scripts/.ocrbuild/
 public/ink-outline-check.pdf
 /public/large-bench-*.pdf
+
+# platform runtime pid files (never track)
+*.pid

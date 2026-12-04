@@ -38,13 +38,16 @@ echo "  contract OK"
 echo "== 4/4 self-hosted asset contract (invariants #7) =="
 for path in public/pdfjs/pdf.worker.min.mjs public/ocr/worker.min.js \
             public/ocr/lang/eng.traineddata.gz public/fonts/Carlito-Regular.ttf \
-            public/workers/imageops.worker.js; do
+            public/workers/imageops.worker.js \
+            public/workers/export.worker.js; do
   [ -f "$path" ] || { echo "  MISSING asset: $path"; FAIL=1; }
 done
 # Integrity of ALL vendored runtime assets vs the committed manifest + npm sources (tech-debt #19)
 bun scripts/check_vendored_assets.ts || FAIL=1
 # Generated imageops worker must match its TS source (ADR-0010, ONE algorithm source)
 bun scripts/gen_imageops_worker.ts --check || FAIL=1
+# Generated export worker must match its TS source (Task 62, same ADR-0010 discipline)
+bun scripts/gen_export_worker.ts --check || FAIL=1
 echo "  assets OK"
 
 if [ "${1:-}" != "--quick" ]; then

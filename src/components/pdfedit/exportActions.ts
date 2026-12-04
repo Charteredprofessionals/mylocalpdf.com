@@ -3,9 +3,10 @@
 // Export / save actions shared by toolbar + keyboard shortcuts.
 
 import { store } from '@/state/store';
-import { exportModifiedPdf, rasterizeToPdfBytes } from '@/engine/pdfExporter';
-import { getLastAttachmentApply } from '@/engine/attachments';
-import { renderPageToDataUrl, clampScale } from '@/engine/pdfRenderer';
+// Task 62 (v3.14.0): heavy modules load LAZILY at call time — export ops via
+// @/engine/exportOps (worker-first), rasterize via @/engine/rasterize, page
+// renders via @/engine/pdfRenderer. Nothing pdf-lib/pdf.js-sized is statically
+// pulled into this chunk anymore.
 import { formatExportFileName, triggerAutoDownload } from '@/engine/storage';
 import { logAction } from '@/engine/audit';
 import { OCR_LANGS } from '@/engine/ocrLangs';
@@ -31,6 +32,10 @@ export async function savePdfNow(): Promise<void> {
   if (!s.docLoaded) return;
   store.setSaving(true);
   try {
+    const [{ exportModifiedPdf }, { getLastAttachmentApply }] = await Promise.all([
+      import('@/engine/exportOps'),
+      import('@/engine/attachments'),
+    ]);
     const bytes = await exportModifiedPdf({
       fileName: s.fileName,
       sourceBytes: s.fileBytes,
@@ -73,6 +78,7 @@ export async function exportPagesToImages(format: 'png' | 'jpeg' = 'png'): Promi
   store.setBackgroundTask(task);
   try {
     const { default: JSZip } = await import('jszip');
+    const { renderPageToDataUrl, clampScale } = await import('@/engine/pdfRenderer');
     const zip = new JSZip();
     const base = s.fileName.replace(/\.pdf$/i, '') || 'page';
     const ext = format === 'png' ? 'png' : 'jpg';
@@ -219,6 +225,7 @@ export async function rebuildDecryptedCopy(): Promise<void> {
   const task = { id: `unlock-${Date.now()}`, label: 'Rebuilding decrypted copy', progress: 0, startedAt: Date.now() };
   store.setBackgroundTask(task);
   try {
+    const { rasterizeToPdfBytes } = await import('@/engine/rasterize');
     const bytes = await rasterizeToPdfBytes(s.pdfDoc, s.pages, { dpi: 150, jpegQuality: 0.85 });
     const base = s.fileName.replace(/\.pdf$/i, '') || 'document';
     triggerAutoDownload(`${base}-unlocked.pdf`, bytes as unknown as BlobPart, 'application/pdf');
