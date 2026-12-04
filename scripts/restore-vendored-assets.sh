@@ -164,5 +164,7 @@ fi
 # 5. Verify EVERYTHING against the committed integrity manifest
 # ---------------------------------------------------------------------------
 log "5/5 integrity verification (scripts/check_vendored_assets.ts)"
-node scripts/check_vendored_assets.ts
+# bun, not node — Node 20 (CI) cannot execute .ts directly (ERR_UNKNOWN_FILE_EXTENSION);
+# bun is the project's canonical TS runner (same invocation as verify.sh step 4).
+bun scripts/check_vendored_assets.ts
 log "DONE — public/ is complete and byte-verified against docs/asset-integrity.json"
