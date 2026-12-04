@@ -1,7 +1,0 @@
-{"ts": "2026-08-19T09:11:07Z", "event": "approval", "gate": "architecture", "approver": "SDLC Auditor", "rationale": "Architecture reviewed and approved per ADR-001 through ADR-008"}
-{"ts": "2026-08-19T09:11:14Z", "event": "approval", "gate": "release", "approver": "SDLC Auditor", "rationale": "Release approved for v3.0.0-RC1 after quality gate review"}
-{"ts": "2026-08-19T09:48:53Z", "event": "phase_transition", "from_phase": "RELEASE_CANDIDATE", "to_phase": "FINAL_ACCEPTANCE", "version": "3.0.0"}
-{"ts": "2026-08-19T09:49:28Z", "event": "phase_transition", "from_phase": "FINAL_ACCEPTANCE", "to_phase": "SIGNING", "version": "3.0.0"}
-{"ts": "2026-08-19T09:49:29Z", "event": "phase_transition", "from_phase": "SIGNING", "to_phase": "RELEASED", "version": "3.0.0"}
-{"ts": "2026-08-19T09:49:29Z", "event": "release", "version": "0.1.0", "final_acceptance": "passed", "signed": false}
-{"ts": "2026-08-19T17:52:28Z", "event": "phase_transition", "from_phase": "RELEASED", "to_phase": "REPAIRING", "version": "0.1.0"}
