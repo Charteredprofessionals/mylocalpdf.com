@@ -80,6 +80,8 @@ if [ "${1:-}" != "--quick" ]; then
   bun scripts/test_decompression_limits.ts || FAIL=1
   echo "== 5/17 E2E: e2e_stale_defaults.sh (persisted-session merge backfill — stale defaults heal, NaN zoom sanitized, eraser ring finite) =="
   bash scripts/e2e_stale_defaults.sh || FAIL=1
+  echo "== 5/18 E2E: e2e_task63_deskew.sh (Task 63 / Bug-Hunt C5: deskewed-scan searchable-layer alignment + pre-fix discrimination) =="
+  bash scripts/e2e_task63_deskew.sh || FAIL=1
 fi
 
 if [ "$FAIL" -ne 0 ]; then echo "VERIFY: FAIL"; exit 1; fi

@@ -89,7 +89,12 @@ principles, test suites and maintenance protocols instantly, without external co
    outside it. HistoryManager deep-clones snapshots.
 3. **Coordinate systems are load-bearing.** Display space: top-left origin, y-down,
    72 dpi. PDF user space: bottom-left, y-up. All conversions go through
-   `src/engine/geometry.ts` helpers.
+   `src/engine/geometry.ts` helpers. Task 63 extended the rule to PIXEL
+   pipelines: boxes annotating pixels live in the frame of the image the
+   recognizer actually saw — when a pipeline rotates/downscales the raster
+   (OCR deskew), the boxes must be mapped back through the inverse transform
+   (`imageOpsCore.ts map/unmapPointThroughExpandRotation`) before they are
+   interpreted as page coordinates.
 4. **`pageIndex` vs `originalIndex`** (data-model.md): current position vs immutable
    source page. Never conflate.
 5. **pdf-lib fork discipline (ADR-0002).** `pdf-lib` for everything; `@cantoo/pdf-lib`

@@ -9,6 +9,7 @@
 // batch ends (the Protect/convert modals do this in `finally`).
 
 import { preprocessImageForOcrAsync, type OcrPreprocessStats } from './ocrEngine';
+import { unmapPointThroughExpandRotation } from './imageOpsCore';
 import { isBundledOcrLang, OCR_LANGS, ocrLangCdnUrl, OCR_LANG_CACHE_PATH } from './ocrLangs';
 
 export interface OcrWordItem {
@@ -380,23 +381,64 @@ export async function performPageOcr(
   }
   const raw = traverseWords(data);
 
+  // Bug-Hunt C5 — word boxes come back in the ENHANCE-pipeline frame. Two
+  // frame corrections before the scale division:
+  //   1. frameK: the pipeline may have downscaled the render (sourceToCanvas
+  //      pixel ceiling) — pipeline px are frameK× smaller than canvas px.
+  //   2. deskew inverse mapping: when the pipeline rotated the raster
+  //      (bounds-expanding, about center — imageOpsCore), Tesseract boxes live
+  //      in the DESKEWED frame. Each word CENTER is un-rotated back into the
+  //      rendered canvas frame; extents are isometric under rotation, so the
+  //      upright box is rebuilt around the unmapped center. Skipping this
+  //      drifts every burned/highlighted word rotationally toward the page
+  //      edges — exactly on the skewed scans deskew targets.
+  const frameK = stats ? stats.inputWidth / canvas.width : 1;
+  const deskewMap = stats?.deskewApplied
+    ? {
+        srcW: stats.inputWidth,
+        srcH: stats.inputHeight,
+        outW: stats.width,
+        outH: stats.height,
+        // the corrective rotation actually applied by preprocessRgbaCore
+        deg: -stats.deskewAngleDeg,
+      }
+    : null;
+
   // Map canvas pixels → PDF display points; drop empty/noise tokens.
   const words: OcrWordItem[] = [];
   for (const w of raw) {
     const bb = w.bbox;
     const text = (w.text ?? '').trim();
     if (!bb || !text) continue;
-    const bw = (bb.x1 - bb.x0) / scale;
-    const bh = (bb.y1 - bb.y0) / scale;
+    const wpx = (bb.x1 - bb.x0) / frameK; // canvas-frame px (rotation-invariant extents)
+    const hpx = (bb.y1 - bb.y0) / frameK;
+    const bw = wpx / scale;
+    const bh = hpx / scale;
     if (bw <= 0.5 || bh <= 1) continue;
+    // word center → canvas frame → (un-deskew) → display pt, box rebuilt upright
+    let cx = ((bb.x0 + bb.x1) / 2) / frameK;
+    let cy = ((bb.y0 + bb.y1) / 2) / frameK;
+    if (deskewMap) {
+      const p = unmapPointThroughExpandRotation(
+        cx,
+        cy,
+        deskewMap.srcW,
+        deskewMap.srcH,
+        deskewMap.outW,
+        deskewMap.outH,
+        deskewMap.deg,
+      );
+      cx = p.x;
+      cy = p.y;
+    }
     const fontName = (w.font_name ?? '').toLowerCase();
     const fontSize = w.font_size && w.font_size > 2
-      ? w.font_size / scale
+      ? w.font_size / frameK / scale
       : Math.max(5, bh * 0.82); // glyph bbox ≈ 0.8–0.9 of the em box
     words.push({
       str: text,
-      x: bb.x0 / scale,
-      y: bb.y0 / scale,
+      x: cx / scale - bw / 2,
+      y: cy / scale - bh / 2,
       width: bw,
       height: bh,
       fontSize: Math.round(fontSize * 10) / 10,

@@ -37,6 +37,10 @@ export interface OcrPreprocessOptions {
 }
 
 export interface OcrPreprocessStats {
+  /** Pipeline INPUT frame dims (pre-deskew; post sourceToCanvas downscale) — the anchor frame for the C5 inverse box mapping. */
+  inputWidth: number;
+  inputHeight: number;
+  /** FINAL frame dims (post-deskew rotation when one was applied). */
   width: number;
   height: number;
   /** true when the luminance range was remapped. */
@@ -365,6 +369,8 @@ export function preprocessRgbaCore(
   let h = input.height;
 
   const stats: OcrPreprocessStats = {
+    inputWidth: w,
+    inputHeight: h,
     width: w,
     height: h,
     contrastStretched: false,
@@ -420,6 +426,68 @@ export function preprocessRgbaCore(
   stats.height = h;
   stats.durationMs = Math.round(performance.now() - t0);
   return { rgba, width: w, height: h, stats };
+}
+
+/* --------------- deskew coordinate mapping (Bug-Hunt C5) --------------- */
+
+/**
+ * Analytic point map THROUGH the canvas rotation used by `makeRotateRgba` /
+ * ocrEngine.rotateCanvas — same center, angle and bounds-expansion semantics
+ * (y-down screen coordinates; positive deg = clockwise on screen):
+ *
+ *   q = R(rad) · (p − c_in) + c_out,   rad = deg·π/180
+ *   c_in = (srcW/2, srcH/2)   c_out = (outW/2, outH/2)
+ *
+ * This is the pure counterpart of the pixel path: the pixel path DRAWS the
+ * rotation, this computes coordinates through the identical transform (ONE
+ * math source — ADR-0010). outW/outH come from the same expand formula the
+ * pixel path uses, ceil(w·cos + h·sin) / ceil(w·sin + h·cos).
+ */
+export function mapPointThroughExpandRotation(
+  x: number,
+  y: number,
+  srcW: number,
+  srcH: number,
+  outW: number,
+  outH: number,
+  deg: number,
+): { x: number; y: number } {
+  const rad = (deg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = x - srcW / 2;
+  const dy = y - srcH / 2;
+  return {
+    x: cos * dx - sin * dy + outW / 2,
+    y: sin * dx + cos * dy + outH / 2,
+  };
+}
+
+/**
+ * Exact inverse of `mapPointThroughExpandRotation`: take a point in the
+ * rotated (bounds-expanded) frame back into the source frame —
+ * p = R(−rad) · (q − c_out) + c_in. This is what deskewed OCR word boxes
+ * need (Bug-Hunt C5): Tesseract sees the deskewed raster, the page shows the
+ * original skewed one.
+ */
+export function unmapPointThroughExpandRotation(
+  x: number,
+  y: number,
+  srcW: number,
+  srcH: number,
+  outW: number,
+  outH: number,
+  deg: number,
+): { x: number; y: number } {
+  const rad = (deg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = x - outW / 2;
+  const dy = y - outH / 2;
+  return {
+    x: cos * dx + sin * dy + srcW / 2,
+    y: -sin * dx + cos * dy + srcH / 2,
+  };
 }
 
 /* ------------------- rasterize pixel math (Compress/Unlock) ------------------- */
