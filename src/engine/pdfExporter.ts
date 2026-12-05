@@ -710,15 +710,28 @@ export interface ExportInput {
 }
 
 /**
+ * Task 65 (v3.17.0) streaming-export evidence: machine-checkable pipeline
+ * counters. `sourceParses` proves the double-parse elimination (2 → 1);
+ * `copyBatches` proves the copyPages batching (N pages → runs). Surfaced by
+ * the worker protocol and asserted by scripts/test_streaming_export.ts.
+ */
+export interface ExportPipelineStats {
+  sourceParses: number;
+  copyBatches: number;
+  copiedPages: number;
+}
+
+/**
  * Task 62 (v3.14.0) worker split — result of the worker-able export core:
  *  - `{ bytes }`       nothing needed main-thread rendering; ready to download.
  *  - `{ pendingBurn }` the document carries Edit-Text pages; the vector
  *    intermediate must be finished on the MAIN thread (pdf.js render + rebuild —
  *    `rasterize.ts finishExportWithBurn`) and stays fail-open there.
+ * Task 65 (v3.17.0): both arms carry optional `stats` (ExportPipelineStats).
  */
 export type ExportCoreResult =
-  | { bytes: Uint8Array; pendingBurn?: undefined }
-  | { pendingBurn: { intermediate: Uint8Array; editedPages: number[] }; bytes?: undefined };
+  | { bytes: Uint8Array; stats?: ExportPipelineStats; pendingBurn?: undefined }
+  | { pendingBurn: { intermediate: Uint8Array; editedPages: number[] }; stats?: ExportPipelineStats; bytes?: undefined };
 
 /** Apply the page's display-space crop as a /CropBox in user space. */
 function applyCropBox(page: PDFPage, p: PageInfo): void {
@@ -831,55 +844,104 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
   try {
     const { sourceBytes, pages, annotations, bates, watermark, headerFooter } = input;
     let doc: PDFDocument;
-    const sourceForCopy = sourceBytes
-      ? await PDFDocument.load(sourceBytes, { ignoreEncryption: true })
-      : null;
-    if (sourceForCopy) assertNotEncrypted(sourceForCopy, 'export');
 
     let strippedActions = 0; // SEC-1 audit counter (defused source actions)
 
-    if (sourceForCopy) {
-      // This assignment is immediately replaced by the rebuilt target below —
-      // the source document object is never saved as-is. (The old "mutate in
-      // place — preserves everything untouched" comment was factually wrong
-      // and masked the SEC-1 annotation-action exposure.)
-      doc = sourceForCopy;
+    // Task 65 (v3.17.0) streaming export for ≥100 MB documents — memory
+    // discipline of the rebuild phase, semantics unchanged:
+    //  1. ONE source parse (was two: the first load existed only for the
+    //     encryption assert and was discarded when the rebuilt target replaced
+    //     `doc` — a full pdf-lib object model of the source allocated and
+    //     thrown away on every export).
+    //  2. copyPages runs in BATCHES of consecutive unique-index runs (was one
+    //     call per page — each call re-walks the source page tree and builds a
+    //     fresh object copier, O(N) traversals for an N-page document).
+    //  Duplicate originalIndices (user-duplicated pages) are copied SOLO in
+    //  their own copier — pdf-lib's per-call copier identity-caches objects,
+    //  so batching pages that share a source index would make the duplicates
+    //  share one page dict (rotation/crop mutation on one would leak into the
+    //  other). Solo copies keep the historical independence.
+    let copyBatches = 0;
+    let copiedPages = 0;
+    if (sourceBytes) {
+      const original = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
+      assertNotEncrypted(original, 'export');
+      // Rebuild page sequence: remove pages no longer present, reorder, rotate.
+      // pdf-lib keeps a flat page list; the target is built in `pages` order
+      // (null entries = blank inserted pages).
+      const target = await PDFDocument.create();
+      let i = 0;
+      while (i < pages.length) {
+        // Collect the longest run of consecutive pages that are all directly
+        // copyable (non-blank, in range) with indices unique within the run.
+        const runIdx: number[] = [];
+        const seen = new Set<number>();
+        let j = i;
+        while (j < pages.length) {
+          const p = pages[j];
+          if (p.isBlank || p.originalIndex < 0 || p.originalIndex >= original.getPageCount()) break;
+          if (seen.has(p.originalIndex)) break;
+          seen.add(p.originalIndex);
+          runIdx.push(p.originalIndex);
+          j++;
+        }
+        if (runIdx.length === 0) {
+          // The page here cannot join a batch — blank or out-of-range source
+          // index: created blank, exactly as before. (Duplicate originalIndices
+          // never land here: each run starts with a fresh `seen`, so a repeated
+          // index simply begins a NEW batch — whose fresh copier makes the
+          // duplicate independent, preserving the historical per-page semantics.)
+          const p = pages[i];
+          if (p.isBlank || p.originalIndex < 0 || p.originalIndex >= original.getPageCount()) {
+            const page = target.addPage([p.width, p.height]);
+            page.setRotation(degrees(p.rotation));
+            applyCropBox(page, p);
+          } else {
+            // Defensive solo copy (unreachable under the run rules above):
+            // a fresh copier keeps this page independent of every other copy.
+            const [solo] = await target.copyPages(original, [p.originalIndex]);
+            copyBatches++;
+            copiedPages++;
+            const extra = ((p.rotation - p.baseRotation + 360) % 360) as Rotation;
+            solo.setRotation(degrees(extra === 0 ? p.baseRotation : p.baseRotation + extra));
+            applyCropBox(solo, p);
+            target.addPage(solo);
+            strippedActions += sanitizePageActiveContent(target, solo.node);
+          }
+          i++;
+          continue;
+        }
+        const copied = await target.copyPages(original, runIdx);
+        copyBatches++;
+        for (let k = 0; k < runIdx.length; k++) {
+          const p = pages[i + k];
+          const extra = ((p.rotation - p.baseRotation + 360) % 360) as Rotation;
+          copied[k].setRotation(degrees(extra === 0 ? p.baseRotation : p.baseRotation + extra));
+          applyCropBox(copied[k], p);
+          copiedPages++;
+          target.addPage(copied[k]);
+          // SEC-1: source /Annots carry actions of ANY kind — defuse them before
+          // anything else draws on or reads from the copied page.
+          strippedActions += sanitizePageActiveContent(target, copied[k].node);
+        }
+        i = j;
+      }
+      doc = target;
     } else {
-      doc = await PDFDocument.create();
-    }
-
-    if (!sourceForCopy) {
       // Blank document: create exactly pages.length blank pages
+      doc = await PDFDocument.create();
       for (const p of pages) {
         const page = doc.addPage([p.width, p.height]);
         page.setRotation(degrees(p.rotation));
         applyCropBox(page, p);
       }
-    } else {
-      // Rebuild page sequence: remove pages no longer present, reorder, rotate.
-      // pdf-lib keeps a flat page list; easiest lossless approach: build target
-      // list of original indices (null = blank inserted page).
-      const original = await PDFDocument.load(sourceBytes!, { ignoreEncryption: true });
-      const target = await PDFDocument.create();
-      const copiedIndices = new Map<number, number>(); // originalIndex -> target page idx
-      for (const p of pages) {
-        if (p.isBlank || p.originalIndex < 0 || p.originalIndex >= original.getPageCount()) {
-          const page = target.addPage([p.width, p.height]);
-          page.setRotation(degrees(p.rotation));
-          applyCropBox(page, p);
-          continue;
-        }
-        const [copied] = await target.copyPages(original, [p.originalIndex]);
-        const extra = ((p.rotation - p.baseRotation + 360) % 360) as Rotation;
-        copied.setRotation(degrees(extra === 0 ? p.baseRotation : p.baseRotation + extra));
-        applyCropBox(copied, p);
-        copiedIndices.set(p.originalIndex, target.getPageCount());
-        target.addPage(copied);
-        // SEC-1: source /Annots carry actions of ANY kind — defuse them before
-        // anything else draws on or reads from the copied page.
-        strippedActions += sanitizePageActiveContent(target, copied.node);
-      }
-      doc = target;
+    }
+    if (copyBatches > 0) {
+      logAction(
+        'export-pipeline',
+        input.fileName ?? 'export',
+        `parses:1 batches:${copyBatches} copied:${copiedPages}/${pages.length} defused:${strippedActions}`,
+      );
     }
     if (strippedActions > 0) {
       logAction('sanitize-actions', input.fileName ?? 'export', `defused:${strippedActions}`);
@@ -1045,11 +1107,13 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
     // finisher (rasterize.ts finishExportWithBurn), which keeps the
     // historical fail-open (render failure → vector export, never a failed
     // save). Documents without Edit-Text pages take the fully-worker path.
+    const stats: ExportPipelineStats = { sourceParses: sourceBytes ? 1 : 0, copyBatches, copiedPages };
     const editedPages = collectTextEditedPages(annotations);
     if (editedPages.size > 0) {
       const intermediate = await doc.save({ useObjectStreams: true });
       return {
         pendingBurn: { intermediate, editedPages: [...editedPages].sort((a, b) => a - b) },
+        stats,
       };
     }
 
@@ -1089,7 +1153,7 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
     await ensureFontFileLength1(doc); // Acrobat: FontFile2 needs /Length1
     const bytes = await doc.save({ useObjectStreams: true });
     logAction('export', input.fileName, `${pages.length} pages, ${annotations.length} annotations`);
-    return { bytes };
+    return { bytes, stats };
   } catch (error) {
     logAction('error', 'export', error instanceof Error ? error.message : String(error));
     throw wrapError(ERROR_CODES.EXPORT_FAILED, error, 'exportModifiedPdf');

@@ -23,13 +23,25 @@ export interface ExportWorkerOk {
   pendingBurn?: { intermediate: Uint8Array; editedPages: number[] };
   addedPages?: unknown[];
   startIndex?: number;
+  /** Task 65: pipeline counters from the 'export' op (ExportPipelineStats). */
+  stats?: { sourceParses: number; copyBatches: number; copiedPages: number };
   audit?: Array<{ ts: string; action: string; target: string; detail?: string }>;
   attachmentApply?: unknown;
   redactStats?: unknown;
   error?: string;
 }
 
-export type ExportOpName = 'export' | 'merge' | 'extract' | 'images' | 'blank';
+export type ExportOpName =
+  | 'export'
+  | 'merge'
+  | 'extract'
+  | 'images'
+  | 'blank'
+  // Task 65 office-conversion ops (packaging/rendering off the main thread):
+  | 'lines'
+  | 'docxpdf'
+  | 'docxpack'
+  | 'epubpack';
 
 interface PendingEntry {
   resolve: (value: ExportWorkerOk) => void;

@@ -203,7 +203,7 @@ export async function finishExportWithBurn(
   const jpegQuality = resolveBurnQuality(qualityOption);
   // pdf-lib cannot mutate a serialized copy directly — reload the intermediate.
   const doc = await PDFDocument.load(intermediate, { ignoreEncryption: true });
-  const burned = await burnTextEditedPages(doc, pages, editedPages, fileName, dpi, jpegQuality);
+  const burned = await burnTextEditedPages(doc, intermediate, pages, editedPages, fileName, dpi, jpegQuality);
   await ensureFontFileLength1(burned); // Acrobat: FontFile2 needs /Length1
   return burned.save({ useObjectStreams: true });
 }
@@ -222,6 +222,14 @@ export async function finishExportWithBurn(
  * in place) is what drops the ORIGINAL glyphs: orphaned content streams and
  * the edited pages' font programs never reach the output.
  *
+ * Task 65 (v3.17.0) streaming discipline: pdf.js reads the CALLER'S
+ * intermediate bytes directly (one owned copy for the transfer — pdf.js
+ * detaches its input) instead of re-serializing the just-loaded pdf-lib
+ * document, which duplicated the ENTIRE document bytes on every Edit-Text
+ * export. Unflagged pages are copied in batches of consecutive runs (each
+ * batch's copier is fresh; the intermediate's page objects are distinct per
+ * index, so no duplicate-object sharing is possible here).
+ *
  * The new page box is the pdf.js scale-1 viewport (CropBox + effective
  * rotation baked into the image), so cropped and rotated pages burn 1:1.
  * Callers must fail-open: this throws on canvas/render failure (e.g.
@@ -229,13 +237,13 @@ export async function finishExportWithBurn(
  */
 async function burnTextEditedPages(
   doc: PDFDocument,
+  intermediate: Uint8Array,
   pages: PageInfo[],
   editedPages: Set<number>,
   fileName: string,
   dpi: number,
   jpegQuality: number,
 ): Promise<PDFDocument> {
-  const intermediate = await doc.save({ useObjectStreams: true });
   const pdfjs = await getPdfJs();
   // pdf.js transfers the data buffer to its worker — hand it a copy
   const renderTask = pdfjs.getDocument({
@@ -246,15 +254,27 @@ async function burnTextEditedPages(
   });
   const rendered = await renderTask.promise;
 
+  const isBurnable = (i: number): boolean => {
+    const p = pages[i];
+    return editedPages.has(i) && !p.isBlank && p.originalIndex >= 0;
+  };
+
   try {
     const out = await PDFDocument.create();
-    for (let i = 0; i < pages.length; i++) {
-      const p = pages[i];
-      if (!editedPages.has(i) || p.isBlank || p.originalIndex < 0) {
-        const [copied] = await out.copyPages(doc, [i]);
-        out.addPage(copied);
+    let i = 0;
+    while (i < pages.length) {
+      if (!isBurnable(i)) {
+        // Copy the longest consecutive run of verbatim pages in one call
+        // (each index is a DISTINCT page object of the intermediate, so
+        // batching cannot make two target pages share a page dict).
+        let j = i;
+        while (j < pages.length && !isBurnable(j)) j++;
+        const copied = await out.copyPages(doc, Array.from({ length: j - i }, (_, k) => i + k));
+        for (const cp of copied) out.addPage(cp);
+        i = j;
         continue;
       }
+      const p = pages[i];
       const rpage = await rendered.getPage(i + 1);
       // scale-1 viewport = the exact display box the editor showed
       // (CropBox-applied, effective rotation applied)
@@ -276,6 +296,7 @@ async function burnTextEditedPages(
       const img = await out.embedJpg(bytes);
       const page = out.addPage([base.width, base.height]);
       page.drawImage(img, { x: 0, y: 0, width: base.width, height: base.height });
+      i++;
     }
     out.setProducer('PdfEditor');
     out.setModificationDate(new Date());

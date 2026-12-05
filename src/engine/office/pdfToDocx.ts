@@ -19,7 +19,7 @@ export interface OfficeConvertOptions {
   onProgress?: (progress: number, status: string) => void;
 }
 
-interface MappedItem {
+export interface MappedItem {
   str: string;
   x: number;
   y: number;
@@ -29,6 +29,9 @@ interface MappedItem {
   width: number;
 }
 
+/** Per page: extracted word list, or null for a blank page (page break only). */
+export type DocxPageWords = Array<MappedItem[] | null>;
+
 function hasTextLayer(items: unknown[]): boolean {
   return items
     .map((it) => (it as { str?: string }).str || '')
@@ -36,75 +39,27 @@ function hasTextLayer(items: unknown[]): boolean {
     .trim().length > 0;
 }
 
-export async function convertPdfToDocx(
-  pdfDoc: PdfDocumentProxy,
-  pageInfos: Array<{ originalIndex: number; rotation: Rotation; isBlank?: boolean }>,
-  options: OfficeConvertOptions = {},
-): Promise<Uint8Array> {
-  const { useOcr = false, ocrLanguage = 'eng', onProgress } = options;
-  const numPages = pageInfos.length;
+/**
+ * Assemble the Word document from per-page extracted words — Task 65
+ * (v3.17.0) worker split: clustering, line/table reconstruction and the
+ * OOXML zip packaging (docx Packer) are pure JS and run OFF the main thread
+ * via exportOps.buildDocxPackage ('docxpack' op); this module holds the
+ * identical core (ADR-0010: ONE algorithm source — the worker adapts the
+ * environment, never the algorithm). Input is plain data (MappedItem[]),
+ * produced by the extraction half which must stay on the main thread
+ * (pdf.js text layer + canvas OCR).
+ *
+ * Moved verbatim from the former fused convertPdfToDocx loop: page n>0 opens
+ * with a page-break paragraph; a null/empty page contributes nothing else;
+ * an all-empty document degrades to a single 'Empty document' paragraph.
+ */
+export async function buildDocxPackage(pagesWords: DocxPageWords): Promise<Uint8Array> {
   const docChildren: Array<Paragraph | Table> = [];
-
-  for (let n = 0; n < numPages; n++) {
-    const info = pageInfos[n];
-    onProgress?.(0.05 + (n / numPages) * 0.8, `Extracting page ${n + 1} of ${numPages}…`);
-
+  for (let n = 0; n < pagesWords.length; n++) {
     if (n > 0) {
       docChildren.push(new Paragraph({ text: '', pageBreakBefore: true }));
     }
-
-    let pageWords: MappedItem[] | null = null;
-    let ocrMode = false;
-
-    if (!info.isBlank) {
-      const page = await pdfDoc.getPage(info.originalIndex + 1);
-      const textContent = await page.getTextContent();
-      const items = textContent.items as Array<{ str?: string; transform?: number[]; width?: number; fontName?: string }>;
-
-      if (hasTextLayer(items) && !useOcr) {
-        pageWords = items
-          .filter((it) => (it.str ?? '').trim())
-          .map((it) => {
-            const transform = it.transform ?? [1, 0, 0, 1, 0, 0];
-            const fontSize = Math.round(Math.hypot(transform[0], transform[1])) || 11;
-            const fontName = (it.fontName ?? '').toLowerCase();
-            return {
-              str: it.str ?? '',
-              x: transform[4],
-              y: transform[5],
-              fontSize,
-              isBoldFont: /bold|black|heavy/.test(fontName),
-              isItalicFont: /italic|oblique/.test(fontName),
-              width: it.width ?? (it.str ?? '').length * fontSize * 0.5,
-            };
-          });
-      } else {
-        // Scanned page (or OCR forced) — recognize the rendered raster.
-        ocrMode = true;
-        const { canvas, scale } = await renderPageToCanvasEl(pdfDoc, info.originalIndex, info.rotation, 1600);
-        const { words } = await performPageOcr(
-          canvas,
-          info.originalIndex,
-          scale,
-          (p, status) => onProgress?.(
-            0.05 + ((n + p) / numPages) * 0.8,
-            `[Page ${n + 1}] ${status}`,
-          ),
-          ocrLanguage,
-        );
-        pageWords = words.map((w) => ({
-          str: w.str,
-          x: w.x,
-          // group top-down: OCR y is top-down; feed negative so the shared
-          // sorter (descending y) orders correctly
-          y: -w.y,
-          fontSize: w.fontSize,
-          isBoldFont: w.isBold,
-          isItalicFont: w.isItalic,
-          width: w.width,
-        }));
-      }
-    }
+    const pageWords = pagesWords[n];
 
     if (pageWords && pageWords.length) {
       // Cluster into lines by Y proximity, then detect table grids.
@@ -214,12 +169,9 @@ export async function convertPdfToDocx(
         }
         i++;
       }
-    } else if (!ocrMode) {
-      // blank page — nothing to add beyond the page break
     }
   }
 
-  onProgress?.(0.92, 'Packaging Microsoft Word (.docx) document…');
   const doc = new Document({
     sections: [
       {
@@ -231,7 +183,84 @@ export async function convertPdfToDocx(
 
   const blob = await Packer.toBlob(doc);
   const arrayBuffer = await blob.arrayBuffer();
+  return new Uint8Array(arrayBuffer);
+}
+
+export async function convertPdfToDocx(
+  pdfDoc: PdfDocumentProxy,
+  pageInfos: Array<{ originalIndex: number; rotation: Rotation; isBlank?: boolean }>,
+  options: OfficeConvertOptions = {},
+): Promise<Uint8Array> {
+  const { useOcr = false, ocrLanguage = 'eng', onProgress } = options;
+  const numPages = pageInfos.length;
+  // Task 65 worker split: the extraction half stays main-thread (pdf.js text
+  // layer + canvas OCR) and collects PLAIN word data per page; clustering +
+  // OOXML packaging runs off-thread (exportOps.buildDocxPackage, 'docxpack'
+  // op) with this module's core as the identical synchronous fallback.
+  const pagesWords: DocxPageWords = [];
+
+  for (let n = 0; n < numPages; n++) {
+    const info = pageInfos[n];
+    onProgress?.(0.05 + (n / numPages) * 0.8, `Extracting page ${n + 1} of ${numPages}…`);
+
+    let pageWords: MappedItem[] | null = null;
+
+    if (!info.isBlank) {
+      const page = await pdfDoc.getPage(info.originalIndex + 1);
+      const textContent = await page.getTextContent();
+      const items = textContent.items as Array<{ str?: string; transform?: number[]; width?: number; fontName?: string }>;
+
+      if (hasTextLayer(items) && !useOcr) {
+        pageWords = items
+          .filter((it) => (it.str ?? '').trim())
+          .map((it) => {
+            const transform = it.transform ?? [1, 0, 0, 1, 0, 0];
+            const fontSize = Math.round(Math.hypot(transform[0], transform[1])) || 11;
+            const fontName = (it.fontName ?? '').toLowerCase();
+            return {
+              str: it.str ?? '',
+              x: transform[4],
+              y: transform[5],
+              fontSize,
+              isBoldFont: /bold|black|heavy/.test(fontName),
+              isItalicFont: /italic|oblique/.test(fontName),
+              width: it.width ?? (it.str ?? '').length * fontSize * 0.5,
+            };
+          });
+      } else {
+        // Scanned page (or OCR forced) — recognize the rendered raster.
+        const { canvas, scale } = await renderPageToCanvasEl(pdfDoc, info.originalIndex, info.rotation, 1600);
+        const { words } = await performPageOcr(
+          canvas,
+          info.originalIndex,
+          scale,
+          (p, status) => onProgress?.(
+            0.05 + ((n + p) / numPages) * 0.8,
+            `[Page ${n + 1}] ${status}`,
+          ),
+          ocrLanguage,
+        );
+        pageWords = words.map((w) => ({
+          str: w.str,
+          x: w.x,
+          // group top-down: OCR y is top-down; feed negative so the shared
+          // sorter (descending y) orders correctly
+          y: -w.y,
+          fontSize: w.fontSize,
+          isBoldFont: w.isBold,
+          isItalicFont: w.isItalic,
+          width: w.width,
+        }));
+      }
+    }
+
+    pagesWords.push(pageWords);
+  }
+
+  onProgress?.(0.92, 'Packaging Microsoft Word (.docx) document…');
+  const { buildDocxPackage: packageDocx } = await import('../exportOps');
+  const bytes = await packageDocx(pagesWords);
   onProgress?.(1, 'Word conversion complete');
   await terminateOcrWorker(ocrLanguage);
-  return new Uint8Array(arrayBuffer);
+  return bytes;
 }

@@ -2,6 +2,24 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.17.0] — 2026-12-05
+
+### Added/Changed — Task 65: streaming export for ≥100 MB documents + office conversions moved off the main thread
+
+- **Request**: "proceed with streaming export for ≥100 MB docs, workerizing office conversions." Baseline v3.16.0. Zero new dependencies (ADR-0001).
+- **Streaming export (memory-bounded rebuild pipeline, semantics unchanged)**:
+  - `exportModifiedPdfCore` parsed the SOURCE TWICE on every export (the first load existed only for the encryption assert and was discarded the moment the rebuilt target replaced `doc`) — now **one parse**; machine-checked via the new `ExportPipelineStats` (`sourceParses` 2→1), surfaced through the worker protocol and an `export-pipeline` audit row.
+  - `copyPages` ran **one call per page** — now batched over consecutive unique-index runs (60-page fixture: 60→1). Duplicate originalIndices (user-duplicated pages) simply start a NEW batch — each `copyPages` call builds a fresh object copier, so per-call uniqueness is what preserves the historical duplicate-page independence (batching repeated indices in one call would make duplicates share a page dict; runs are therefore unique-index by construction, with a defensive solo-copy branch).
+  - **Edit-Text burn path (the ≥100 MB headline)**: `rasterize.ts` re-serialized the just-loaded pdf-lib document solely to feed pdf.js — pdf.js now reads the caller's intermediate bytes directly (one owned copy for its transfer), removing a full document-size buffer + serialize pass from EVERY Edit-Text export. Unflagged pages copy in consecutive-run batches.
+  - **Honest measurement** (105.0 MB / 60-page image fixture, `scripts/test_streaming_export.ts` with RSS sampling + a controlled micro-probe): peak RSS 340.3→335.5 MB on the export path — the peak is dominated by the irreducible source+output buffers, because pdf-lib holds streams as VIEWS over the source (one parse costs ~3–6 MB RSS; measured). The structural wins are CPU + transient allocations: one parse not two, one copier not sixty, one serialize not two on the burn path. True byte-streaming output is impossible without replacing pdf-lib's writer — documented as a limitation, not claimed.
+- **Office conversions off the main thread** (worker-first + identical sync fallback, ADR-0010: ONE algorithm source):
+  - Four new worker ops in the export worker: `lines` (text typesetting), `docxpdf` (DOCX model→PDF layout render), `docxpack` (PDF→DOCX clustering + OOXML packaging), `epubpack` (EPUB container assembly + zip compression).
+  - Split at the DOM boundary: DOMParser-based extraction, canvas rendering and OCR stay main-thread; every moved core is PURE and runs in BOTH contexts from the same module — `textLayout.ts` extracted from `convert.ts` (typesetting), `buildDocxPackage`/`buildEpubPackage` extracted from the formerly fused converters (packaging). UI-facing signatures (`convertPdfToDocx`, `convertPdfToEpub`, `convertFileToPdfBytes`) unchanged — progress reporting keeps its curve, OCR lifecycle untouched.
+  - Browser proof: resource timing shows `/workers/export.worker.js` fetched by the client during `debugConvertDocx` (the packaging genuinely ran off-thread); all four ops verified in-page under the real CSP.
+- **Worker artifact**: regenerated — 1.75 MB (office deps joined the lazy-loaded asset); drift-checked by `verify.sh` as before.
+- **Verification**: tsc 0; eslint clean; `verify.sh --quick` PASS (219/219 vendored + both drift checks); `test_export_worker.ts` 25/25 (Task 62 battery unchanged); NEW `scripts/test_office_worker.ts` 22/22 (worker-vs-core parity for all four ops, incl. `document.xml` equality and EPUB mimetype-first/STORE); NEW `scripts/test_streaming_export.ts` + `scripts/verify_stream_export.py` (baseline run against a temp git worktree OUTSIDE the repo + pypdf arbiter: page count and per-page MediaBox parity old-vs-new, no annotations/fields); NEW `scripts/e2e_task65_stream_office.sh` 22/22; `e2e_task13_ocr_engines.sh` 17/17 (converters D1/E1 exercise the new split path); build:static + `verify_csp_headers` PASS.
+- **Docs**: README v3.17.0; testing.md +4 gate rows; invariants-and-gotchas.md +4 entries (duplicate-page batching invariant, worktree-outside-repo rule, timestamped-output byte-equality flake, pdf-lib view/peak-RSS model); tech-debt.md #15 streaming note closed; this entry; worklog Task 65.
+
 ## [3.16.0] — 2026-12-05
 
 ### Added/Changed — Task 64: WCAG 2.1 AA accessibility pass (5 findings closed, evidence-gated)

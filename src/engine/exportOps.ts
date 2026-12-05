@@ -14,6 +14,10 @@
 import { logAction } from './audit';
 import { runExportOp, type ExportWorkerOk } from './exportOpsClient';
 import type { ExportInput } from './pdfExporter';
+import type { TypeLine } from './textLayout';
+import type { DocxDocumentModel } from './office/docxToPdf';
+import type { DocxPageWords } from './office/pdfToDocx';
+import type { EpubBookMeta } from './office/pdfToEpub';
 import type { PageInfo } from '@/state/types';
 
 type AuditRow = NonNullable<ExportWorkerOk['audit']>[number];
@@ -172,5 +176,78 @@ export async function createBlankPdf(pageCount = 1): Promise<Uint8Array> {
   } catch {
     const { createBlankPdf: core } = await import('./pdfExporter');
     return core(pageCount);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Task 65 (v3.17.0) — office conversions off the main thread.
+//
+// Splits at the DOM boundary: every core here is PURE (pdf-lib / string / zip
+// work) and the same module also runs inside the export worker; everything
+// that needs DOMParser, canvas or pdf.js rendering stays on the main thread
+// (convert.ts extractors, office/render.ts, ocrRecognize.ts). Fallbacks are
+// the IDENTICAL cores, so a broken worker costs latency, never correctness.
+// ---------------------------------------------------------------------------
+
+/** Typeset lines onto A4 pages (text/md/csv/html/rtf/odt/pptx/xlsx/ods routes).
+ *  Worker-first ('lines' op), textLayout core as sync fallback. */
+export async function linesToPdfBytes(lines: TypeLine[]): Promise<Uint8Array> {
+  try {
+    const res = await runExportOp('lines', { lines }, 120000);
+    if (res.error) throw new Error(res.error);
+    replayAudit(res);
+    return res.bytes as Uint8Array;
+  } catch {
+    const { linesToPdfBytesCore: core } = await import('./textLayout');
+    return core(lines);
+  }
+}
+
+/** Render a parsed DOCX model into a layout-faithful PDF. Worker-first
+ *  ('docxpdf' op), office/docxToPdf core as sync fallback. The PARSE half
+ *  (JSZip + DOMParser) stays on the main thread — see convert.ts. */
+export async function renderDocxModelToPdf(
+  model: DocxDocumentModel,
+  onProgress?: (progress: number) => void,
+): Promise<Uint8Array> {
+  try {
+    const res = await runExportOp('docxpdf', { model }, 180000);
+    if (res.error) throw new Error(res.error);
+    replayAudit(res);
+    return res.bytes as Uint8Array;
+  } catch {
+    const { renderDocxModelToPdf: core } = await import('./office/docxToPdf');
+    return core(model, onProgress);
+  }
+}
+
+/** Package a PDF→DOCX conversion from extracted per-page words. Worker-first
+ *  ('docxpack' op), office/pdfToDocx core as sync fallback. */
+export async function buildDocxPackage(pagesWords: DocxPageWords): Promise<Uint8Array> {
+  try {
+    const res = await runExportOp('docxpack', { pagesWords }, 120000);
+    if (res.error) throw new Error(res.error);
+    replayAudit(res);
+    return res.bytes as Uint8Array;
+  } catch {
+    const { buildDocxPackage: core } = await import('./office/pdfToDocx');
+    return core(pagesWords);
+  }
+}
+
+/** Package a PDF→EPUB conversion from extracted paragraphs. Worker-first
+ *  ('epubpack' op), office/pdfToEpub core as sync fallback. */
+export async function buildEpubPackage(
+  paragraphsPerPage: string[][],
+  meta: EpubBookMeta,
+): Promise<Uint8Array> {
+  try {
+    const res = await runExportOp('epubpack', { paragraphsPerPage, meta }, 120000);
+    if (res.error) throw new Error(res.error);
+    replayAudit(res);
+    return res.bytes as Uint8Array;
+  } catch {
+    const { buildEpubPackage: core } = await import('./office/pdfToEpub');
+    return core(paragraphsPerPage, meta);
   }
 }

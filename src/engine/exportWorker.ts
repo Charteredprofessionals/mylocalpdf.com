@@ -1,8 +1,10 @@
 /// <reference lib="webworker" />
-// export worker (v3.14.0, Task 62) — runs the pdf-lib document mutation
-// pipeline OFF the main thread: save/export rebuild, merge, extract-pages,
-// images→PDF, blank PDF. These are the CPU-heavy serialization passes that
-// used to freeze typing/tool interactions on multi-MB documents.
+// export worker (v3.17.0, Tasks 62+65) — runs the pdf-lib document mutation
+// pipeline and the office-conversion packaging OFF the main thread: save/export
+// rebuild, merge, extract-pages, images→PDF, blank PDF (Task 62) + text
+// typesetting, DOCX→PDF rendering, PDF→DOCX/EPUB packaging (Task 65). These
+// are the CPU-heavy serialization passes that used to freeze typing/tool
+// interactions on multi-MB documents.
 //
 // SOURCE OF TRUTH: this file is COMPILED to public/workers/export.worker.js by
 // `bun scripts/gen_export_worker.ts` (drift-checked in verify.sh). NEVER
@@ -24,8 +26,8 @@
 //
 // Protocol (request → response, matched by `id`):
 //   { op:'export',  id, input: ExportInput }
-//     → { id, bytes }                                    on success
-//     → { id, pendingBurn:{intermediate, editedPages} }  Edit-Text pages present
+//     → { id, bytes, stats }                              on success
+//     → { id, pendingBurn:{intermediate, editedPages}, stats }  Edit-Text pages
 //   { op:'merge',   id, baseBytes, appendBytes, appendName }
 //     → { id, bytes, addedPages, startIndex }
 //   { op:'extract', id, sourceBytes, indices }
@@ -34,11 +36,19 @@
 //     → { id, bytes }
 //   { op:'blank',   id, pageCount }
 //     → { id, bytes }
+//   { op:'lines',   id, lines: TypeLine[] }            Task 65 text typesetting
+//     → { id, bytes }
+//   { op:'docxpdf', id, model: DocxDocumentModel }     Task 65 DOCX→PDF render
+//     → { id, bytes }
+//   { op:'docxpack', id, pagesWords: DocxPageWords }   Task 65 PDF→DOCX packaging
+//     → { id, bytes }
+//   { op:'epubpack', id, paragraphsPerPage, meta }     Task 65 EPUB packaging
+//     → { id, bytes }
 //   every success also carries `audit` (rows produced by this op — the main
 //   thread replays them through logAction) and, for 'export', the redact /
-//   attachment side-channel stats (replayed via setLast* on the main thread).
-//   any failure → { id, error }   (main thread falls back to the identical
-//                                  synchronous pipeline in pdfExporter.ts)
+//   attachment side-channel stats (replayed via setLast* on the main thread)
+//   plus the pipeline counters (ExportPipelineStats). Any failure → { id,
+//   error } (main thread falls back to the identical synchronous pipelines).
 
 import {
   createBlankPdf,
@@ -49,6 +59,10 @@ import {
   type ExportCoreResult,
   type ExportInput,
 } from './pdfExporter';
+import { linesToPdfBytesCore, type TypeLine } from './textLayout';
+import { renderDocxModelToPdf, type DocxDocumentModel } from './office/docxToPdf';
+import { buildDocxPackage, type DocxPageWords } from './office/pdfToDocx';
+import { buildEpubPackage, type EpubBookMeta } from './office/pdfToEpub';
 import { getLastAttachmentApply } from './attachments';
 import { getLastRedactStats } from './redact';
 import { getLogs } from './audit';
@@ -64,6 +78,12 @@ interface WorkerMessage {
   indices?: number[];
   images?: Array<{ dataUrl: string; mimeType: string }>;
   pageCount?: number;
+  // Task 65 office-conversion payloads (all plain data across the boundary):
+  lines?: TypeLine[];
+  model?: DocxDocumentModel;
+  pagesWords?: DocxPageWords;
+  paragraphsPerPage?: string[][];
+  meta?: EpubBookMeta;
 }
 
 const scope = self as unknown as Worker;
@@ -93,6 +113,7 @@ scope.onmessage = async (e: MessageEvent<WorkerMessage>) => {
     const transfer: Transferable[] = [];
     if (msg.op === 'export') {
       const res: ExportCoreResult = await exportModifiedPdfCore(msg.input as ExportInput);
+      if (res.stats) extra.stats = res.stats;
       if (res.pendingBurn) {
         extra.pendingBurn = res.pendingBurn;
         transfer.push(res.pendingBurn.intermediate.buffer as ArrayBuffer);
@@ -120,6 +141,22 @@ scope.onmessage = async (e: MessageEvent<WorkerMessage>) => {
       transfer.push(bytes.buffer as ArrayBuffer);
     } else if (msg.op === 'blank') {
       const bytes = await createBlankPdf(Number(msg.pageCount ?? 1));
+      extra.bytes = bytes;
+      transfer.push(bytes.buffer as ArrayBuffer);
+    } else if (msg.op === 'lines') {
+      const bytes = await linesToPdfBytesCore((msg.lines ?? []) as TypeLine[]);
+      extra.bytes = bytes;
+      transfer.push(bytes.buffer as ArrayBuffer);
+    } else if (msg.op === 'docxpdf') {
+      const bytes = await renderDocxModelToPdf(msg.model as DocxDocumentModel);
+      extra.bytes = bytes;
+      transfer.push(bytes.buffer as ArrayBuffer);
+    } else if (msg.op === 'docxpack') {
+      const bytes = await buildDocxPackage((msg.pagesWords ?? []) as DocxPageWords);
+      extra.bytes = bytes;
+      transfer.push(bytes.buffer as ArrayBuffer);
+    } else if (msg.op === 'epubpack') {
+      const bytes = await buildEpubPackage(msg.paragraphsPerPage ?? [], msg.meta as EpubBookMeta);
       extra.bytes = bytes;
       transfer.push(bytes.buffer as ArrayBuffer);
     } else {

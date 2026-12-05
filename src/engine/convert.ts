@@ -12,10 +12,12 @@
 //  - legacy binary formats (doc/xls/ppt/ps/xps/oxps) have no browser-side
 //    decoder — explicitly unsupported, never faked.
 
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
-import { wrapText } from './geometry';
 import { MAX_IMAGE_BYTES } from './sanitize';
-import { imagesToPdfBytes } from './exportOps';
+// Task 65 (v3.17.0): text typesetting moved to textLayout.ts (pure core —
+// ONE algorithm source, also compiled into the export worker). This module
+// calls the worker-first wrappers; DOM-bound extraction stays here.
+import { imagesToPdfBytes, linesToPdfBytes, renderDocxModelToPdf } from './exportOps';
+import type { TypeLine } from './textLayout';
 import { assertDeclaredSize, assertZipTotal } from './limits';
 
 export class ConvertError extends Error {}
@@ -126,60 +128,11 @@ async function imageFileToPdf(file: File): Promise<Uint8Array> {
 
 // ---------------------------------------------------------------------------
 // text typesetting (txt / md / csv / html→text / rtf→text / office→text)
+// Extraction produces TypeLine[]; the pdf-lib typesetting pass itself lives in
+// textLayout.ts and runs OFF the main thread via exportOps.linesToPdfBytes.
 // ---------------------------------------------------------------------------
 
-interface TypeLine {
-  text: string;
-  font: 'regular' | 'bold' | 'mono';
-  size: number;
-  gapBefore: number;
-  indent?: number;
-}
-
-// ASCII + Latin-1 supplement + the WinAnsi 0x80-0x9F punctuation block
-// (• — – ‘ ’ “ ” … ™ € š œ etc.) + newline. Everything else (control chars,
-// box-drawing, CJK…) becomes '?' — pdf-lib throws on unencodable chars
-// ("WinAnsi cannot encode …"), observed live with docx tab runs.
-const WINANSI_SAFE =
-  /[^\u0020-\u007e\u00a0-\u00ff\u20ac\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u017d\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u017e\u0178\n]/g;
 const BODY_SIZE = 11;
-
-async function linesToPdfBytes(lines: TypeLine[]): Promise<Uint8Array> {
-  const doc = await PDFDocument.create();
-  const helv = await doc.embedFont(StandardFonts.Helvetica);
-  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
-  const mono = await doc.embedFont(StandardFonts.Courier);
-  const PAGE_W = 595.28;
-  const PAGE_H = 841.89;
-  const M = 56;
-  const BOTTOM = M + 6;
-
-  let page = doc.addPage([PAGE_W, PAGE_H]);
-  let y = PAGE_H - M;
-
-  for (const line of lines) {
-    const font = line.font === 'bold' ? bold : line.font === 'mono' ? mono : helv;
-    // \t must become spaces BEFORE measuring: pdf-lib WinAnsi encoding throws
-    // on 0x0009 ("WinAnsi cannot encode \"\t\"") — observed live via docx/xlsx
-    const clean = line.text
-      .replace(/\r/g, '')
-      .replace(/\t/g, '   ')
-      .replace(WINANSI_SAFE, '?');
-    const lh = line.size * 1.45;
-    y -= line.gapBefore;
-    const x = M + (line.indent ?? 0);
-    const width = PAGE_W - 2 * M - (line.indent ?? 0);
-    for (const piece of wrapText(clean, width, (t, fs) => font.widthOfTextAtSize(t, fs), line.size)) {
-      if (y - line.size < BOTTOM) {
-        page = doc.addPage([PAGE_W, PAGE_H]);
-        y = PAGE_H - M;
-      }
-      if (piece) page.drawText(piece, { x, y: y - line.size, size: line.size, font, color: rgb(0.09, 0.1, 0.13) });
-      y -= lh;
-    }
-  }
-  return doc.save({ useObjectStreams: true });
-}
 
 function plainLines(text: string, opts: { mono?: boolean; size?: number } = {}): TypeLine[] {
   const normalized = text.replace(/\r\n?/g, '\n').replace(/\n{4,}/g, '\n\n\n').trimEnd();
@@ -575,9 +528,11 @@ export async function convertFileToPdfBytes(file: File): Promise<ConversionResul
   if (route === 'pdf') throw new ConvertError('PDF files open directly — no conversion needed');
 
   // DOCX gets the full layout renderer (paragraph runs, headings, tables,
-  // images, page setup) — the reference docxToPdfRenderer engine.
+  // images, page setup) — the reference docxToPdfRenderer engine. Task 65:
+  // the PARSE half (JSZip + DOMParser) stays on the main thread; the pdf-lib
+  // RENDER half runs off-thread via the exportOps wrapper ('docxpdf' op).
   if (route === 'docx') {
-    const { parseDocxDocument, renderDocxModelToPdf } = await import('./office/docxToPdf');
+    const { parseDocxDocument } = await import('./office/docxToPdf');
     const model = await parseDocxDocument(await file.arrayBuffer(), file.name);
     const bytes = await renderDocxModelToPdf(model);
     return {

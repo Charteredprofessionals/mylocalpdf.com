@@ -22,6 +22,13 @@ export interface EpubConversionOptions {
   onProgress?: (progress: number, status: string) => void;
 }
 
+/** Book-level metadata for the package builder (plain data across the worker boundary). */
+export interface EpubBookMeta {
+  bookTitle: string;
+  bookAuthor: string;
+  bookLanguage: string;
+}
+
 interface PageParagraphItem {
   str: string;
   // pdf.js text items carry a 6-element transform, NOT a `y` field — baseline
@@ -30,21 +37,24 @@ interface PageParagraphItem {
   transform?: number[];
 }
 
-export async function convertPdfToEpub(
-  pdfDoc: PdfDocumentProxy,
-  pageInfos: Array<{ originalIndex: number; rotation: Rotation; isBlank?: boolean }>,
-  options: EpubConversionOptions = {},
+/**
+ * Assemble the EPUB container from per-page paragraph lists — Task 65
+ * (v3.17.0) worker split: chapter XHTML, toc.ncx, content.opf and the JSZip
+ * archive compression are pure string/zip work and run OFF the main thread
+ * via exportOps.buildEpubPackage ('epubpack' op); this module holds the
+ * identical core (ADR-0010: ONE algorithm source). Input is plain data
+ * (string[][] paragraphs per page) produced by the extraction half, which
+ * must stay on the main thread (pdf.js text layer + canvas OCR).
+ *
+ * Moved verbatim from the former fused convertPdfToEpub: one XHTML chapter
+ * per page (including blank pages → chapter with just the heading),
+ * mimetype stored first, container.xml, stylesheet, toc.ncx + content.opf.
+ */
+export async function buildEpubPackage(
+  paragraphsPerPage: string[][],
+  meta: EpubBookMeta,
 ): Promise<Uint8Array> {
-  const {
-    bookTitle = 'Untitled Book',
-    bookAuthor = 'PdfEditor',
-    bookLanguage = 'en',
-    useOcr = false,
-    ocrLanguage = 'eng',
-    onProgress,
-  } = options;
-
-  const numPages = pageInfos.length;
+  const { bookTitle, bookAuthor, bookLanguage } = meta;
   const zip = new JSZip();
 
   // 1. mimetype — must be the first entry, uncompressed
@@ -63,66 +73,9 @@ export async function convertPdfToEpub(
 
   const chapters: { id: string; title: string; html: string }[] = [];
 
-  for (let n = 0; n < numPages; n++) {
-    const info = pageInfos[n];
+  for (let n = 0; n < paragraphsPerPage.length; n++) {
+    const pageParagraphs = paragraphsPerPage[n] ?? [];
     const pageNum = n + 1;
-    onProgress?.(0.05 + (n / numPages) * 0.8, `Extracting chapter / page ${pageNum} of ${numPages}…`);
-
-    let pageParagraphs: string[] = [];
-
-    if (!info.isBlank) {
-      const page = await pdfDoc.getPage(info.originalIndex + 1);
-      const textContent = await page.getTextContent();
-      const items = textContent.items as unknown as PageParagraphItem[];
-      const digitalText = items.map((it) => it.str || '').join('').trim();
-
-      if (!digitalText || useOcr) {
-        // Scanned page — OCR the rendered raster.
-        const { canvas, scale } = await renderPageToCanvasEl(pdfDoc, info.originalIndex, info.rotation, 1600);
-        const { words } = await performPageOcr(
-          canvas,
-          info.originalIndex,
-          scale,
-          (p, status) => onProgress?.(
-            0.05 + ((n + p) / numPages) * 0.8,
-            `[Page ${pageNum}] ${status}`,
-          ),
-          ocrLanguage,
-        );
-        // Group words into paragraph-ish lines by vertical proximity.
-        let currentLine = '';
-        let currentY = -999;
-        for (const w of words) {
-          if (Math.abs(w.y - currentY) > w.height * 0.8 && currentLine.trim()) {
-            pageParagraphs.push(currentLine.trim());
-            currentLine = w.str;
-            currentY = w.y;
-          } else {
-            currentLine += (currentLine ? ' ' : '') + w.str;
-            currentY = w.y;
-          }
-        }
-        if (currentLine.trim()) pageParagraphs.push(currentLine.trim());
-      } else {
-        // Digital page — group text items into lines by baseline.
-        let currentLineY = -999;
-        let currentLineText = '';
-        for (const it of items) {
-          const str = it.str;
-          if (!str) continue;
-          const y = Math.round(it.transform?.[5] ?? 0);
-          if (Math.abs(y - currentLineY) > 8 && currentLineText.trim()) {
-            pageParagraphs.push(currentLineText.trim());
-            currentLineText = str;
-            currentLineY = y;
-          } else {
-            currentLineText += (currentLineText ? ' ' : '') + str;
-            currentLineY = y;
-          }
-        }
-        if (currentLineText.trim()) pageParagraphs.push(currentLineText.trim());
-      }
-    }
 
     const chapterId = `page_${pageNum}`;
     const chapterTitle = `Page ${pageNum}`;
@@ -226,11 +179,102 @@ p {
 </package>`,
   );
 
-  onProgress?.(0.95, 'Compressing EPUB archive package…');
   const outBytes = await zip.generateAsync({
     type: 'uint8array',
     mimeType: 'application/epub+zip',
   });
+  return outBytes;
+}
+
+export async function convertPdfToEpub(
+  pdfDoc: PdfDocumentProxy,
+  pageInfos: Array<{ originalIndex: number; rotation: Rotation; isBlank?: boolean }>,
+  options: EpubConversionOptions = {},
+): Promise<Uint8Array> {
+  const {
+    bookTitle = 'Untitled Book',
+    bookAuthor = 'PdfEditor',
+    bookLanguage = 'en',
+    useOcr = false,
+    ocrLanguage = 'eng',
+    onProgress,
+  } = options;
+
+  const numPages = pageInfos.length;
+  // Task 65 worker split: the extraction half stays main-thread (pdf.js text
+  // layer + canvas OCR) and collects PLAIN paragraph strings per page; the
+  // container assembly (chapter XHTML + toc + opf + zip compression) runs
+  // off-thread (exportOps.buildEpubPackage, 'epubpack' op) with this module's
+  // core as the identical synchronous fallback.
+  const paragraphsPerPage: string[][] = [];
+
+  for (let n = 0; n < numPages; n++) {
+    const info = pageInfos[n];
+    const pageNum = n + 1;
+    onProgress?.(0.05 + (n / numPages) * 0.8, `Extracting chapter / page ${pageNum} of ${numPages}…`);
+
+    const pageParagraphs: string[] = [];
+
+    if (!info.isBlank) {
+      const page = await pdfDoc.getPage(info.originalIndex + 1);
+      const textContent = await page.getTextContent();
+      const items = textContent.items as unknown as PageParagraphItem[];
+      const digitalText = items.map((it) => it.str || '').join('').trim();
+
+      if (!digitalText || useOcr) {
+        // Scanned page — OCR the rendered raster.
+        const { canvas, scale } = await renderPageToCanvasEl(pdfDoc, info.originalIndex, info.rotation, 1600);
+        const { words } = await performPageOcr(
+          canvas,
+          info.originalIndex,
+          scale,
+          (p, status) => onProgress?.(
+            0.05 + ((n + p) / numPages) * 0.8,
+            `[Page ${pageNum}] ${status}`,
+          ),
+          ocrLanguage,
+        );
+        // Group words into paragraph-ish lines by vertical proximity.
+        let currentLine = '';
+        let currentY = -999;
+        for (const w of words) {
+          if (Math.abs(w.y - currentY) > w.height * 0.8 && currentLine.trim()) {
+            pageParagraphs.push(currentLine.trim());
+            currentLine = w.str;
+            currentY = w.y;
+          } else {
+            currentLine += (currentLine ? ' ' : '') + w.str;
+            currentY = w.y;
+          }
+        }
+        if (currentLine.trim()) pageParagraphs.push(currentLine.trim());
+      } else {
+        // Digital page — group text items into lines by baseline.
+        let currentLineY = -999;
+        let currentLineText = '';
+        for (const it of items) {
+          const str = it.str;
+          if (!str) continue;
+          const y = Math.round(it.transform?.[5] ?? 0);
+          if (Math.abs(y - currentLineY) > 8 && currentLineText.trim()) {
+            pageParagraphs.push(currentLineText.trim());
+            currentLineText = str;
+            currentLineY = y;
+          } else {
+            currentLineText += (currentLineText ? ' ' : '') + str;
+            currentLineY = y;
+          }
+        }
+        if (currentLineText.trim()) pageParagraphs.push(currentLineText.trim());
+      }
+    }
+
+    paragraphsPerPage.push(pageParagraphs);
+  }
+
+  onProgress?.(0.95, 'Compressing EPUB archive package…');
+  const { buildEpubPackage: buildPkg } = await import('../exportOps');
+  const outBytes = await buildPkg(paragraphsPerPage, { bookTitle, bookAuthor, bookLanguage });
   onProgress?.(1, 'EPUB e-book conversion complete');
   await terminateOcrWorker(ocrLanguage);
   return outBytes;
