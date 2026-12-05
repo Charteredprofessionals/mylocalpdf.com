@@ -92,3 +92,8 @@ public/ink-outline-check.pdf
 
 # platform runtime pid files (never track)
 *.pid
+
+# task 62/64 delivery-clipboard artifacts (never track — canonical copies live
+# in docs/ and scripts/; download/ is chat-delivery only)
+/download/*.png
+/download/*.md

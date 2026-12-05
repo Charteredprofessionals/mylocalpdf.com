@@ -2,6 +2,22 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.16.0] — 2026-12-05
+
+### Added/Changed — Task 64: WCAG 2.1 AA accessibility pass (5 findings closed, evidence-gated)
+
+- **Request**: "DOES USER INTERFACE IS WCAG-compliant?" — a full source audit answered "mostly, not certifiably"; fixing the 5 flagged AA gaps was approved ("proceed"). Baseline v3.15.0.
+- **Audit tooling first**: `scripts/audit_contrast.py` computes WCAG 1.4.3 ratios for every token/surface pair the UI actually renders (35 pairs across the 5 themes, incl. skip-link and worst-surface pairs) and asserts the shipped token values in `design-tokens.css` — a permanent contrast regression gate, values must be edited together with the CSS.
+- **1.4.4 Resize Text**: `layout.tsx` dropped `maximumScale: 1` — pinch-zoom is no longer blocked on mobile/tablet.
+- **1.4.3 Contrast**: 8 token values brightened/darkened to ≥ 4.5:1 on EVERY surface they render on (page bg, panel, panel-2, elevated) — dark `--text-faint` #64748b→#8292aa, light `--text-faint` #8c9bad→#5f6f86, light `--accent` #0284c7→#0369a1 (links were 4.10:1; accent-button text 4.10→5.93:1), sepia `--text-muted` #8a7358→#6e5a41, sepia `--text-faint` #a8927a→#78634b, nordic `--text-muted` #9aa5b6→#aab4c2, nordic `--text-faint` #6f7b8f→#a6afbd, oled `--text-faint` #5c5c5c→#828282. Result: **0 of 35 pairs below 4.5:1** (was 10 of 28). Visual hierarchy preserved (faint ≤ muted per theme; nordic solved toward the text hue — its gray family hits a luminance wall on `--elevated`).
+- **1.1.1 Non-text Content**: the bare raster `<canvas>` (PageCanvas) now carries `role="img"` + a page-numbered `aria-label` pointing keyboard/SR users at the toolbars/properties panel.
+- **2.1.1 Keyboard**: images→PDF card removal was pointer-only (`<div onClick title="Click to remove">`) — now `role="button"` + `tabIndex` + Enter/Space + per-card `aria-label`, hint text updated. Thumbnail cards and recent-file rows (both `role="button"`) now honor Space as well as Enter per the ARIA button pattern.
+- **2.4.1 Bypass Blocks**: skip links added to both shells — editor (`Skip to document` → `#pdf-canvas-main`, the viewport `<main>` is now `tabIndex={-1}` focusable) and SeoShell content pages (`Skip to content` → `#seo-main`). Styled `.skip-link` (visually hidden until keyboard focus).
+- **2.3.x Motion**: global `@media (prefers-reduced-motion: reduce)` block collapses all decorative animation/transition durations to 0.01ms (not 0 — transition/animationend events must keep firing so JS cannot hang).
+- **Verification**: tsc 0; eslint clean; audit script PASS (0/35 below AA-normal); `verify.sh --quick` PASS (219/219 vendored + both worker drift checks); `e2e_task13_ocr_engines.sh` 17/17; `e2e_flex_sidebar_convert.sh` PASS=39/FAIL=3 — byte-identical to the PRE-CHANGE baseline run (stash → run → pop proof: same 3 pre-existing convert-menu checks, zero Task-64 regressions); build:static + `verify_csp_headers` PASS.
+- **Docs**: README v3.16.0; testing.md gate table (+audit script row); this entry; worklog Task 64.
+- **Session note**: local git HEAD was found pre-Task-59 (recycle rollback — working tree carried Tasks 59–63 uncommitted); Task 64 commits the full current tree so local history and the GitHub delivery line up again.
+
 ## [3.15.0] — 2026-12-04
 
 ### Fixed — Task 63: Bug-Hunt C5 close-out — deskew inverse mapping for the OCR word boxes (bug-hunt ledger 28/28)

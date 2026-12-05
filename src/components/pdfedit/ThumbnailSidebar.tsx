@@ -185,7 +185,13 @@ export function ThumbnailSidebar() {
       }}
       role="button"
       tabIndex={0}
-      onKeyDown={(e) => e.key === 'Enter' && store.setCurrentPage(i)}
+      onKeyDown={(e) => {
+        // button pattern: Enter AND Space both activate (WCAG 2.1.1)
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          store.setCurrentPage(i);
+        }
+      }}
       aria-label={`Page ${i + 1} of ${pages.length}`}
     >
       <Thumb pdfDoc={pdfDoc} page={page} />

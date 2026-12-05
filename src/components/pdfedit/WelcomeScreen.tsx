@@ -197,7 +197,13 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
               role="button"
               tabIndex={0}
               onClick={onPickFile}
-              onKeyDown={(e) => e.key === 'Enter' && onPickFile()}
+              onKeyDown={(e) => {
+                // button pattern: Enter AND Space both activate (WCAG 2.1.1)
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onPickFile();
+                }
+              }}
               title="Browsers cannot reopen files by path — click to locate it again"
             >
               <FileText size={16} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />

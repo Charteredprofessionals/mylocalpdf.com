@@ -9,6 +9,8 @@ import type { ReactNode } from 'react';
 export function SeoShell({ children }: { children: ReactNode }) {
   return (
     <div className="seo-page">
+      {/* WCAG 2.4.1 Bypass Blocks — skip the small header nav. */}
+      <a className="skip-link" href="#seo-main">Skip to content</a>
       <header className="seo-header">
         <Link href="/" className="seo-brand">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -26,7 +28,7 @@ export function SeoShell({ children }: { children: ReactNode }) {
         </Link>
       </header>
 
-      <main className="seo-main">{children}</main>
+      <main id="seo-main" className="seo-main">{children}</main>
 
       <footer className="seo-footer">
         <Link href="/help">Help</Link>

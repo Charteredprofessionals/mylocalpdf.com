@@ -1932,6 +1932,44 @@ kbd {
   white-space: nowrap;
   border: 0;
 }
+
+/* ---------- Task 64: WCAG 2.4.1 skip link ---------- */
+/* Visually hidden until keyboard-focused: first Tab from the URL bar
+   reveals it; Enter jumps to #pdf-canvas-main / #seo-main. */
+.skip-link {
+  position: fixed;
+  left: 10px;
+  top: -60px;
+  z-index: 4000;
+  background: var(--accent, #38bdf8);
+  color: var(--accent-text, #082032);
+  padding: 9px 16px;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 13px;
+  text-decoration: none;
+  box-shadow: var(--shadow-2, 0 8px 30px rgba(0, 0, 0, 0.5));
+  transition: top 0.12s ease;
+}
+.skip-link:focus {
+  top: 10px;
+}
+
+/* ---------- Task 64: WCAG 2.3.x — honor prefers-reduced-motion ---------- */
+/* Collapses every decorative animation/transition (modal pop, toast slide,
+   sidebar slide, spinner, hover transitions) when the OS asks for reduced
+   motion. Keeps durations at 0.01ms instead of 0 so transition/animationend
+   events still fire (JS relying on them cannot hang). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
 .att-drawer {
   position: fixed;
   top: 0;

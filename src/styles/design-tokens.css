@@ -11,7 +11,9 @@ body.theme-dark {
   --elevated: #1e293b;
   --text: #e2e8f0;
   --text-muted: #8fa1bb;
-  --text-faint: #64748b;
+  /* WCAG 1.4.3: was #64748b (3.56–3.75:1 on dark surfaces); AA needs 4.5:1
+     for normal-size meta text. scripts/audit_contrast.py proves every pair. */
+  --text-faint: #8292aa;
   --border: #2b3a55;
   --border-strong: #3b4d6b;
   --accent: #38bdf8;
@@ -43,10 +45,13 @@ body.theme-light {
   --elevated: #ffffff;
   --text: #16233b;
   --text-muted: #5b6b82;
-  --text-faint: #8c9bad;
+  /* WCAG 1.4.3: was #8c9bad (2.52–2.84:1). */
+  --text-faint: #5f6f86;
   --border: #d8e0ea;
   --border-strong: #b9c6d6;
-  --accent: #0284c7;
+  /* WCAG 1.4.3: was #0284c7 (4.10:1 as link text on white / white accent-button
+     text on it); #0369a1 gives 5.93:1 and 5.28:1 on page bg. */
+  --accent: #0369a1;
   --accent-strong: #0369a1;
   --accent-text: #ffffff;
   --accent-soft: rgba(2, 132, 199, 0.1);
@@ -74,8 +79,10 @@ body.theme-sepia {
   --panel-2: #f4ebd5;
   --elevated: #fffaf0;
   --text: #4f3d2a;
-  --text-muted: #8a7358;
-  --text-faint: #a8927a;
+  /* WCAG 1.4.3: was #8a7358 (3.65:1 on sepia surfaces). */
+  --text-muted: #6e5a41;
+  /* WCAG 1.4.3: was #a8927a (2.69:1 on panels). */
+  --text-faint: #78634b;
   --border: #ddcba8;
   --border-strong: #c9b28a;
   --accent: #b45309;
@@ -106,8 +113,11 @@ body.theme-nordic {
   --panel-2: #333b49;
   --elevated: #3b4252;
   --text: #e5e9f0;
-  --text-muted: #9aa5b6;
-  --text-faint: #6f7b8f;
+  /* WCAG 1.4.3: was #9aa5b6 (4.1:1 on --elevated); kept brighter than
+     --text-faint per visual hierarchy. */
+  --text-muted: #aab4c2;
+  /* WCAG 1.4.3: was #6f7b8f (3.05:1 on panels). */
+  --text-faint: #a6afbd;
   --border: #3f4a5c;
   --border-strong: #4c586c;
   --accent: #88c0d0;
@@ -139,7 +149,8 @@ body.theme-oled {
   --elevated: #161616;
   --text: #ededed;
   --text-muted: #8f8f8f;
-  --text-faint: #5c5c5c;
+  /* WCAG 1.4.3: was #5c5c5c (2.96–3.33:1 on OLED surfaces). */
+  --text-faint: #828282;
   --border: #222222;
   --border-strong: #303030;
   --accent: #22d3ee;

@@ -341,7 +341,12 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
 
   return (
     <div className="page-wrap" ref={holderRef} data-page={sequenceIndex}>
-      <canvas ref={canvasRef} style={{ width: cssW, height: cssH }} />
+      <canvas
+        ref={canvasRef}
+        role="img"
+        aria-label={`Page ${sequenceIndex + 1} of the document — rasterized preview; edit with the toolbars or the properties panel`}
+        style={{ width: cssW, height: cssH }}
+      />
       {cropShown && cropShadeOverlay(cropShown, zoom, cssW, cssH)}
       <div
         ref={overlayRef}

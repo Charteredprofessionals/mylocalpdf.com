@@ -424,6 +424,9 @@ export function PdfEditorApp() {
           <WelcomeScreen onPickFile={() => fileInputRef.current?.click()} />
         ) : (
           <>
+            {/* WCAG 2.4.1 Bypass Blocks — jump straight from the URL bar into
+                the document viewport; target main is tabIndex=-1 (Viewport). */}
+            <a className="skip-link" href="#pdf-canvas-main">Skip to document</a>
             <header className="app-header">
               <div className="header-brand">PdfEditor</div>
               <FileNameLabel />

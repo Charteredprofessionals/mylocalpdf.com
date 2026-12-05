@@ -169,7 +169,12 @@ export function Viewport() {
   if (!docLoaded) return null;
 
   return (
-    <main className="viewport-scroll-area pe-scroll" aria-label="Document viewport">
+    <main
+      id="pdf-canvas-main"
+      tabIndex={-1}
+      className="viewport-scroll-area pe-scroll"
+      aria-label="Document viewport"
+    >
       <PageBar />
       {pages[currentPageIndex]?.isBlank && activeSection === 'edit' && (
         <div className="scanned-disclaimer-banner">

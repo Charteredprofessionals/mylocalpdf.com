@@ -508,12 +508,28 @@ export function ImageToPdfModal() {
       </button>
       <div className="reorg-grid">
         {images.map((img, i) => (
-          <div key={i} className="reorg-card" style={{ cursor: 'pointer' }} onClick={() => setImages((prev) => prev.filter((_, j) => j !== i))} title="Click to remove">
+          <div
+            key={i}
+            className="reorg-card"
+            style={{ cursor: 'pointer' }}
+            role="button"
+            tabIndex={0}
+            aria-label={`Remove image ${i + 1}: ${img.name}`}
+            onClick={() => setImages((prev) => prev.filter((_, j) => j !== i))}
+            onKeyDown={(e) => {
+              // WCAG 2.1.1 — removal was pointer-only before Task 64
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setImages((prev) => prev.filter((_, j) => j !== i));
+              }
+            }}
+            title="Remove this image"
+          >
             <img src={img.dataUrl} alt={img.name} style={{ width: '100%', display: 'block', maxHeight: 140, objectFit: 'cover' }} />
           </div>
         ))}
       </div>
-      <p className="hint">Each image becomes one page sized to the image. Click an image to remove it.</p>
+      <p className="hint">Each image becomes one page sized to the image. Click an image to remove it — or focus it with Tab and press Enter.</p>
     </Modal>
   );
 }
