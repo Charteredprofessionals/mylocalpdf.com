@@ -2,20 +2,30 @@
 
 // WelcomeScreen — Stage 1 of the workflow. Spec: docs/WORKFLOW.md
 // Open PDF (picker + drag-drop), Create Blank, Image→PDF, Recent files (LRU 10).
+// Task 66: Quick Tools expanded to 12 cards with a strict NO-REPEATS policy —
+// the hero owns Open / Create Blank / Image → PDF, so the grid never repeats
+// them; within the grid each card is one distinct capability (Split covers
+// extract — 'extract' is the same modal family, not a separate card).
 
 import { useRef, useState } from 'react';
 import Link from 'next/link';
 import {
+  ArrowDownUp,
+  ClipboardCheck,
   Combine,
   FileDown,
   FileOutput,
   FilePlus2,
   FileText,
   FolderOpen,
+  Hash,
   Image as ImageIcon,
+  ListOrdered,
   Lock,
+  PenTool,
   Scissors,
   Stamp,
+  Type,
   X,
 } from 'lucide-react';
 import { useAppStore, store } from '@/state/store';
@@ -107,58 +117,76 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
         </div>
       </div>
 
-      {/* Quick tools — one-click jumps mirroring the editor's tool sections.
-          Headless tools (Image → PDF, Merge) open their modal directly;
-          document tools pick a PDF and land in the editor with the tool modal
-          already open. Everything stays local — no uploads, per ADR-0001. */}
+      {/* Quick tools — one-click jumps into the editor's tool set (Task 66:
+          12 cards, each a distinct capability). NO-REPEATS policy: actions the
+          hero buttons already own (Open, Create Blank, Image → PDF) never get
+          a card, and no two cards share a modal ('extract' renders the same
+          split/extract modal as 'split', so Split is the single entry).
+          Headless tools (Merge) open their modal directly; document tools pick
+          a PDF and land in the editor with the tool modal already open.
+          Everything stays local — no uploads, per ADR-0001. */}
       <div className="quick-tools-section">
         <h4>Quick tools</h4>
         <div className="welcome-cards quick-tools">
-          <button className="welcome-card" onClick={() => store.openModal('imagetopdf')}>
-            <span className="icon"><ImageIcon size={20} /></span>
-            <b>Image → PDF</b>
-            <span>PNG / JPG → PDF</span>
-          </button>
           <button className="welcome-card" onClick={() => store.openModal('quickmerge')}>
             <span className="icon"><Combine size={20} /></span>
             <b>Merge PDFs</b>
             <span>2+ files → one</span>
-          </button>
-          <button className="welcome-card" onClick={() => pickFor('compress')}>
-            <span className="icon"><FileDown size={20} /></span>
-            <b>Compress</b>
-            <span>Shrink file size</span>
           </button>
           <button className="welcome-card" onClick={() => pickFor('split')}>
             <span className="icon"><Scissors size={20} /></span>
             <b>Split PDF</b>
             <span>Extract page ranges</span>
           </button>
-          <button className="welcome-card" onClick={() => pickFor('protect')}>
-            <span className="icon"><Lock size={20} /></span>
-            <b>Protect PDF</b>
-            <span>Password + encrypt</span>
+          <button className="welcome-card" onClick={() => pickFor('reorganizer')}>
+            <span className="icon"><ArrowDownUp size={20} /></span>
+            <b>Organize Pages</b>
+            <span>Drag to reorder</span>
+          </button>
+          <button className="welcome-card" onClick={() => pickFor('compress')}>
+            <span className="icon"><FileDown size={20} /></span>
+            <b>Compress</b>
+            <span>Shrink file size</span>
+          </button>
+          <button className="welcome-card" onClick={() => pickFor('textextract')}>
+            <span className="icon"><Type size={20} /></span>
+            <b>Extract Text</b>
+            <span>Copy text from pages</span>
           </button>
           <button className="welcome-card" onClick={() => pickFor('extractimages')}>
             <span className="icon"><FileOutput size={20} /></span>
             <b>PDF → Images</b>
             <span>Export embedded images</span>
           </button>
+          <button className="welcome-card" onClick={() => pickFor('headerfooter')}>
+            <span className="icon"><Hash size={20} /></span>
+            <b>Header &amp; Footer</b>
+            <span>Page numbers &amp; text</span>
+          </button>
+          <button className="welcome-card" onClick={() => pickFor('bates')}>
+            <span className="icon"><ListOrdered size={20} /></span>
+            <b>Bates Numbers</b>
+            <span>Sequential legal stamps</span>
+          </button>
           <button className="welcome-card" onClick={() => pickFor('watermark')}>
             <span className="icon"><Stamp size={20} /></span>
             <b>Watermark</b>
             <span>Stamp every page</span>
           </button>
-          <button
-            className="welcome-card"
-            onClick={() => {
-              logAction('create-blank');
-              void store.createBlank();
-            }}
-          >
-            <span className="icon"><FilePlus2 size={20} /></span>
-            <b>Create Blank</b>
-            <span>New empty document</span>
+          <button className="welcome-card" onClick={() => pickFor('signature')}>
+            <span className="icon"><PenTool size={20} /></span>
+            <b>Signature</b>
+            <span>Draw, type or upload</span>
+          </button>
+          <button className="welcome-card" onClick={() => pickFor('protect')}>
+            <span className="icon"><Lock size={20} /></span>
+            <b>Protect PDF</b>
+            <span>Password + encrypt</span>
+          </button>
+          <button className="welcome-card" onClick={() => pickFor('preflight')}>
+            <span className="icon"><ClipboardCheck size={20} /></span>
+            <b>Check PDF/A</b>
+            <span>Archival preflight</span>
           </button>
         </div>
       </div>

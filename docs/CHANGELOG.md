@@ -2,6 +2,16 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.18.0] — 2026-12-05
+
+### Added/Changed — Task 66: Quick Tools grid expanded to 12 tools with a strict no-repeats policy
+
+- **Request**: "EXPAND QUICK TOOLS LIKE Organize pages AND SO ON AND MAKE SURE NOT TO REPEAT QUICK TOOLS BUTTON." Baseline v3.17.0. Zero new dependencies (ADR-0001); no store/engine changes — every new card maps to an existing, previously shipped modal.
+- **No-repeats audit first**: the v3.13.0 grid carried two cards duplicating hero actions ("Image → PDF" and "Create Blank" both sit in the dropzone directly above the grid), and the ModalId union contains `'extract'` — which renders the same "Split / extract pages" modal family as `'split'` (ExtractPagesModal and SplitModal share one user-facing purpose), so a naive "add everything" pass would have minted THREE repeat buttons. The policy is now explicit in the component header + enforced by e2e: the hero owns Open / Create Blank / Image → PDF; no card repeats a hero action; no two cards share a modal.
+- **Grid: 8 → 12 cards** — removed the 2 hero duplicates; kept Merge PDFs, Split PDF, Compress, PDF → Images, Watermark, Protect PDF; ADDED **Organize Pages** (`reorganizer`, drag-to-reorder), **Extract Text** (`textextract`), **Header & Footer** (`headerfooter`, page numbers), **Bates Numbers** (`bates`), **Signature** (`signature`, draw/type/upload), **Check PDF/A** (`preflight`). The six new tools are document-bound quick tools riding the existing `openFileThen → pendingModal` flow (pick a PDF → land in the editor with the tool modal already open); headless Merge opens its modal directly. Every card is a real `<button>` (WCAG 2.1.1 button pattern from Task 64); layout is the unchanged 4-column flex grid — 3 rows × 4.
+- **Verification**: tsc 0; eslint clean; NEW `scripts/e2e_task66_quicktools.sh` **14/14** — grid count + label uniqueness, hero-vs-grid dedup assertion, headless path (Merge card → quickmerge dialog), the FULL real card flow for Organize Pages (click card → shared picker input fired → DataTransfer synthetic file pick → editor loads with the "Organize pages" dialog — proves the `pickFor` local-state wiring end-to-end, not just `openFileThen`), all six new modals open document-bound via `openFileThen`, zero page errors; `verify.sh --quick` PASS (219/219 vendored + both worker drift checks); `e2e_task13_ocr_engines.sh` 17/17; `e2e_flex_sidebar_convert.sh` PASS=39/FAIL=3 (byte-identical pre-existing baseline, zero regressions); build:static + CSP verify PASS. Evidence: `download/screenshots/quick-tools-12.png`.
+- **Docs**: README v3.18.0; testing.md +1 gate row; this entry; worklog Task 66.
+
 ## [3.17.0] — 2026-12-05
 
 ### Added/Changed — Task 65: streaming export for ≥100 MB documents + office conversions moved off the main thread
