@@ -26,7 +26,7 @@ import {
   type EditorPrefs,
 } from '@/engine/storage';
 import { invalidateImageAnalysis } from '@/engine/imageReplaceShared';
-import { loadDocument, type PdfDocumentProxy } from '@/engine/pdfRenderer';
+import { destroyPdfDoc, loadDocument, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import type {
   ThemeName,
   ToolType,
@@ -78,20 +78,31 @@ let loadSourceAttachmentsHook: ((bytes: Uint8Array) => void) | null = null;
 
 /** Reload the persisted document (pdfDoc is not serializable) after hydration. */
 async function rehydrateDocument(): Promise<void> {
+  // M-08: a stashed signature-gate op belongs to a specific document moment —
+  // a session restore must never inherit one (defensive: nothing can open a
+  // document before hydration, but the reset is the same at every swap site).
+  clearPendingAttachmentOp();
   const s = getState();
   if (!s.fileBytes || s.pages.length === 0 || s.pdfDoc) return;
   try {
     const { pdfDoc } = await loadDocument(s.fileBytes);
     if (getState().pdfDoc) return; // user opened another file meanwhile
     const restoredPages: PageInfo[] = s.pages.map((p, i) => ({ ...p, index: i }));
-    const restoredAnnotations = normalizeAnnotations(s.annotations);
+    // M-10: page context is known here — normalizeAnnotations clamps every
+    // restored annotation's pageIndex into [0, restoredPages.length-1].
+    const restoredAnnotations = normalizeAnnotations(s.annotations, restoredPages.length);
     setHistory(new HistoryManager({ annotations: restoredAnnotations, pages: restoredPages }));
     set({
       fileName: s.fileName || 'document.pdf',
       pdfDoc,
       pages: restoredPages,
       annotations: restoredAnnotations,
-      currentPageIndex: Math.min(s.currentPageIndex, restoredPages.length - 1),
+      // M-06-class clamp: Math.min alone trusted a persisted negative index;
+      // a non-finite one (IDB clones NaN verbatim) must fall back to 0 too.
+      currentPageIndex: Math.max(
+        0,
+        Math.min(restoredPages.length - 1, Number.isFinite(s.currentPageIndex) ? s.currentPageIndex : 0),
+      ),
       docLoaded: true,
       activeSection: 'view',
       recovery: null,
@@ -258,6 +269,7 @@ const base = {
     invalidateImageAnalysis(); // Task 26: drop any cached XObject analysis for the previous file
     clearPendingAttachmentOp(); // Task 56: a stashed signature-gate op must never leak across documents
     const { pdfDoc, pages } = await loadDocument(bytes, undefined, password);
+    const prevDoc = getState().pdfDoc;
     setHistory(new HistoryManager({ annotations: [], pages }));
     set({
       fileName,
@@ -295,6 +307,10 @@ const base = {
     // (parse must not delay first render; identity-guarded against doc switch;
     // hook is bound after the attachment action group exists — see its comment)
     loadSourceAttachmentsHook?.(bytes);
+    // M-04: the previous document's pdf.js proxy is unreferenced now — tear
+    // down its worker and parsed data AFTER the swap (in-flight renders on it
+    // reject; the render hook's cancel/epoch handling discards them).
+    destroyPdfDoc(prevDoc);
     toastNow(`Opened ${fileName}`);
     // Quick-tools flow: a WelcomeScreen card picked this file to jump straight
     // into a tool — open the promised modal now that the document is loaded.

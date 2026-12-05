@@ -38,6 +38,11 @@ import {
   type PDFStream,
 } from 'pdf-lib';
 import { logAction } from './audit';
+// S-03 — shared decompression ceilings: EmbeddedFile streams used to inflate
+// through a raw DecompressionStream with NO output cap (zip-bomb class DoS on
+// every open, since loadSourceAttachments runs automatically). Same helpers
+// redact.ts/convert.ts use.
+import { DecompressionLimitError, assertActualSize, inflateWithCeiling } from './limits';
 
 /** Attachment records as held in the store (spec contract fields + payload). */
 export interface AttachmentRecord {
@@ -179,14 +184,16 @@ function collectTreeEntries(
 }
 
 /** Extract the EmbeddedFile stream payload for a Filespec dict. FlateDecode
- * streams are decompressed HERE (DecompressionStream is available in every
- * modern browser and in Bun) so exported streams are always honest raw bytes
- * with an exact /Params /Size. Exotic filters (LZW, RunLength, DCT…) are kept
- * encoded: the payload round-trips byte-identical with its /Filter re-written.
- * Returns null when the stream is missing/unreadable. */
+ * streams are decompressed HERE (under the shared decompression ceiling — S-03)
+ * so exported streams are always honest raw bytes with an exact /Params /Size.
+ * Exotic filters (LZW, RunLength, DCT…) are kept encoded: the payload
+ * round-trips byte-identical with its /Filter re-written. `name` is only used
+ * for the audit row when a stream is refused (size cap / decompression bomb).
+ * Returns null when the stream is missing/unreadable — never throws. */
 async function streamInfoOf(
   doc: PDFDocument,
   filespec: PDFDict,
+  name: string,
 ): Promise<{ bytes: Uint8Array; filter: string | null } | null> {
   const ef = resolve(doc, filespec.get(PDFName.of('EF')));
   if (!(ef instanceof PDFDict)) return null;
@@ -195,11 +202,11 @@ async function streamInfoOf(
   let contents: Uint8Array | null = null;
   let dict: PDFDict | null = null;
   if (stream instanceof PDFRawStream) {
-    contents = stream.contents.slice();
+    contents = stream.contents;
     dict = stream.dict;
   } else if (stream && typeof (stream as PDFStream).getContents === 'function') {
     try {
-      contents = (stream as PDFStream).getContents().slice();
+      contents = (stream as PDFStream).getContents();
     } catch {
       contents = null;
     }
@@ -207,6 +214,16 @@ async function streamInfoOf(
     if (d instanceof PDFDict) dict = d;
   }
   if (!contents) return null;
+
+  // S-03 — cap the raw stream BEFORE any copy/parse: a hostile /Length (or a
+  // lying Flate stream) must be treated as unreadable, not materialized.
+  // MAX_ATTACHMENT_BYTES is the honest ceiling — anything larger can neither
+  // be persisted into the session nor re-embedded at export.
+  if (contents.length > MAX_ATTACHMENT_BYTES) {
+    logAction('attachment-stream-refused', name, `raw stream ${contents.length} B > ${MAX_ATTACHMENT_BYTES} B cap`);
+    return null;
+  }
+  contents = contents.slice();
 
   // Single /Filter /FlateDecode (no DecodeParms) → inflate. Every other
   // filter shape is preserved verbatim via the returned filter name.
@@ -224,7 +241,15 @@ async function streamInfoOf(
       try {
         const inflated = await inflateZlibBytes(contents);
         if (inflated) return { bytes: inflated, filter: null };
-      } catch {
+      } catch (error) {
+        // S-03: a decompression BOMB is treated as unreadable (the existing
+        // empty-bytes drop path — record stays visible, dropped at export) and
+        // never thrown out of open. Corrupt (non-bomb) payloads keep the
+        // encoded bytes + filter, matching the pre-ceiling behavior.
+        if (error instanceof DecompressionLimitError) {
+          logAction('attachment-stream-refused', name, 'decompression ceiling exceeded');
+          return null;
+        }
         /* fall through — keep encoded bytes + filter */
       }
     }
@@ -233,14 +258,19 @@ async function streamInfoOf(
   return { bytes: contents, filter: null };
 }
 
-/** Inflate a zlib-wrapped (RFC1950) FlateDecode payload via the platform
- * DecompressionStream. Null when unsupported/unavailable. */
+/** Inflate a zlib-wrapped (RFC1950) FlateDecode payload through the shared
+ * streaming ceiling (limits.ts — inflateWithCeiling caps the RUNNING output,
+ * so a lying header cannot materialize the bomb; the ceiling is the per-file
+ * attachment cap, since the result is persisted into IndexedDB next to
+ * fileBytes). Null when the platform lacks DecompressionStream; a ceiling
+ * breach throws DecompressionLimitError for streamInfoOf to map to the
+ * unreadable-record path. */
 async function inflateZlibBytes(data: Uint8Array): Promise<Uint8Array | null> {
-  if (typeof DecompressionStream === 'undefined') return null;
-  const ds = new DecompressionStream('deflate');
-  const stream = new Blob([data as unknown as BlobPart]).stream().pipeThrough(ds);
-  const buf = await new Response(stream).arrayBuffer();
-  return new Uint8Array(buf);
+  const inflated = await inflateWithCeiling(data, MAX_ATTACHMENT_BYTES);
+  if (!inflated) return null; // no DecompressionStream on this engine
+  // Belt-and-braces post-decode cap (same pattern as redact.ts's decode path).
+  assertActualSize('embedded file stream', inflated.length, MAX_ATTACHMENT_BYTES);
+  return inflated;
 }
 
 /* ------------------------------------------------------------------ */
@@ -287,7 +317,7 @@ export async function parseSourceAttachments(doc: PDFDocument): Promise<SourceAt
     const uf = textOf(resolve(doc, filespec.get(PDFName.of('UF'))));
     const name = uf ?? f ?? entry.key;
     if (!name) continue;
-    const streamInfo = await streamInfoOf(doc, filespec);
+    const streamInfo = await streamInfoOf(doc, filespec, name);
     const bytes = streamInfo?.bytes ?? null;
     const desc = textOf(resolve(doc, filespec.get(PDFName.of('Desc'))));
     const efDict = resolve(doc, filespec.get(PDFName.of('EF')));

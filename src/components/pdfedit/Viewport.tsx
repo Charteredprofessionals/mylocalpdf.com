@@ -48,7 +48,9 @@ function PageBar() {
       <button className="tool-btn" onClick={store.zoomOut} aria-label="Zoom out">
         <Minus size={15} />
       </button>
-      <span className="zoom-value">{Math.round(zoom * 100)}%</span>
+      {/* Canonical zoom display (no-repeat mandate — the View-toolbar copy was
+          removed); polite-live so zoom announcements survive that removal. */}
+      <span className="zoom-value" aria-live="polite">{Math.round(zoom * 100)}%</span>
       <button className="tool-btn" onClick={store.zoomIn} aria-label="Zoom in">
         <Plus size={15} />
       </button>
@@ -116,7 +118,10 @@ function ContinuousScroller() {
       const inView = rect.top >= crect.top && rect.bottom <= crect.bottom;
       if (!inView) {
         suppressDuringProgrammaticScroll();
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        // U-11 — honor prefers-reduced-motion: 'smooth' scrolling is motion
+        // that can trigger discomfort; jump instantly when reduced is set.
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        el.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
       }
       lastScrolled.current = currentPageIndex;
     }

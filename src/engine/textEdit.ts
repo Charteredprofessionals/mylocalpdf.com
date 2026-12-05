@@ -588,11 +588,20 @@ async function imageOps(): Promise<Set<number>> {
  * paints at least one raster image. Result is memoized per document+page.
  */
 const SCAN_TEXT_CHARS = 20;
-const scanCache = new Map<PdfDocumentProxy, Set<number>>();
+// Bug-Hunt C13b — the cache used to be a plain Map keyed by the pdf.js
+// document proxy and was never cleared: every document swap leaked the old
+// document's scanned-page sets for the whole session. A WeakMap ties each
+// entry's lifetime to the proxy object itself — the GC reclaims it with the
+// swapped-out document. (No epoch/document-swap hook exists in this file.)
+const scanCache = new WeakMap<PdfDocumentProxy, Set<number>>();
 
 export async function isPageScanned(pdfDoc: PdfDocumentProxy, originalIndex: number): Promise<boolean> {
-  const cached = scanCache.get(pdfDoc);
-  if (cached?.has(originalIndex)) return true;
+  let cached = scanCache.get(pdfDoc);
+  if (!cached) {
+    cached = new Set<number>();
+    scanCache.set(pdfDoc, cached);
+  }
+  if (cached.has(originalIndex)) return true;
   const page = await pdfDoc.getPage(originalIndex + 1);
   const content = await page.getTextContent();
   let chars = 0;
@@ -605,8 +614,7 @@ export async function isPageScanned(pdfDoc: PdfDocumentProxy, originalIndex: num
     const imgOps = await imageOps();
     for (const fn of ops.fnArray) {
       if (imgOps.has(fn)) {
-        if (cached) cached.add(originalIndex);
-        else scanCache.set(pdfDoc, new Set([originalIndex]));
+        cached.add(originalIndex);
         return true;
       }
     }

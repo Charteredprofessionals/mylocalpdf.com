@@ -10,6 +10,15 @@ import { store } from '@/state/store';
 import { formatExportFileName, triggerAutoDownload } from '@/engine/storage';
 import { logAction } from '@/engine/audit';
 import { OCR_LANGS } from '@/engine/ocrLangs';
+// Bug-Hunt 2026-12-05 (X-01): TYPE-ONLY imports (erased at build time — keep
+// the Task 62 laziness discipline) for the exported-document gate below.
+import type { LoadedDocument } from '@/engine/pdfRenderer';
+import type { PageInfo } from '@/state/types';
+import type { RasterizeOptions } from '@/engine/rasterize';
+import type { AttachmentRecord } from '@/engine/attachments';
+
+// Re-exported for consumers of the exported-state gate (modals, debugHook).
+export type { LoadedDocument };
 
 /**
  * Commit any open in-place text editor BEFORE the store snapshot for an
@@ -74,17 +83,24 @@ export async function savePdfNow(): Promise<void> {
 export async function exportPagesToImages(format: 'png' | 'jpeg' = 'png'): Promise<void> {
   const s = store.getSnapshot();
   if (!s.docLoaded || !s.pdfDoc) return;
-  const task = { id: `img-${Date.now()}`, label: `Exporting ${format.toUpperCase()} images`, progress: 0, startedAt: Date.now() };
-  store.setBackgroundTask(task);
+  let fresh: LoadedDocument | null = null;
   try {
+    // X-01 follow-up: render the images from the EXPORTED (redacted, edited)
+    // document — the live doc carries no annotation covers (redaction/whiteout
+    // boxes are painted only at export time), so live rasters would ship
+    // unredacted pixels and omit the user's markups entirely. Fail-closed:
+    // an export failure aborts the zip, never falls back to live rasters.
+    fresh = await loadExportedDoc('Preparing secure export…');
+    const task = { id: `img-${Date.now()}`, label: `Exporting ${format.toUpperCase()} images`, progress: 0, startedAt: Date.now() };
+    store.setBackgroundTask(task);
     const { default: JSZip } = await import('jszip');
     const { renderPageToDataUrl, clampScale } = await import('@/engine/pdfRenderer');
     const zip = new JSZip();
     const base = s.fileName.replace(/\.pdf$/i, '') || 'page';
     const ext = format === 'png' ? 'png' : 'jpg';
-    for (let i = 0; i < s.pages.length; i++) {
-      const page = s.pages[i];
-      const source = page.isBlank ? -1 : page.originalIndex;
+    const infos = exportedPageInfos(fresh, s.pages);
+    for (let i = 0; i < infos.length; i++) {
+      const page = infos[i];
       const eff = page.rotation === 90 || page.rotation === 270 ? { w: page.height, h: page.width } : { w: page.width, h: page.height };
       // Bug-Hunt A6 — clamp the 2× render target to the browser canvas limits
       // (8192/side, 32 MP): poster/CAD pages used to silently export BLANK.
@@ -101,10 +117,8 @@ export async function exportPagesToImages(format: 'png' | 'jpeg' = 'png'): Promi
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
-      if (source < 0) {
-        // blank page stays a white canvas
-      } else {
-        const dataUrl = await renderPageToDataUrl(s.pdfDoc, source, page.rotation, pxW);
+      if (!page.isBlank) {
+        const dataUrl = await renderPageToDataUrl(fresh.pdfDoc, page.originalIndex, page.rotation, pxW);
         const img = new Image();
         await new Promise<void>((resolve, reject) => {
           img.onload = () => resolve();
@@ -115,15 +129,22 @@ export async function exportPagesToImages(format: 'png' | 'jpeg' = 'png'): Promi
       }
       const out = canvas.toDataURL(format === 'png' ? 'image/png' : 'image/jpeg', 0.9);
       zip.file(`${base}-page-${String(i + 1).padStart(3, '0')}.${ext}`, out.split(',')[1], { base64: true });
-      store.updateBackgroundTaskProgress(task.id, (i + 1) / s.pages.length);
+      store.updateBackgroundTaskProgress(task.id, (i + 1) / infos.length);
     }
     const blob = await zip.generateAsync({ type: 'blob' });
     triggerAutoDownload(`${base}-${ext}-images.zip`, blob, 'application/zip');
     store.toast(`Pages exported as ${format.toUpperCase()} (zip)`);
-    logAction('export-images', base, `${s.pages.length} pages ${ext}`);
+    logAction('export-images', base, `${infos.length} pages ${ext}`);
   } catch (error) {
     store.toast(`Image export failed: ${error instanceof Error ? error.message : 'unknown'}`);
   } finally {
+    if (fresh) {
+      try {
+        await fresh.pdfDoc.loadingTask.destroy();
+      } catch {
+        // destroy best-effort
+      }
+    }
     store.setBackgroundTask(null);
   }
 }
@@ -131,13 +152,17 @@ export async function exportPagesToImages(format: 'png' | 'jpeg' = 'png'): Promi
 export async function extractAllTextToTxt(): Promise<void> {
   const s = store.getSnapshot();
   if (!s.pdfDoc) return;
+  let fresh: LoadedDocument | null = null;
   try {
+    // X-01 follow-up: extract the EXPORTED (redacted, edited) document, never
+    // the live one — redacted text still lives in the live content streams.
+    fresh = await loadExportedDoc('Preparing secure export…');
     const { extractPageText } = await import('@/engine/pdfRenderer');
+    const infos = exportedPageInfos(fresh, s.pages);
     const parts: string[] = [];
-    for (let i = 0; i < s.pages.length; i++) {
-      const source = s.pages[i].isBlank ? -1 : s.pages[i].originalIndex;
+    for (let i = 0; i < infos.length; i++) {
       parts.push(`----- Page ${i + 1} -----\n`);
-      if (source >= 0) parts.push(await extractPageText(s.pdfDoc, source));
+      if (!infos[i].isBlank) parts.push(await extractPageText(fresh.pdfDoc, infos[i].originalIndex));
       parts.push('\n\n');
     }
     const base = s.fileName.replace(/\.pdf$/i, '') || 'document';
@@ -146,16 +171,25 @@ export async function extractAllTextToTxt(): Promise<void> {
     logAction('extract-text', base);
   } catch {
     store.toast('Text extraction failed');
+  } finally {
+    if (fresh) {
+      try {
+        await fresh.pdfDoc.loadingTask.destroy();
+      } catch {
+        // destroy best-effort
+      }
+    }
   }
 }
 
-async function collectPageText(): Promise<string[]> {
-  const s = store.getSnapshot();
+async function collectPageText(
+  pdfDoc: NonNullable<ReturnType<typeof store.getSnapshot>['pdfDoc']>,
+  pageInfos: Array<{ originalIndex: number; isBlank?: boolean }>,
+): Promise<string[]> {
   const { extractPageText } = await import('@/engine/pdfRenderer');
   const out: string[] = [];
-  for (let i = 0; i < s.pages.length; i++) {
-    const source = s.pages[i].isBlank ? -1 : s.pages[i].originalIndex;
-    out.push(source >= 0 ? await extractPageText(s.pdfDoc!, source) : '');
+  for (const info of pageInfos) {
+    out.push(info.isBlank ? '' : await extractPageText(pdfDoc, info.originalIndex));
   }
   return out;
 }
@@ -164,8 +198,11 @@ async function collectPageText(): Promise<string[]> {
 export async function extractToMarkdown(): Promise<void> {
   const s = store.getSnapshot();
   if (!s.pdfDoc) return;
+  let fresh: LoadedDocument | null = null;
   try {
-    const texts = await collectPageText();
+    // X-01 follow-up: read the EXPORTED (redacted, edited) state — see extractAllTextToTxt.
+    fresh = await loadExportedDoc('Preparing secure export…');
+    const texts = await collectPageText(fresh.pdfDoc, exportedPageInfos(fresh, s.pages));
     const title = s.fileName.replace(/\.pdf$/i, '') || 'Document';
     const parts: string[] = [`# ${title}\n`];
     texts.forEach((t, i) => {
@@ -177,6 +214,14 @@ export async function extractToMarkdown(): Promise<void> {
     logAction('export-markdown', base);
   } catch {
     store.toast('Markdown export failed');
+  } finally {
+    if (fresh) {
+      try {
+        await fresh.pdfDoc.loadingTask.destroy();
+      } catch {
+        // destroy best-effort
+      }
+    }
   }
 }
 
@@ -196,8 +241,11 @@ function rtfEscape(s: string): string {
 export async function extractToRtf(): Promise<void> {
   const s = store.getSnapshot();
   if (!s.pdfDoc) return;
+  let fresh: LoadedDocument | null = null;
   try {
-    const texts = await collectPageText();
+    // X-01 follow-up: read the EXPORTED (redacted, edited) state — see extractAllTextToTxt.
+    fresh = await loadExportedDoc('Preparing secure export…');
+    const texts = await collectPageText(fresh.pdfDoc, exportedPageInfos(fresh, s.pages));
     const body: string[] = [];
     texts.forEach((t, i) => {
       const escaped = rtfEscape(t).replace(/\n/g, '\\par\n');
@@ -210,6 +258,14 @@ export async function extractToRtf(): Promise<void> {
     logAction('export-rtf', base);
   } catch {
     store.toast('RTF export failed');
+  } finally {
+    if (fresh) {
+      try {
+        await fresh.pdfDoc.loadingTask.destroy();
+      } catch {
+        // destroy best-effort
+      }
+    }
   }
 }
 
@@ -218,6 +274,17 @@ export async function extractToRtf(): Promise<void> {
  * unencrypted PDF and downloads it. Rasterize-based: pdf.js decrypts for
  * rendering, so the rebuilt copy has no password but no text layer either.
  * Honest labeling in the toolbar hint.
+ *
+ * X-01 follow-up: deliberately NOT routed through getExportedStateBytes.
+ * Its only caller is Protect → "Download a copy without a password", whose
+ * whole purpose is decrypting the ORIGINAL — pdf-lib cannot decrypt
+ * (exportModifiedPdf fails loudly on encrypted sources via the exporter's
+ * assertNotEncrypted guard), so the pdf.js-decrypted view IS the required
+ * input and no exported state exists for an encrypted document (protect.ts
+ * even directs users here first). Residual risk, coordinator aware: the
+ * button is not gated on encryption, so on an UNENCRYPTED, redacted document
+ * the rasterized copy omits covers/markups — gating belongs in
+ * ProtectToolbar (outside this file's scope).
  */
 export async function rebuildDecryptedCopy(): Promise<void> {
   const s = store.getSnapshot();
@@ -242,12 +309,147 @@ export const EXPORT_TOOLBAR_IDS = ['save', 'images', 'text'] as const;
 
 /* ------------------- office conversion (reference engines) ------------------- */
 
-function pageInfosOf(s: ReturnType<typeof store.getSnapshot>) {
-  return s.pages.map((p) => ({
-    originalIndex: p.originalIndex,
-    rotation: p.rotation,
-    isBlank: p.isBlank,
+/**
+ * Bug-Hunt 2026-12-05 (X-01, P0): true redaction (applyTrueRedaction) runs
+ * ONLY inside exportModifiedPdf, so every derived-format export (office
+ * conversion, searchable OCR) MUST start from the EXPORTED document — the
+ * live s.pdfDoc / raw source bytes still carry redacted-but-extractable text
+ * and pages deleted afterwards. Fail-closed by design: if the export pass
+ * fails, the error propagates and the caller aborts — a failed conversion is
+ * correct, a leaked (unredacted) one is not. NEVER fall back to raw bytes.
+ *
+ * Runs under its own background task so the user sees the "Preparing secure
+ * export…" phase before the caller's "Converting…" phase.
+ */
+export async function getExportedStateBytes(label: string): Promise<Uint8Array> {
+  const task = { id: `secure-export-${Date.now()}`, label, progress: -1, startedAt: Date.now() };
+  store.setBackgroundTask(task);
+  try {
+    // Mirrors savePdfNow: commit any open text editor BEFORE the snapshot,
+    // then run the IDENTICAL export pipeline. exportModifiedPdf resolves the
+    // pendingBurn variant internally — the return is always the final bytes.
+    flushActiveTextEditor();
+    const s = store.getSnapshot();
+    const { exportModifiedPdf } = await import('@/engine/exportOps');
+    return await exportModifiedPdf({
+      fileName: s.fileName,
+      sourceBytes: s.fileBytes,
+      pages: s.pages,
+      annotations: s.annotations,
+      bates: s.bates ?? undefined,
+      watermark: s.watermark ?? undefined,
+      headerFooter: s.headerFooter ?? undefined,
+      flattenForms: s.flattenForms,
+      flattenAnnotations: s.flattenAnnotations,
+      imageReplacements: s.imageReplacements,
+      attachments: s.attachments,
+      attachmentsOpenOnLaunch: s.attachmentsOpenOnLaunch,
+      burnDpi: s.prefs.burnDpi,
+      burnJpegQuality: s.prefs.burnJpegQuality,
+    });
+  } catch (error) {
+    throw new Error(
+      `secure export failed: ${error instanceof Error ? error.message : 'unknown'}`,
+    );
+  } finally {
+    store.setBackgroundTask(null);
+  }
+}
+
+/**
+ * X-01 follow-up: shared front half of every derived-format flow — the
+ * exported (redacted, edited) bytes, then a temporary pdf.js document over
+ * them. Callers own the teardown (loadingTask.destroy(), see convertToDocx).
+ * Flows that also need the bytes themselves (searchable-OCR burn) call
+ * getExportedStateBytes directly instead.
+ */
+export async function loadExportedDoc(label: string): Promise<LoadedDocument> {
+  const exported = await getExportedStateBytes(label);
+  const { loadDocument } = await import('@/engine/pdfRenderer');
+  return await loadDocument(exported);
+}
+
+/**
+ * Bug-Hunt 2026-12-05 (X-01): page infos for a derived-format run over the
+ * EXPORTED document. The export rebuild iterates pages[] in store order, so
+ * store pages and exported pages correspond 1:1 by position — the blank flag
+ * carries over (blank export pages are real white pages, which loadDocument
+ * reports as non-blank; keeping the flag skips them exactly as before instead
+ * of pointlessly auto-OCRing them). Returns FULL PageInfo copies (searchable
+ * OCR needs width/height/viewX/viewY for origin-correct placement); shared by
+ * the converters, the text-dump flows, TextExtractModal and the debug hooks.
+ */
+export function exportedPageInfos(fresh: LoadedDocument, pages: PageInfo[]): PageInfo[] {
+  return fresh.pages.map((p, i) => ({
+    ...p,
+    isBlank: pages[i]?.isBlank ?? false,
   }));
+}
+
+/**
+ * X-01 follow-up: rasterize the EXPORTED (redacted, edited) state for the
+ * Compress image-PDF presets. rasterizeToPdfBytes renders whatever doc the
+ * caller hands it, and the live doc carries no annotation covers (redaction
+ * boxes are painted only at export time), so live rasters would ship
+ * unredacted pixels and omit the user's markups entirely. Fail-closed: an
+ * export failure throws — including for encrypted sources, which the exporter
+ * refuses (assertNotEncrypted); the intentional live-doc exception for that
+ * case is the Unlock rebuild (see rebuildDecryptedCopy). The temporary pdf.js
+ * document is torn down internally.
+ *
+ * NOTE: the sole rasterize-preset caller is CompressModal in
+ * AdvancedModals.tsx (it keeps a live-doc carve-out for ENCRYPTED sources,
+ * which the exporter refuses — same reasoning as rebuildDecryptedCopy).
+ */
+export async function rasterizeExportedState(
+  pages: PageInfo[],
+  options: RasterizeOptions,
+  attachments?: AttachmentRecord[],
+  attachmentsOpenOnLaunch?: boolean,
+): Promise<Uint8Array> {
+  const fresh = await loadExportedDoc('Preparing secure export…');
+  try {
+    const { rasterizeToPdfBytes } = await import('@/engine/rasterize');
+    let bytes = await rasterizeToPdfBytes(fresh.pdfDoc, exportedPageInfos(fresh, pages), options);
+    // The raster rebuild creates a fresh document (covers, markups and
+    // redaction baked in) but, like every copyPages-style rebuild, it drops
+    // the /Names tree — re-embed the session's document-level attachments so
+    // the compress presets don't silently lose them (same discipline as the
+    // text-edit burn finisher). Fail-open: an unreadable record is dropped
+    // with an audit row, never fails the compression.
+    if (attachments && attachments.length > 0) {
+      try {
+        const { PDFDocument } = await import('pdf-lib');
+        const out = await PDFDocument.load(bytes, { ignoreEncryption: true });
+        const { applyAttachmentsToDoc, setLastAttachmentApply } = await import('@/engine/attachments');
+        const attStats = applyAttachmentsToDoc(out, attachments, attachmentsOpenOnLaunch ?? false);
+        setLastAttachmentApply(attStats);
+        if (attStats.embedded > 0 || attStats.dropped > 0) {
+          logAction(
+            'attachment-apply',
+            store.getSnapshot().fileName,
+            `embedded:${attStats.embedded} dropped:${attStats.dropped}${attachmentsOpenOnLaunch ? ' openOnLaunch' : ''}`,
+          );
+        }
+        bytes = await out.save({ useObjectStreams: true });
+      } catch (attachError) {
+        const { setLastAttachmentApply } = await import('@/engine/attachments');
+        setLastAttachmentApply({ embedded: 0, dropped: attachments.length, openOnLaunch: false });
+        logAction(
+          'attachment-apply-failed',
+          store.getSnapshot().fileName,
+          attachError instanceof Error ? attachError.message : String(attachError),
+        );
+      }
+    }
+    return bytes;
+  } finally {
+    try {
+      await fresh.pdfDoc.loadingTask.destroy();
+    } catch {
+      // destroy best-effort
+    }
+  }
 }
 
 /**
@@ -283,20 +485,26 @@ function ocrLangLabel(code: string): string {
 export async function convertToDocx(): Promise<void> {
   const s = store.getSnapshot();
   if (!s.pdfDoc || !s.docLoaded) return;
-  const task = { id: `docx-${Date.now()}`, label: 'Converting to Word (.docx)', progress: 0, startedAt: Date.now() };
-  store.setBackgroundTask(task);
+  let fresh: LoadedDocument | null = null;
   try {
-    const infos = pageInfosOf(s);
-    const scanned = await countTextlessPages(s.pdfDoc, infos);
+    // X-01: convert the EXPORTED (redacted, edited) document, never the live one.
+    fresh = await loadExportedDoc('Preparing secure export…');
+    const task = { id: `docx-${Date.now()}`, label: 'Converting to Word (.docx)', progress: 0, startedAt: Date.now() };
+    store.setBackgroundTask(task);
+    const infos = exportedPageInfos(fresh, s.pages);
+    const scanned = await countTextlessPages(fresh.pdfDoc, infos);
     if (scanned > 0) {
       store.toast(`Scanned document detected — auto-OCRing ${scanned} page${scanned === 1 ? '' : 's'} (${ocrLangLabel(s.ocrLanguage)}) before converting`);
       logAction('convert-autocr', s.fileName, `${scanned} textless page(s), lang ${s.ocrLanguage}`);
     }
     const { convertPdfToDocx } = await import('@/engine/office/pdfToDocx');
-    const bytes = await convertPdfToDocx(s.pdfDoc, infos, {
+    const bytes = await convertPdfToDocx(fresh.pdfDoc, infos, {
       ocrLanguage: s.ocrLanguage,
+      // U-12 (Bug-Hunt 2026-12-05): ONE progress write per tick — the
+      // full-task form matches the EPUB path; pairing it with
+      // updateBackgroundTaskProgress doubled the store churn (and the
+      // re-render cost it amplifies) on every tick.
       onProgress: (p, status) => {
-        store.updateBackgroundTaskProgress(task.id, p);
         store.setBackgroundTask({ ...task, progress: p, label: `Word: ${status}` });
       },
     });
@@ -308,6 +516,18 @@ export async function convertToDocx(): Promise<void> {
     store.toast(`Word conversion failed: ${error instanceof Error ? error.message : 'unknown'}`);
     logAction('convert-docx-error', s.fileName, error instanceof Error ? error.message : String(error));
   } finally {
+    // Release the temporary pdf.js document. pdfRenderer exposes no destroy
+    // helper yet (gap reported) — loadingTask.destroy() is the typed public
+    // teardown for the doc (PDFDocumentProxy.destroy is absent from the
+    // pdfjs-dist 6 typings). Failure to release must never fail a finished
+    // conversion.
+    if (fresh) {
+      try {
+        await fresh.pdfDoc.loadingTask.destroy();
+      } catch {
+        // destroy best-effort
+      }
+    }
     store.setBackgroundTask(null);
   }
 }
@@ -316,17 +536,20 @@ export async function convertToDocx(): Promise<void> {
 export async function convertToEpub(): Promise<void> {
   const s = store.getSnapshot();
   if (!s.pdfDoc || !s.docLoaded) return;
-  const task = { id: `epub-${Date.now()}`, label: 'Converting to EPUB', progress: 0, startedAt: Date.now() };
-  store.setBackgroundTask(task);
+  let fresh: LoadedDocument | null = null;
   try {
-    const infos = pageInfosOf(s);
-    const scanned = await countTextlessPages(s.pdfDoc, infos);
+    // X-01: convert the EXPORTED (redacted, edited) document, never the live one.
+    fresh = await loadExportedDoc('Preparing secure export…');
+    const task = { id: `epub-${Date.now()}`, label: 'Converting to EPUB', progress: 0, startedAt: Date.now() };
+    store.setBackgroundTask(task);
+    const infos = exportedPageInfos(fresh, s.pages);
+    const scanned = await countTextlessPages(fresh.pdfDoc, infos);
     if (scanned > 0) {
       store.toast(`Scanned document detected — auto-OCRing ${scanned} page${scanned === 1 ? '' : 's'} (${ocrLangLabel(s.ocrLanguage)}) before converting`);
       logAction('convert-autocr', s.fileName, `${scanned} textless page(s), lang ${s.ocrLanguage}`);
     }
     const { convertPdfToEpub } = await import('@/engine/office/pdfToEpub');
-    const bytes = await convertPdfToEpub(s.pdfDoc, infos, {
+    const bytes = await convertPdfToEpub(fresh.pdfDoc, infos, {
       bookTitle: s.fileName.replace(/\.pdf$/i, '') || 'Untitled Book',
       ocrLanguage: s.ocrLanguage,
       onProgress: (p, status) => {
@@ -341,23 +564,41 @@ export async function convertToEpub(): Promise<void> {
     store.toast(`EPUB conversion failed: ${error instanceof Error ? error.message : 'unknown'}`);
     logAction('convert-epub-error', s.fileName, error instanceof Error ? error.message : String(error));
   } finally {
+    // Release the temporary pdf.js document (see convertToDocx).
+    if (fresh) {
+      try {
+        await fresh.pdfDoc.loadingTask.destroy();
+      } catch {
+        // destroy best-effort
+      }
+    }
     store.setBackgroundTask(null);
   }
 }
 
-/** PDF/A-1b archival preflight — runs in-place, reports via toast. */
+/** PDF/A-1b archival preflight — exported-state verdict, reports via toast. */
 export async function checkPdfACompliance(): Promise<void> {
   const s = store.getSnapshot();
   if (!s.fileBytes || !s.docLoaded) return;
-  const task = { id: `preflight-${Date.now()}`, label: 'Running PDF/A preflight', progress: -1, startedAt: Date.now() };
-  store.setBackgroundTask(task);
+  // Launch context: when the check starts from INSIDE the preflight modal
+  // (U-02 auto-run / manual re-run), completion must not force the modal back
+  // open if the user closed it mid-check. Toolbar launches (no modal open at
+  // launch) keep the open-on-completion behavior.
+  const launchedFromModal = store.getSnapshot().modal === 'preflight';
   try {
+    // Preflight the EXPORTED (redacted, edited) state — the verdict must
+    // reflect what the user will actually download, not the raw original
+    // (X-01 follow-up).
+    const exported = await getExportedStateBytes('Preparing secure export…');
+    const task = { id: `preflight-${Date.now()}`, label: 'Running PDF/A preflight', progress: -1, startedAt: Date.now() };
+    store.setBackgroundTask(task);
     const { runPdfAPreflight } = await import('@/engine/office/preflight');
-    const report = await runPdfAPreflight(s.fileBytes);
+    const report = await runPdfAPreflight(exported);
     store.setBackgroundTask(null);
-    store.openModal('preflight');
-    // report handed to the modal via store.linkTargetId-free channel:
+    // report handed to the modal via store.linkTargetId-free channel (set
+    // BEFORE opening so the first render always sees it):
     (window as unknown as Record<string, unknown>).__pdfeditPreflight = report;
+    if (!launchedFromModal) store.openModal('preflight');
     logAction('preflight-pdfa', s.fileName, report.isPdfA1bCompliant ? 'compliant' : `issues: ${report.issues.length}`);
   } catch (error) {
     store.setBackgroundTask(null);

@@ -6,10 +6,10 @@
 // hover ring, replaced embedded images). Per-type bodies live in the sibling
 // view modules. Extracted verbatim from PageCanvas.tsx (behavior-identical).
 
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { sanitizeLinkUrl } from '@/engine/sanitize';
 import { store } from '@/state/store';
-import type { AnyAnnotation } from '@/state/types';
+import { STAMP_PRESET_MAP, type AnyAnnotation } from '@/state/types';
 import { selBbox, type AnnotationCtx } from './shared';
 import { cornerHandles } from './handles';
 import { shapeView } from './ShapeShapes';
@@ -74,6 +74,44 @@ export function replacedImageOverlays(
   ));
 }
 
+/**
+ * Accessible name for a keyboard-focusable annotation wrapper (U-06, WCAG
+ * 2.1.1): derived from the annotation type plus its text/identity payload.
+ */
+function annotationAriaLabel(ann: AnyAnnotation): string {
+  switch (ann.type) {
+    case 'text':
+      return ann.text ? `Text annotation: ${ann.text}` : 'Text annotation';
+    case 'sticky':
+      return ann.text ? `Sticky note: ${ann.text}` : 'Sticky note';
+    case 'callout':
+      return ann.text ? `Callout: ${ann.text}` : 'Callout';
+    case 'image':
+      return 'Image annotation';
+    case 'signature':
+      return 'Signature';
+    case 'stamp':
+      return `Stamp: ${STAMP_PRESET_MAP[ann.preset].label}`;
+    case 'link':
+      return `Link annotation: ${ann.url}`;
+    case 'formfield':
+      return `Form field (${ann.fieldType}): ${ann.name}`;
+    case 'draw':
+      return ann.tool === 'highlight' ? 'Highlighter stroke' : 'Pen stroke';
+    case 'eraser':
+      return 'Content-eraser stroke';
+    case 'whiteout':
+      return ann.redact ? 'Redaction box' : 'Whiteout cover';
+    case 'markup':
+      return `Markup bar (${ann.style})`;
+    case 'shape':
+      return `Shape: ${ann.shape}`;
+  }
+}
+
+/** Pure visual marks — described, not buttons (U-06 role guidance). */
+const PURE_MARK_TYPES = new Set(['draw', 'eraser', 'whiteout', 'markup', 'shape']);
+
 export function renderAnnotation(ann: AnyAnnotation, idx: number, ctx: AnnotationCtx): ReactNode {
   const { zoom, activeTool, selectedAnnotationId, coverTool, handlers } = ctx;
   const selected = ann.id === selectedAnnotationId;
@@ -117,11 +155,36 @@ export function renderAnnotation(ann: AnyAnnotation, idx: number, ctx: Annotatio
     inner = stickyView(ann, ctx);
   }
 
+  // U-06 (WCAG 2.1.1) — annotations were pointer-only. The wrapper is now
+  // keyboard-selectable while the Select tool is active (matching when
+  // pointer selection is possible): Tab reaches it, Enter/Space selects and
+  // opens the properties panel exactly like a pointer click, Escape
+  // deselects. Arrow-nudge and Delete/Backspace deliberately stay in
+  // PdfEditorApp's global handler (it already covers any selected annotation
+  // and skips inputs — a second handler here would double-apply).
+  const keyboardProps = interactive
+    ? {
+        role: PURE_MARK_TYPES.has(ann.type) ? ('img' as const) : ('button' as const),
+        tabIndex: 0,
+        'aria-label': annotationAriaLabel(ann),
+        onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => {
+          // button pattern: Enter AND Space both activate (WCAG 2.1.1)
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            store.select(ann.id);
+          } else if (e.key === 'Escape' && selected) {
+            store.select(null);
+          }
+        },
+      }
+    : {};
+
   return (
     <div
       key={ann.id}
       className={`ann ${interactive ? 'selectable' : ''} ${selected ? 'selected' : ''}`}
       style={common}
+      {...keyboardProps}
       onPointerDown={(e) => handlers.beginMove(e, ann)}
       onPointerMove={handlers.onMovePointerMove}
       onPointerUp={handlers.endMove}
@@ -134,7 +197,10 @@ export function renderAnnotation(ann: AnyAnnotation, idx: number, ctx: Annotatio
           const u = sanitizeLinkUrl(ann.url);
           if (u) window.open(u, '_blank', 'noopener');
         }
-        if (ann.type === 'formfield') store.openModal('link', ann.id);
+        // U-03 — a form field has no URL: the Link modal used to open here,
+        // its Save wrote a stray url prop and its Delete removed the FIELD.
+        // Route to the same properties path a pointer selection uses instead.
+        if (ann.type === 'formfield') store.select(ann.id);
       }}
     >
       {inner}

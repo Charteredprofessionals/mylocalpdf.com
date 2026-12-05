@@ -181,6 +181,12 @@ export function PdfEditorApp() {
         store.select(null);
         return;
       }
+      // U-04 — a modal owns the keyboard: its shell consumes Escape (document-
+      // level listener in modals/Modal.tsx), and every other shortcut must
+      // ignore keys pressed "through" the open dialog. Backspace used to
+      // delete the selected annotation BEHIND e.g. the ScannedNotice focus.
+      // The non-modal path below (typing guard, Ctrl+O/S, …) is unchanged.
+      if (modal) return;
       if (mod && e.key.toLowerCase() === 'o') {
         e.preventDefault();
         fileInputRef.current?.click();

@@ -62,7 +62,15 @@ export function InkToolbar() {
   const colors = isHl ? HIGHLIGHT_COLORS : PEN_COLORS;
   const sizes = isHl ? HIGHLIGHT_SIZES : isEraser ? ERASER_SIZES : PEN_SIZES;
   const currentColor = isHl ? defaults.highlightColor : defaults.drawingColor;
-  const currentSize = isEraser ? defaults.eraserSize : isHl ? 14 : defaults.drawingStrokeWidth;
+  // U-05 — the size control must reflect and change the REAL stroke width.
+  // The highlighter used to lie with a pinned 14; it draws with
+  // defaults.drawingStrokeWidth clamped to ≥10 by the engine (useInkTools),
+  // so show the clamped value — pen shows the state directly.
+  const currentSize = isEraser
+    ? defaults.eraserSize
+    : isHl
+      ? Math.max(10, defaults.drawingStrokeWidth)
+      : defaults.drawingStrokeWidth;
 
   return (
     <div className="ink-toolbar" data-testid="ink-toolbar" role="toolbar" aria-label="Ink tools">

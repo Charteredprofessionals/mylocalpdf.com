@@ -30,6 +30,12 @@ import { getPdfJs, renderPageToDataUrl, renderPageToImageData } from './pdfRende
 import { grayToBitPack, otsuThresholdFirstMax, rgbaToGray } from './imageOpsCore';
 import { bwPackInWorker, isImageOpsWorkerAvailable, rgbaToGrayInWorker } from './imageOpsClient';
 import { ensureFontFileLength1, resolveBurnDpi, resolveBurnQuality } from './pdfExporter';
+// X-02 — the burn finisher re-applies the session attachments the core could
+// not (its pendingBurn return precedes the core's attachment block).
+import { applyAttachmentsToDoc, setLastAttachmentApply, type AttachmentRecord } from './attachments';
+// S-01/S-02 — reachability GC before the finisher's final save (the copyPages
+// rebuild drops the intermediate's orphans, this sweep is cheap insurance).
+import { gcOrphansWithAudit } from './reachabilityGc';
 import type { PageInfo } from '@/state/types';
 
 export type RasterizeColorMode = 'color' | 'gray' | 'bw';
@@ -190,6 +196,14 @@ export async function rasterizeToPdfBytes(
  * Same contract as the pre-Task-62 inline pass: throws on canvas/render failure
  * and CALLERS MUST FAIL-OPEN (exportOps falls back to the vector intermediate),
  * because the burn is a WYSIWYG enhancement, never a correctness gate.
+ *
+ * X-02 (v3.17.0): the copyPages rebuild inside burnTextEditedPages drops the
+ * /Names tree AGAIN (same as the core rebuild), so the session's document
+ * attachments must be re-applied HERE — the core returns pendingBurn BEFORE
+ * its own attachment block. `attachments`/`attachmentsOpenOnLaunch` mirror
+ * ExportInput verbatim (exportOps.ts plumbs them in); fail-open like every
+ * other step: an unreadable record is dropped with an audit row, the export
+ * continues. S-01/S-02: a reachability GC sweeps any orphans before the save.
  */
 export async function finishExportWithBurn(
   intermediate: Uint8Array,
@@ -198,12 +212,47 @@ export async function finishExportWithBurn(
   fileName: string,
   dpiOption?: number,
   qualityOption?: number,
+  attachments?: AttachmentRecord[],
+  attachmentsOpenOnLaunch?: boolean,
 ): Promise<Uint8Array> {
   const dpi = resolveBurnDpi(dpiOption);
   const jpegQuality = resolveBurnQuality(qualityOption);
   // pdf-lib cannot mutate a serialized copy directly — reload the intermediate.
   const doc = await PDFDocument.load(intermediate, { ignoreEncryption: true });
   const burned = await burnTextEditedPages(doc, intermediate, pages, editedPages, fileName, dpi, jpegQuality);
+
+  // X-02 — re-apply the session attachments to the rebuilt document (the
+  // rebuild's copyPages dropped the /Names tree again). Mirrors the core's
+  // TASK 56 block one-to-one: same fail-open, same stats hook, same audit row.
+  if (attachments) {
+    try {
+      const attStats = applyAttachmentsToDoc(
+        burned,
+        attachments,
+        attachmentsOpenOnLaunch ?? false,
+      );
+      setLastAttachmentApply(attStats);
+      if (attStats.embedded > 0 || attStats.dropped > 0) {
+        logAction(
+          'attachment-apply',
+          fileName,
+          `embedded:${attStats.embedded} dropped:${attStats.dropped}${attStats.openOnLaunch ? ' openOnLaunch' : ''}`,
+        );
+      }
+    } catch (attachError) {
+      setLastAttachmentApply({ embedded: 0, dropped: attachments.length, openOnLaunch: false });
+      logAction(
+        'attachment-apply-failed',
+        fileName,
+        attachError instanceof Error ? attachError.message : String(attachError),
+      );
+    }
+  }
+
+  // S-01/S-02 — sweep unreachable objects before the final serialize (the
+  // rebuild copies only reachable subtrees, so this is cheap insurance that
+  // also covers anything the attachment apply itself orphaned). Fail-open.
+  gcOrphansWithAudit(burned, fileName, 'burn-finish');
   await ensureFontFileLength1(burned); // Acrobat: FontFile2 needs /Length1
   return burned.save({ useObjectStreams: true });
 }

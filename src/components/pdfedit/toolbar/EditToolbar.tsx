@@ -7,7 +7,6 @@ import {
   CheckSquare,
   Circle,
   Cloud,
-  Copy,
   Crop,
   FileImage,
   LayoutPanelTop,
@@ -20,7 +19,6 @@ import {
   Square,
   Stamp,
   TrendingUp,
-  Trash2,
   Type,
 } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
@@ -38,7 +36,7 @@ const SHAPES: Array<{ id: ShapeType; label: string; icon: React.ReactNode }> = [
 ];
 
 export function EditToolbar({ onPickImage }: ToolbarProps) {
-  const { activeTool, defaults, selectedAnnotationId } = useAppStore();
+  const { activeTool, defaults } = useAppStore();
   return (
     <div className="toolbar" role="toolbar" aria-label="Edit tools">
       <div className="toolbar-group">
@@ -207,16 +205,8 @@ export function EditToolbar({ onPickImage }: ToolbarProps) {
           ))}
         </select>
       </div>
-      {selectedAnnotationId && (
-        <div className="toolbar-group">
-          <button className="tool-btn" onClick={() => store.duplicateAnnotation(selectedAnnotationId)}>
-            <Copy size={14} /> Duplicate
-          </button>
-          <button className="tool-btn" onClick={() => store.deleteAnnotation(selectedAnnotationId)}>
-            <Trash2 size={14} /> Delete
-          </button>
-        </div>
-      )}
+      {/* No-repeat mandate (audit duplicate #5): annotation Duplicate/Delete
+          live ONLY in the properties panel (+ the Ctrl+D / Del shortcuts). */}
     </div>
   );
 }

@@ -21,6 +21,18 @@ export function Modal({
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
 
+  // U-01 — every parent passes a fresh inline onClose (Modals subscribes to the
+  // whole store), so an effect keyed on [onClose] re-ran on EVERY store write
+  // while a modal was open: cleanup refocused the opener and the body re-ran
+  // the first-field grab ("type one digit, click again to type the next").
+  // The opener is captured once on mount, focus is restored ONLY on unmount,
+  // and onClose is read through a latest-ref so the effect runs exactly once
+  // per modal lifetime.
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
   useEffect(() => {
     const card = cardRef.current;
     if (!card) return;
@@ -37,45 +49,59 @@ export function Modal({
         ),
       ).filter((el) => !el.hasAttribute('disabled') && el.offsetParent !== null);
     // Initial focus: prefer a text-entry control, and never steal focus that
-    // already lives inside the card. Task 40: the old unconditional focus()
-    // re-ran whenever [onClose] changed — every modal passes an inline
-    // onClose, i.e. a fresh identity on EVERY parent render, so one keystroke
-    // in any controlled input re-ran this effect and yanked focus out of the
-    // field ("type one digit, click again to type the next"). The guard makes
-    // re-runs no-ops while the user types; focus lost to DOM removal (mode
-    // switches) is still recovered into the dialog.
-    const list = focusables();
-    const entry = list.find(
-      (el) =>
-        el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA',
-    );
-    if (!card.contains(document.activeElement)) (entry ?? list[0])?.focus();
+    // already lives inside the card (autoFocus inputs). Runs ONCE on open —
+    // the U-01 ref discipline above keeps store writes from re-running it.
+    if (!card.contains(document.activeElement)) {
+      const list = focusables();
+      const entry = list.find(
+        (el) =>
+          el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA',
+      );
+      (entry ?? list[0])?.focus();
+    }
+    // Key handling lives at DOCUMENT level (U-10): Escape must still close
+    // after focus falls to <body>, and the Tab trap doubles as the recovery
+    // path when focus is lost to a removed element (mode switches) — a plain
+    // card-level listener goes deaf in both cases.
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
+        return;
       }
-      if (e.key === 'Tab') {
-        const list = focusables();
-        if (!list.length) return;
-        const firstEl = list[0];
-        const lastEl = list[list.length - 1];
-        if (e.shiftKey && document.activeElement === firstEl) {
-          e.preventDefault();
-          lastEl.focus();
-        } else if (!e.shiftKey && document.activeElement === lastEl) {
-          e.preventDefault();
-          firstEl.focus();
-        }
+      if (e.key !== 'Tab') return;
+      const list = focusables();
+      if (!list.length) return;
+      const ae = document.activeElement;
+      if (!(ae instanceof HTMLElement) || !card.contains(ae)) {
+        // focus fell outside the dialog (removed field, opener, <body>) —
+        // bring it back in before trapping
+        e.preventDefault();
+        const entry = list.find(
+          (el) =>
+            el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA',
+        );
+        (entry ?? list[0])?.focus();
+        return;
+      }
+      const firstEl = list[0];
+      const lastEl = list[list.length - 1];
+      if (e.shiftKey && ae === firstEl) {
+        e.preventDefault();
+        lastEl.focus();
+      } else if (!e.shiftKey && ae === lastEl) {
+        e.preventDefault();
+        firstEl.focus();
       }
     };
-    card.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey);
     return () => {
-      card.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey);
       document.body.style.overflow = prevOverflow;
       opener?.focus();
     };
-  }, [onClose]);
+    // Runs once per mount; onClose is consumed through onCloseRef (U-01).
+  }, []);
 
   return (
     <div

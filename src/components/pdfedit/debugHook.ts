@@ -6,8 +6,17 @@
 import { store } from '@/state/store';
 import { rasterizeToPdfBytes, type RasterizeColorMode } from '@/engine/rasterize';
 import { getLogs } from '@/engine/audit';
+// X-01 follow-up: the OCR/office debug probes must build from the EXPORTED
+// (redacted, edited) state — the same gate as the UI surfaces, so E2E
+// assertions exercise what a real export would produce.
+import { exportedPageInfos, getExportedStateBytes, loadExportedDoc, type LoadedDocument } from './exportActions';
 
 export function installDebugHook() {
+  // S-07 — the hook exposes the WHOLE store on window.__pdfedit, including
+  // document bytes. Dev-only diagnostics: a hard no-op in production builds
+  // (same env reference as the PdfEditorApp guard that skips loading this
+  // chunk at all — Next.js folds the check statically).
+  if (process.env.NODE_ENV === 'production') return;
   if (typeof window === 'undefined') return;
   (window as unknown as Record<string, unknown>).__pdfedit = {
     store,
@@ -107,12 +116,20 @@ export function installDebugHook() {
     debugAdvancedOcr: async (scope: 'all' | 'current' = 'all', lang = 'eng') => {
       const s = store.getSnapshot();
       if (!s.pdfDoc || !s.fileBytes) return { error: 'no document' };
+      let fresh: LoadedDocument | null = null;
       try {
+        // X-01 follow-up: build from the EXPORTED (redacted, edited) state —
+        // the raw original bytes still carry redacted-but-present text and
+        // pages deleted afterwards. Fail-closed on export failure.
+        const exported = await getExportedStateBytes('Preparing secure export…');
         const { buildSearchableOcrPdf } = await import('@/engine/ocrLayer');
-        const targets = scope === 'current' ? [s.pages[s.currentPageIndex]] : s.pages;
+        const { loadDocument } = await import('@/engine/pdfRenderer');
+        fresh = await loadDocument(exported);
+        const infos = exportedPageInfos(fresh, s.pages);
+        const targets = scope === 'current' ? [infos[s.currentPageIndex]] : infos;
         const out = await buildSearchableOcrPdf(
-          s.fileBytes,
-          s.pdfDoc,
+          exported,
+          fresh.pdfDoc,
           targets, // full PageInfo — viewX/viewY ride through for origin-correct text placement (Bug-Hunt A3)
           { lang },
         );
@@ -120,6 +137,14 @@ export function installDebugHook() {
         return { lang, perPage: out.perPage, size: out.bytes.length };
       } catch (error) {
         return { lang, error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
+      } finally {
+        if (fresh) {
+          try {
+            await fresh.pdfDoc.loadingTask.destroy();
+          } catch {
+            // destroy best-effort
+          }
+        }
       }
     },
     /**
@@ -206,11 +231,14 @@ export function installDebugHook() {
     debugConvertDocx: async () => {
       const s = store.getSnapshot();
       if (!s.pdfDoc) return { error: 'no document' };
+      let fresh: LoadedDocument | null = null;
       try {
+        // X-01 follow-up: convert the EXPORTED (redacted, edited) state.
+        fresh = await loadExportedDoc('Preparing secure export…');
         const { convertPdfToDocx } = await import('@/engine/office/pdfToDocx');
         const bytes = await convertPdfToDocx(
-          s.pdfDoc,
-          s.pages.map((p) => ({ originalIndex: p.originalIndex, rotation: p.rotation, isBlank: p.isBlank })),
+          fresh.pdfDoc,
+          exportedPageInfos(fresh, s.pages),
           { ocrLanguage: s.ocrLanguage },
         );
         const { default: JSZip } = await import('jszip');
@@ -220,17 +248,28 @@ export function installDebugHook() {
         return { len: bytes.length, head: String.fromCharCode(bytes[0], bytes[1]), textLen: text.length, preview: text.slice(0, 300) };
       } catch (error) {
         return { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
+      } finally {
+        if (fresh) {
+          try {
+            await fresh.pdfDoc.loadingTask.destroy();
+          } catch {
+            // destroy best-effort
+          }
+        }
       }
     },
     /** PDF → EPUB via the office engine — returns byte length + extracted chapter text (auto-OCR E2E). */
     debugConvertEpub: async () => {
       const s = store.getSnapshot();
       if (!s.pdfDoc) return { error: 'no document' };
+      let fresh: LoadedDocument | null = null;
       try {
+        // X-01 follow-up: convert the EXPORTED (redacted, edited) state.
+        fresh = await loadExportedDoc('Preparing secure export…');
         const { convertPdfToEpub } = await import('@/engine/office/pdfToEpub');
         const bytes = await convertPdfToEpub(
-          s.pdfDoc,
-          s.pages.map((p) => ({ originalIndex: p.originalIndex, rotation: p.rotation, isBlank: p.isBlank })),
+          fresh.pdfDoc,
+          exportedPageInfos(fresh, s.pages),
           { bookTitle: 'E2E Book', ocrLanguage: s.ocrLanguage },
         );
         const { default: JSZip } = await import('jszip');
@@ -246,6 +285,14 @@ export function installDebugHook() {
         return { len: bytes.length, textLen: text.length, preview: text.slice(0, 300) };
       } catch (error) {
         return { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
+      } finally {
+        if (fresh) {
+          try {
+            await fresh.pdfDoc.loadingTask.destroy();
+          } catch {
+            // destroy best-effort
+          }
+        }
       }
     },
     /** PDF/A-1b preflight — returns the report or error string. */

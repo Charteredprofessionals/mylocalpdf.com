@@ -28,6 +28,11 @@ import { applyTrueRedaction, setLastRedactStats, type RedactRect } from './redac
 import { flattenSourceAnnotations } from './flatten';
 import { sanitizePageActiveContent } from './exportSanitize';
 import { applyImageReplacements, type ImageReplacement } from './imageReplace';
+// S-01/S-02/S-06 — reachability GC + base-catalog scrub (see reachabilityGc):
+// pdf-lib serializes EVERY indirect object in the context, so stripped annots
+// and replaced images would otherwise ship as recoverable orphans in every
+// final save.
+import { gcOrphansWithAudit, scrubMergedBaseCatalog } from './reachabilityGc';
 import {
   getSvgPathFromStroke,
   inkOutlinePoints,
@@ -302,9 +307,16 @@ async function drawAnnotation(
       }
       if (ann.shape === 'rectangle') {
         const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot, VX, VY);
+        // X-03 — `r` is ALREADY the fully page-rotation-mapped user-space bbox
+        // (geometry.displayRectToUser maps the corners and swaps w/h for rot
+        // 90/270), and pdf-lib rotates a rectangle about its OWN corner
+        // (translate(x,y) → rotate → rect 0,0..w,h in the rotated frame), so
+        // an extra rotate here displaces the mark (rot-180 → offset by exactly
+        // (-w,-h)). The text/image draws below DO keep their rotate: text
+        // baselines and the imageDrawParams anchor rotate about a mapped
+        // POINT, not a mapped box.
         page.drawRectangle({
           x: r.x, y: r.y, width: r.width, height: r.height,
-          rotate: degrees(r.rotate),
           color: ann.fillColor !== 'transparent' ? colorOf(ann.fillColor) : undefined,
           opacity,
           borderColor: ann.strokeWidth > 0 ? colorOf(ann.strokeColor) : undefined,
@@ -439,9 +451,10 @@ async function drawAnnotation(
       for (const b of bars) {
         if (ann.style === 'highlight') {
           const r = displayRectToUser(b.x, b.y, b.width, b.height, W, H, rot, VX, VY);
+          // X-03 — r is the already-mapped user-space bbox; no extra rotate
+          // (see the shape-rectangle note in drawAnnotation).
           page.drawRectangle({
             x: r.x, y: r.y, width: r.width, height: r.height,
-            rotate: degrees(r.rotate),
             color: colorOf(ann.color), opacity: 0.35,
           });
           continue;
@@ -514,8 +527,9 @@ async function drawAnnotation(
     }
     case 'sticky': {
       const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot, VX, VY);
+      // X-03 — mapped bbox; no extra rotate (see the shape-rectangle note).
       page.drawRectangle({
-        x: r.x, y: r.y, width: r.width, height: r.height, rotate: degrees(r.rotate),
+        x: r.x, y: r.y, width: r.width, height: r.height,
         color: colorOf(ann.color), opacity: 0.92,
         borderColor: colorOf('#d4a72c'), borderWidth: 0.75,
       });
@@ -535,9 +549,9 @@ async function drawAnnotation(
       const label = STAMP_PRESET_MAP[ann.preset]?.label ?? ann.preset.toUpperCase();
       const font = await getFont(fonts, doc, 'inter', true, false); // Helvetica-Bold class
       const lw = 2;
+      // X-03 — mapped bbox; no extra rotate (see the shape-rectangle note).
       page.drawRectangle({
         x: r.x, y: r.y, width: r.width, height: r.height,
-        rotate: degrees(r.rotate),
         color: colorOf(ann.bg),
         borderColor: colorOf(ann.color),
         borderWidth: lw,
@@ -572,9 +586,9 @@ async function drawAnnotation(
     case 'callout': {
       // box → knee → tip leader with arrowhead + wrapped text in the box
       const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot, VX, VY);
+      // X-03 — mapped bbox; no extra rotate (see the shape-rectangle note).
       page.drawRectangle({
         x: r.x, y: r.y, width: r.width, height: r.height,
-        rotate: degrees(r.rotate),
         color: colorOf(ann.fillColor),
         borderColor: colorOf(ann.strokeColor),
         borderWidth: ann.borderWidth,
@@ -731,7 +745,23 @@ export interface ExportPipelineStats {
  */
 export type ExportCoreResult =
   | { bytes: Uint8Array; stats?: ExportPipelineStats; pendingBurn?: undefined }
-  | { pendingBurn: { intermediate: Uint8Array; editedPages: number[] }; stats?: ExportPipelineStats; bytes?: undefined };
+  | {
+      pendingBurn: {
+        intermediate: Uint8Array;
+        editedPages: number[];
+        /** X-02 — the pendingBurn return happens BEFORE the core's attachment
+         *  block, so the session's attachment fields ride in the payload and
+         *  the main-thread burn finisher (rasterize.ts finishExportWithBurn)
+         *  re-applies them to its rebuilt document — the copyPages rebuild
+         *  there drops the /Names tree again. Shapes mirror ExportInput; the
+         *  worker forwards the payload opaquely (exportWorker.ts spreads
+         *  res.pendingBurn — no protocol allow-list to update). */
+        attachments?: AttachmentRecord[];
+        attachmentsOpenOnLaunch?: boolean;
+      };
+      stats?: ExportPipelineStats;
+      bytes?: undefined;
+    };
 
 /** Apply the page's display-space crop as a /CropBox in user space. */
 function applyCropBox(page: PDFPage, p: PageInfo): void {
@@ -903,7 +933,9 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
             copyBatches++;
             copiedPages++;
             const extra = ((p.rotation - p.baseRotation + 360) % 360) as Rotation;
-            solo.setRotation(degrees(extra === 0 ? p.baseRotation : p.baseRotation + extra));
+            // E-06 — normalize the written /Rotate: baseRotation + extra can
+            // hit 360/450 for rotated sources (e.g. base 270 + extra 180).
+            solo.setRotation(degrees((((p.baseRotation + extra) % 360) + 360) % 360));
             applyCropBox(solo, p);
             target.addPage(solo);
             strippedActions += sanitizePageActiveContent(target, solo.node);
@@ -916,7 +948,8 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
         for (let k = 0; k < runIdx.length; k++) {
           const p = pages[i + k];
           const extra = ((p.rotation - p.baseRotation + 360) % 360) as Rotation;
-          copied[k].setRotation(degrees(extra === 0 ? p.baseRotation : p.baseRotation + extra));
+          // E-06 — normalize the written /Rotate (see the solo-copy note).
+          copied[k].setRotation(degrees((((p.baseRotation + extra) % 360) + 360) % 360));
           applyCropBox(copied[k], p);
           copiedPages++;
           target.addPage(copied[k]);
@@ -1111,8 +1144,16 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
     const editedPages = collectTextEditedPages(annotations);
     if (editedPages.size > 0) {
       const intermediate = await doc.save({ useObjectStreams: true });
+      // X-02 — attachments are NOT applied to this intermediate (the block
+      // below is unreachable on this path by design): they travel in the
+      // payload so finishExportWithBurn can re-apply them after its rebuild.
       return {
-        pendingBurn: { intermediate, editedPages: [...editedPages].sort((a, b) => a - b) },
+        pendingBurn: {
+          intermediate,
+          editedPages: [...editedPages].sort((a, b) => a - b),
+          attachments: input.attachments,
+          attachmentsOpenOnLaunch: input.attachmentsOpenOnLaunch,
+        },
         stats,
       };
     }
@@ -1151,6 +1192,15 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
     }
 
     await ensureFontFileLength1(doc); // Acrobat: FontFile2 needs /Length1
+    // S-01/S-02 — final reachability sweep: annots/actions stripped by
+    // sanitizePageActiveContent, the original streams orphaned by image
+    // replacement and any flatten/redaction leftovers are unreachable from
+    // the catalog yet would still be serialized (pdf-lib writes every
+    // indirect object in the context). Fail-open: gcOrphansWithAudit refuses
+    // (audit row `export-gc-failed`) instead of ever breaking the save. The
+    // pendingBurn intermediate above intentionally skips this — the burn
+    // finisher runs its own sweep on the rebuilt document before ITS save.
+    gcOrphansWithAudit(doc, input.fileName, 'export');
     const bytes = await doc.save({ useObjectStreams: true });
     logAction('export', input.fileName, `${pages.length} pages, ${annotations.length} annotations`);
     return { bytes, stats };
@@ -1178,6 +1228,14 @@ export async function mergePdfBytes(
     const append = await PDFDocument.load(appendBytes, { ignoreEncryption: true });
     assertNotEncrypted(base, 'merge');
     assertNotEncrypted(append, 'merge');
+    // S-06 — the merged output keeps the BASE document's catalog verbatim
+    // (copyPages copies only the appended file's page subtrees), so hostile
+    // run-on-open content would persist untouched: scrub catalog /OpenAction,
+    // /AA, the /Names /JavaScript tree and non-/URI outline actions. Their
+    // dictionaries become unreachable — the GC pass below sweeps the
+    // payloads. One audit row when anything was removed.
+    const scrubbed = scrubMergedBaseCatalog(base);
+    if (scrubbed > 0) logAction('sanitize-catalog', appendName, `scrubbed:${scrubbed}`);
     const startIndex = base.getPageCount();
     const indices = append.getPageIndices();
     const copied = await base.copyPages(append, indices);
@@ -1199,6 +1257,9 @@ export async function mergePdfBytes(
     });
     if (strippedActions > 0) logAction('sanitize-actions', appendName, `defused:${strippedActions}`);
     await ensureFontFileLength1(base); // copied pages may carry source font programs
+    // S-01/S-06 — sweep the scrubbed-catalog payloads and any other orphans
+    // before the final serialize (fail-open — see reachabilityGc).
+    gcOrphansWithAudit(base, appendName, 'merge');
     const bytes = await base.save({ useObjectStreams: true });
     logAction('merge', appendName, `+${copied.length} pages`);
     return { bytes, addedPages, startIndex };
@@ -1218,15 +1279,36 @@ export async function extractPagesBytes(
     const target = await PDFDocument.create();
     const valid = pageIndices.filter((i) => i >= 0 && i < source.getPageCount());
     if (!valid.length) throw new PdfEditError(ERROR_CODES.INVALID_RANGE, 'Page range out of bounds');
-    const copied = await target.copyPages(source, valid);
+    // E-05 — mirror the Task-65 rebuild batching (exportModifiedPdfCore):
+    // copyPages runs in runs of consecutive UNIQUE indices, and a repeated
+    // index always starts a NEW run. pdf-lib's per-call copier identity-
+    // caches objects, so duplicate indices inside ONE call would share a
+    // single page dict (rotation/crop mutation cross-talk); each duplicate
+    // gets a fresh copier instead and owns an independent page dict.
     let strippedActions = 0;
-    copied.forEach((p) => {
-      target.addPage(p);
-      // SEC-1: extracted pages keep the source's annotation dictionaries.
-      strippedActions += sanitizePageActiveContent(target, p.node);
-    });
+    let i = 0;
+    while (i < valid.length) {
+      const run: number[] = [];
+      const seen = new Set<number>();
+      let j = i;
+      while (j < valid.length && !seen.has(valid[j])) {
+        seen.add(valid[j]);
+        run.push(valid[j]);
+        j++;
+      }
+      const copied = await target.copyPages(source, run);
+      for (const p of copied) {
+        target.addPage(p);
+        // SEC-1: extracted pages keep the source's annotation dictionaries.
+        strippedActions += sanitizePageActiveContent(target, p.node);
+      }
+      i = j;
+    }
     if (strippedActions > 0) logAction('sanitize-actions', 'extract-pages', `defused:${strippedActions}`);
     await ensureFontFileLength1(target); // copied pages may carry source font programs
+    // S-01 — sweep orphans left by the per-page sanitize before the final
+    // serialize (fail-open — see reachabilityGc).
+    gcOrphansWithAudit(target, 'extract-pages', 'extract');
     return await target.save({ useObjectStreams: true });
   } catch (error) {
     throw wrapError(ERROR_CODES.SPLIT_FAILED, error, 'extractPagesBytes');

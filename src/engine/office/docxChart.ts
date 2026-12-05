@@ -77,13 +77,17 @@ interface RawSeries {
 // shape: an optional c:ptCount plus sparse c:pt @idx entries with a c:v child.
 function cachePoints(cache: Element): (string | null)[] {
   const ptCount = parseInt(firstEl(cache, 'c:ptCount')?.getAttribute('val') || '0', 10);
-  const out: (string | null)[] = new Array(Math.max(0, ptCount)).fill(null);
+  // Bug-Hunt C9 — c:pt @idx used to grow the array unboundedly (`while (out.length
+  // <= idx) out.push(null)`), so a crafted idx="99999999" allocated ~100M slots
+  // on the main thread. Clamp to the part's own c:ptCount — itself capped, a
+  // lying ptCount must not allocate either — and ignore points beyond it.
+  const ceiling = Math.min(ptCount > 0 ? ptCount : 10000, 10000);
+  const out: (string | null)[] = new Array(Math.max(0, ceiling)).fill(null);
   const pts = cache.getElementsByTagName('c:pt');
   for (let i = 0; i < pts.length; i++) {
     const idx = parseInt(pts[i].getAttribute('idx') || '-1', 10);
     const v = firstEl(pts[i], 'c:v');
-    if (idx >= 0 && v) {
-      while (out.length <= idx) out.push(null); // sparse beyond ptCount — trust idx
+    if (idx >= 0 && idx < ceiling && v) {
       out[idx] = v.textContent || '';
     }
   }
@@ -536,7 +540,12 @@ function drawPieChart(page: PDFPage, chart: ParsedPieChart, box: ChartRenderBox,
   let ly = box.y + box.height - 10;
   for (let i = 0; i < chart.slices.length; i++) {
     const pct = Math.round((chart.slices[i].value / total) * 100);
-    const label = fitTextToWidth(`${chart.slices[i].label} (${pct}%)`, fonts.regular, 7, legendW - 16);
+    // Bug-Hunt C1 — the raw category label went into fitTextToWidth, whose
+    // widthOfTextAtSize throws "WinAnsi cannot encode …" for non-Latin text
+    // and took down the whole DOCX→PDF conversion. Sanitize BEFORE measuring
+    // (drawLabel sanitizes again below — harmless idempotence, same as the
+    // category/legend labels above).
+    const label = fitTextToWidth(sanitizeForWinAnsi(`${chart.slices[i].label} (${pct}%)`), fonts.regular, 7, legendW - 16);
     page.drawRectangle({ x: legendX, y: ly - 1, width: 7, height: 7, color: seriesColor(i) });
     drawLabel(page, label, legendX + 10, ly, 7, fonts.regular, LABEL_COLOR);
     ly -= 12;

@@ -9,7 +9,6 @@ import {
   FileImage,
   FileOutput,
   FileType2,
-  HelpCircle,
   Images,
   Info,
   ShieldCheck,
@@ -67,12 +66,9 @@ export function ExportToolbar() {
               <button onClick={() => { ex((m) => m.checkPdfACompliance()); close(); }}>
                 <ShieldCheck size={13} /> PDF/A preflight…
               </button>
-              <button
-                className="fmt-menu-info"
-                onClick={() => { store.openModal('formats'); close(); }}
-              >
-                <HelpCircle size={13} /> Supported formats…
-              </button>
+              {/* No-repeat mandate (audit duplicate #6): the Formats modal has
+                  ONE entry point on this surface — the standalone button in
+                  the next toolbar group (plus the Welcome card). */}
             </>
           )}
         </Dropdown>

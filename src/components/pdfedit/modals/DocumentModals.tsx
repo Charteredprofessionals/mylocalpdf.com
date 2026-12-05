@@ -70,6 +70,18 @@ export function PageReorganizerModal() {
 
   const changed = order.some((p, i) => p !== pages[i]);
 
+  // U-06 — reorder was HTML5-drag-only (unreachable by keyboard). The ↑/↓
+  // buttons mirror the QuickMergeModal pattern and drive the same `order`
+  // state the drag handler writes.
+  const move = (i: number, dir: -1 | 1) =>
+    setOrder((prev) => {
+      const j = i + dir;
+      if (j < 0 || j >= prev.length) return prev;
+      const next = [...prev];
+      [next[i], next[j]] = [next[j], next[i]];
+      return next;
+    });
+
   return (
     <Modal
       title="Organize pages"
@@ -93,8 +105,8 @@ export function PageReorganizerModal() {
       }
     >
       <p className="hint">
-        Drag cards to reorder. <b>Orig #N</b> = immutable source position · <b>Page N</b> = current
-        sequence (docs/ARCHITECTURE.md §8).
+        Drag cards to reorder — or use the ↑/↓ buttons on each card. <b>Orig #N</b> = immutable
+        source position · <b>Page N</b> = current sequence (docs/ARCHITECTURE.md §8).
       </p>
       <div className="reorg-grid pe-scroll">
         {order.map((p, i) => {
@@ -134,6 +146,24 @@ export function PageReorganizerModal() {
                 ) : (
                   <img src={thumbs[key]} alt="" style={{ width: '100%', display: 'block' }} draggable={false} />
                 )}
+              </div>
+              <div style={{ display: 'flex', gap: 4, justifyContent: 'center', marginTop: 4 }}>
+                <button
+                  className="btn small ghost"
+                  disabled={i === 0}
+                  onClick={() => move(i, -1)}
+                  aria-label={`Move page ${i + 1} up`}
+                >
+                  ↑
+                </button>
+                <button
+                  className="btn small ghost"
+                  disabled={i === order.length - 1}
+                  onClick={() => move(i, 1)}
+                  aria-label={`Move page ${i + 1} down`}
+                >
+                  ↓
+                </button>
               </div>
             </div>
           );
@@ -359,8 +389,13 @@ export function parseRanges(input: string, max: number): number[] {
     if (!seg) continue;
     const m = seg.match(/^(\d+)\s*-\s*(\d+)$/);
     if (m) {
-      const a = Math.max(1, parseInt(m[1], 10));
-      const b = Math.min(max, parseInt(m[2], 10));
+      // E-04 — a reversed range ("5-1") used to loop 5..1 and silently yield
+      // zero pages; swap the ends so it extracts the same pages, ascending.
+      let a = parseInt(m[1], 10);
+      let b = parseInt(m[2], 10);
+      if (a > b) [a, b] = [b, a];
+      a = Math.max(1, a);
+      b = Math.min(max, b);
       for (let i = a; i <= b; i++) out.add(i - 1);
     } else {
       const n = parseInt(seg, 10);
@@ -426,7 +461,7 @@ export function ExtractPagesModal() {
           {parsed.length ? `${parsed.length} page(s) selected` : `Document has ${pages.length} pages`}
         </span>
       </div>
-      <p className="hint">The result is a brand-new PDF containing only the selected pages, in the order listed.</p>
+      <p className="hint">The result is a brand-new PDF containing only the selected pages — page order is ascending and duplicates are removed.</p>
     </Modal>
   );
 }

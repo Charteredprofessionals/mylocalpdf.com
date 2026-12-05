@@ -16,6 +16,7 @@ import { logAction } from '@/engine/audit';
 import { saveTheme } from '@/engine/storage';
 
 import { initialState, type AppState } from './appState';
+import { normalizeAnnotations } from './normalize';
 import type { AnyAnnotation, PageInfo, ThemeName } from './types';
 
 /** Fields written to IndexedDB by the persist middleware (everything needed
@@ -86,6 +87,27 @@ let pendingPersist: StorageValue<PersistedState> | null = null;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistFlushInstalled = false;
 
+/** Bug-Hunt M-05 — persistence failures used to vanish (B10's guard kept the
+ * session alive, but recovery then silently did not exist while the crash
+ * screen claimed "your last session was autosaved"). One honest warning per
+ * session — the latch keeps a failing write (which fires on every debounced
+ * save near quota) from spamming toasts; the write itself stays non-blocking. */
+let persistFailureAnnounced = false;
+
+function announcePersistFailure(): void {
+  if (persistFailureAnnounced) return;
+  persistFailureAnnounced = true;
+  logAction('persist-failed', 'IndexedDB', 'session autosave write rejected');
+  // Note: this set() re-enters the persist pipeline (the toast write will fail
+  // the same way) — the latch above makes that a one-shot, not a loop.
+  set({
+    toast: {
+      message: 'Session autosave failed (storage full or file too large) — recovery may be unavailable',
+      at: Date.now(),
+    },
+  });
+}
+
 export function flushPersistNow(): Promise<void> {
   if (persistTimer) {
     clearTimeout(persistTimer);
@@ -95,7 +117,9 @@ export function flushPersistNow(): Promise<void> {
   pendingPersist = null;
   if (value === null || typeof indexedDB === 'undefined') return Promise.resolve();
   return idbSet(PERSIST_NAME, value).catch(() => {
-    /* storage failures must never break the session (guarded, B10) */
+    /* storage failures must never break the session (guarded, B10) — but they
+       must not stay fully silent either (M-05): one honest warning per session */
+    announcePersistFailure();
   });
 }
 
@@ -208,7 +232,19 @@ export const zustandStore = createStore<AppState>()(
     storage: idbPersistStorage,
     partialize: (s) => partializeState(s),
     merge: hydrateMerge,
-    migrate: (persisted) => persisted as PersistedState, // additive fields only
+    // M-10 — migrate is a trust boundary, not a cast: annotation numerics are
+    // sanitized (NaN/±Infinity survive the IDB structured clone verbatim) and
+    // page indices clamped against the persisted page count before anything
+    // downstream reads them. rehydrateDocument normalizes again with the same
+    // page context — idempotent, and it covers the hydrated (non-migrated) path.
+    migrate: (persisted) => {
+      const p = persisted as PersistedState;
+      if (p && Array.isArray(p.annotations)) {
+        const pageCount = Array.isArray(p.pages) ? p.pages.length : 0;
+        return { ...p, annotations: normalizeAnnotations(p.annotations, pageCount) };
+      }
+      return p;
+    },
     onRehydrateStorage: () => () => {
       resolveReady();
       if (typeof window !== 'undefined') void rehydrateHook();

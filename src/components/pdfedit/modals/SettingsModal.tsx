@@ -223,7 +223,7 @@ export function SettingsModal({ initialTab = 'themes' }: { initialTab?: Tab }) {
               <code>{'{time}'}</code> = HHmm. Sanitized automatically.
             </span>
             {!isValidFilenamePattern(prefs.filenamePattern) && (
-              <span className="hint" style={{ color: '#b45309' }}>
+              <span className="hint" style={{ color: 'var(--warning)' }}>
                 Pattern falls back to the default (invalid characters or unknown token).
               </span>
             )}

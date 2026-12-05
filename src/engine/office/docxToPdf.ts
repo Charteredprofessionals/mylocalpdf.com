@@ -15,6 +15,8 @@ import { parseChartXml, drawChartVector, type ParsedChart } from './docxChart';
 import { extractSmartArtNodeTexts, drawSmartArtVector, smartArtMinHeight } from './docxSmartArt';
 import { linearizeOmml } from './docxOmml';
 import { assertDeclaredSize, assertZipTotal } from '../limits';
+import { wrapText } from '../geometry';
+import { logAction } from '../audit';
 
 /** Defensive read of JSZip's private central-directory size (may be absent). */
 function zipEntryDeclaredSize(entry: unknown): number | undefined {
@@ -205,6 +207,12 @@ export async function parseDocxDocument(
 
   const blocks: DocxBlock[] = [];
   const contentWidth = pageWidth - marginLeft - marginRight;
+  // Bug-Hunt C3 — count text runs the WinAnsi sanitizer fully blanked
+  // (Cyrillic/CJK/Arabic → spaces): the layout survives, the text is honestly
+  // empty. Embedding DejaVu in this renderer is out of scope (the searchable-
+  // OCR path in ocrLayer.ts does embed it) — one audit row per conversion
+  // keeps the loss visible instead of silent.
+  let winansiBlankedRuns = 0;
 
   // wp:extent reserves a drawing's box — EMUs → points (1pt = 12700 EMU),
   // clamped to the content width / usable page height like the image path.
@@ -227,81 +235,13 @@ export async function parseDocxDocument(
     return { width, height };
   };
 
-  const parseParagraph = async (pEl: Element): Promise<DocxParagraph | DocxImage | DocxChart | DocxSmartArt | null> => {
-    // Embedded drawing / image / chart / SmartArt?
-    const drawing = pEl.getElementsByTagName('w:drawing')[0];
-    if (drawing) {
-      const blip = drawing.getElementsByTagName('a:blip')[0];
-      const embedId = blip?.getAttribute('r:embed');
-      const extent = drawing.getElementsByTagName('wp:extent')[0];
+  // One parseParagraph result item — paragraphs are the default; the drawing
+  // kinds appear when the paragraph carries an embedded image/chart/SmartArt.
+  type ParsedPara = DocxParagraph | DocxImage | DocxChart | DocxSmartArt;
 
-      if (embedId && mediaMap[embedId]) {
-        const mediaPath = mediaMap[embedId];
-        const imgFile = zip.file(mediaPath);
-
-        if (imgFile) {
-          let imgW = 240;
-          let imgH = 160;
-          if (extent) {
-            const cx = parseInt(extent.getAttribute('cx') || '0');
-            const cy = parseInt(extent.getAttribute('cy') || '0');
-            if (cx > 0 && cy > 0) {
-              imgW = cx / 12700; // EMUs → points
-              imgH = cy / 12700;
-              if (imgW > contentWidth) {
-                const ratio = contentWidth / imgW;
-                imgW = contentWidth;
-                imgH = imgH * ratio;
-              }
-            }
-          }
-
-          const isPng = mediaPath.toLowerCase().endsWith('.png');
-          return {
-            type: 'image',
-            data: new Uint8Array(), // populated async by the caller
-            mimeType: isPng ? 'image/png' : 'image/jpeg',
-            width: Math.round(imgW),
-            height: Math.round(imgH),
-            alignment: 'center',
-          };
-        }
-      }
-
-      // CHART: w:drawing → a:graphic → c:chart @r:id → word/charts/chartN.xml.
-      // The extent box is reserved here where the old code skipped it;
-      // unsupported plot kinds parse to null and keep the old skip behavior
-      // (no placeholder, no fake rendering).
-      const chartRelId = drawing.getElementsByTagName('c:chart')[0]?.getAttribute('r:id');
-      if (chartRelId && mediaMap[chartRelId]) {
-        const chartPart = zip.file(mediaMap[chartRelId]);
-        if (chartPart) {
-          assertDeclaredSize(mediaMap[chartRelId], zipEntryDeclaredSize(chartPart));
-          const parsed = parseChartXml(await chartPart.async('text'));
-          if (parsed) {
-            const { width, height } = drawingExtentPt(drawing);
-            return { type: 'chart', width, height, alignment: 'center', chart: parsed };
-          }
-        }
-      }
-
-      // SMARTART: dgm:relIds @r:dm → word/diagrams/dataN.xml (dgm:pt nodes).
-      const dmRelId = drawing.getElementsByTagName('dgm:relIds')[0]?.getAttribute('r:dm');
-      if (dmRelId && mediaMap[dmRelId]) {
-        const dataPart = zip.file(mediaMap[dmRelId]);
-        if (dataPart) {
-          assertDeclaredSize(mediaMap[dmRelId], zipEntryDeclaredSize(dataPart));
-          const nodes = extractSmartArtNodeTexts(await dataPart.async('text'));
-          if (nodes.length > 0) {
-            const { width, height } = drawingExtentPt(drawing);
-            // grow the reserved box when the node stack needs more room
-            const heightFit = Math.max(height, smartArtMinHeight(nodes.length));
-            return { type: 'smartart', width, height: heightFit, alignment: 'center', nodes };
-          }
-        }
-      }
-    }
-
+  const parseParagraph = async (pEl: Element): Promise<ParsedPara[]> => {
+    // Paragraph properties are read FIRST so sibling-run paragraphs inherit
+    // the same styling as the drawing they accompany (Bug-Hunt C8a).
     const pPr = pEl.getElementsByTagName('w:pPr')[0];
     let alignment: 'left' | 'center' | 'right' | 'justify' = 'left';
     let spacingBefore = 0;
@@ -351,17 +291,47 @@ export async function parseDocxDocument(
       lineHeight = 18;
     }
 
-    const runs: DocxTextRun[] = [];
+    const paragraphFrom = (rs: DocxTextRun[]): DocxParagraph => {
+      if (rs.length === 0) {
+        // unchanged empty-paragraph shape (a blank line keeps its spacing)
+        return {
+          type: 'paragraph',
+          alignment,
+          spacingBefore: 0,
+          spacingAfter: 6,
+          lineHeight: 12,
+          indentLeft,
+          runs: [{ text: '', fontSize: 11, color: { r: 0.15, g: 0.15, b: 0.15 } }],
+        };
+      }
+      return {
+        type: 'paragraph',
+        alignment,
+        spacingBefore,
+        spacingAfter,
+        lineHeight,
+        indentLeft,
+        isHeading,
+        isBullet,
+        runs: rs,
+      };
+    };
 
     // Walk paragraph content in document order — w:r text runs plus m:oMath
     // equations interleaved at their anchor (the old loop only saw w:r, so
     // equations were dropped entirely). Math runs are m:r elements, so the
-    // two tag names never collide. Equations that sit mid-sentence render
-    // after the preceding text runs (single-line paragraphs in practice).
-    const flowNodes = pEl.getElementsByTagName('*');
+    // two tag names never collide. Runs are collected BEFORE the drawing
+    // early-return below (Bug-Hunt C8a): a paragraph like "see the chart
+    // below" used to lose every sibling run the moment the drawing parsed.
+    const runsWithPos: Array<{ run: DocxTextRun; idx: number }> = [];
+    const flowNodes = Array.from(pEl.getElementsByTagName('*'));
+    const drawing = pEl.getElementsByTagName('w:drawing')[0];
 
     for (let r = 0; r < flowNodes.length; r++) {
       const el = flowNodes[r];
+      // runs inside the drawing itself (floating text boxes) render with the
+      // drawing's own content — excluding them avoids double-drawn text
+      if (drawing && drawing.contains(el)) continue;
 
       if (el.tagName === 'm:oMath') {
         // OMML equation → linearized text run (readable + extractable, not
@@ -369,7 +339,7 @@ export async function parseDocxDocument(
         // body run the converter uses for surrounding plain text.
         const linearized = linearizeOmml(el);
         if (linearized) {
-          runs.push({ text: linearized, fontSize: 11, color: { r: 0.15, g: 0.15, b: 0.15 } });
+          runsWithPos.push({ run: { text: linearized, fontSize: 11, color: { r: 0.15, g: 0.15, b: 0.15 } }, idx: r });
         }
         continue;
       }
@@ -383,6 +353,10 @@ export async function parseDocxDocument(
       const rawText = tEl.textContent || '';
       const text = sanitizeForWinAnsi(rawText);
       if (!text) continue;
+      // Bug-Hunt C3 — a run whose non-whitespace characters the sanitizer
+      // fully blanked (Cyrillic/CJK/Arabic → spaces) keeps its layout slot
+      // but the text is honestly empty; counted once for the audit row below.
+      if (rawText.trim() && !text.trim()) winansiBlankedRuns++;
 
       const rPr = rEl.getElementsByTagName('w:rPr')[0];
       let bold = isHeading === 1 || isHeading === 2;
@@ -410,32 +384,106 @@ export async function parseDocxDocument(
         }
       }
 
-      runs.push({ text, bold, italic, underline, strike, fontSize, color });
+      runsWithPos.push({ run: { text, bold, italic, underline, strike, fontSize, color }, idx: r });
     }
 
-    if (runs.length === 0) {
-      return {
-        type: 'paragraph',
-        alignment,
-        spacingBefore: 0,
-        spacingAfter: 6,
-        lineHeight: 12,
-        indentLeft,
-        runs: [{ text: '', fontSize: 11, color: { r: 0.15, g: 0.15, b: 0.15 } }],
-      };
+    const runs = runsWithPos.map((x) => x.run);
+
+    // Embedded drawing / image / chart / SmartArt?
+    if (drawing) {
+      const blip = drawing.getElementsByTagName('a:blip')[0];
+      const embedId = blip?.getAttribute('r:embed');
+      const extent = drawing.getElementsByTagName('wp:extent')[0];
+
+      let drawingBlock: DocxImage | DocxChart | DocxSmartArt | null = null;
+
+      if (embedId && mediaMap[embedId]) {
+        const mediaPath = mediaMap[embedId];
+        const imgFile = zip.file(mediaPath);
+
+        if (imgFile) {
+          let imgW = 240;
+          let imgH = 160;
+          if (extent) {
+            const cx = parseInt(extent.getAttribute('cx') || '0');
+            const cy = parseInt(extent.getAttribute('cy') || '0');
+            if (cx > 0 && cy > 0) {
+              imgW = cx / 12700; // EMUs → points
+              imgH = cy / 12700;
+              if (imgW > contentWidth) {
+                const ratio = contentWidth / imgW;
+                imgW = contentWidth;
+                imgH = imgH * ratio;
+              }
+            }
+          }
+
+          const isPng = mediaPath.toLowerCase().endsWith('.png');
+          drawingBlock = {
+            type: 'image',
+            data: new Uint8Array(), // populated async by the caller
+            mimeType: isPng ? 'image/png' : 'image/jpeg',
+            width: Math.round(imgW),
+            height: Math.round(imgH),
+            alignment: 'center',
+          };
+        }
+      }
+
+      // CHART: w:drawing → a:graphic → c:chart @r:id → word/charts/chartN.xml.
+      // The extent box is reserved here where the old code skipped it;
+      // unsupported plot kinds parse to null and keep the old skip behavior
+      // (no placeholder, no fake rendering).
+      if (!drawingBlock) {
+        const chartRelId = drawing.getElementsByTagName('c:chart')[0]?.getAttribute('r:id');
+        if (chartRelId && mediaMap[chartRelId]) {
+          const chartPart = zip.file(mediaMap[chartRelId]);
+          if (chartPart) {
+            assertDeclaredSize(mediaMap[chartRelId], zipEntryDeclaredSize(chartPart));
+            const parsed = parseChartXml(await chartPart.async('text'));
+            if (parsed) {
+              const { width, height } = drawingExtentPt(drawing);
+              drawingBlock = { type: 'chart', width, height, alignment: 'center', chart: parsed };
+            }
+          }
+        }
+      }
+
+      // SMARTART: dgm:relIds @r:dm → word/diagrams/dataN.xml (dgm:pt nodes).
+      if (!drawingBlock) {
+        const dmRelId = drawing.getElementsByTagName('dgm:relIds')[0]?.getAttribute('r:dm');
+        if (dmRelId && mediaMap[dmRelId]) {
+          const dataPart = zip.file(mediaMap[dmRelId]);
+          if (dataPart) {
+            assertDeclaredSize(mediaMap[dmRelId], zipEntryDeclaredSize(dataPart));
+            const nodes = extractSmartArtNodeTexts(await dataPart.async('text'));
+            if (nodes.length > 0) {
+              const { width, height } = drawingExtentPt(drawing);
+              // grow the reserved box when the node stack needs more room
+              const heightFit = Math.max(height, smartArtMinHeight(nodes.length));
+              drawingBlock = { type: 'smartart', width, height: heightFit, alignment: 'center', nodes };
+            }
+          }
+        }
+      }
+
+      if (drawingBlock) {
+        // Bug-Hunt C8a — sibling text runs survive the drawing: re-attached
+        // around it in document order (runs positioned after the drawing node
+        // render after it, runs before it render before it).
+        const drawingIdx = flowNodes.indexOf(drawing);
+        const out: ParsedPara[] = [];
+        const before = runsWithPos.filter((x) => x.idx < drawingIdx).map((x) => x.run);
+        const after = runsWithPos.filter((x) => x.idx > drawingIdx).map((x) => x.run);
+        if (before.length > 0) out.push(paragraphFrom(before));
+        out.push(drawingBlock);
+        if (after.length > 0) out.push(paragraphFrom(after));
+        return out;
+      }
+      // unsupported/missing drawing — fall through and keep the text
     }
 
-    return {
-      type: 'paragraph',
-      alignment,
-      spacingBefore,
-      spacingAfter,
-      lineHeight,
-      indentLeft,
-      isHeading,
-      isBullet,
-      runs,
-    };
+    return [paragraphFrom(runs)];
   };
 
   const bodyChildren = Array.from(body.childNodes).filter(
@@ -446,8 +494,9 @@ export async function parseDocxDocument(
     const tagName = node.tagName.toLowerCase();
 
     if (tagName === 'w:p') {
-      const parsed = await parseParagraph(node);
-      if (parsed) {
+      // parseParagraph may return a drawing block WITH its surrounding
+      // sibling-run paragraphs (Bug-Hunt C8a) — push every item in order.
+      for (const parsed of await parseParagraph(node)) {
         if (parsed.type === 'image') {
           const drawing = node.getElementsByTagName('w:drawing')[0];
           const blip = drawing?.getElementsByTagName('a:blip')[0];
@@ -479,11 +528,20 @@ export async function parseDocxDocument(
         }
       }
 
-      const trNodes = Array.from(node.getElementsByTagName('w:tr'));
+      // Bug-Hunt C7 — nested tables: getElementsByTagName('w:tr') pulled INNER
+      // tables' rows into the outer grid (duplicated rows, wrong columns).
+      // OOXML puts w:tr / w:tc exactly one level below w:tbl / w:tr — walk
+      // direct children only, so a nested w:tbl stays its own (unrendered)
+      // scope instead of mangling the outer table.
+      const trNodes = Array.from(node.childNodes).filter(
+        (n) => n.nodeType === Node.ELEMENT_NODE && (n as Element).tagName === 'w:tr',
+      ) as Element[];
       const rows: DocxTableRow[] = [];
 
       for (const tr of trNodes) {
-        const tcNodes = Array.from(tr.getElementsByTagName('w:tc'));
+        const tcNodes = Array.from(tr.childNodes).filter(
+          (n) => n.nodeType === Node.ELEMENT_NODE && (n as Element).tagName === 'w:tc',
+        ) as Element[];
         const cells: DocxTableCell[] = [];
 
         for (let cIdx = 0; cIdx < tcNodes.length; cIdx++) {
@@ -500,13 +558,18 @@ export async function parseDocxDocument(
           }
 
           const cellWidth = colWidths[cIdx] || (contentWidth / Math.max(1, tcNodes.length));
-          const pNodes = Array.from(tc.getElementsByTagName('w:p'));
+          // Bug-Hunt C7 — direct-child w:p only: getElementsByTagName re-collected
+          // a nested table's cell paragraphs into THIS cell (text twice, misaligned).
+          const pNodes = Array.from(tc.childNodes).filter(
+            (n) => n.nodeType === Node.ELEMENT_NODE && (n as Element).tagName === 'w:p',
+          ) as Element[];
           const cellParagraphs: DocxParagraph[] = [];
 
           for (const p of pNodes) {
-            const parsedP = await parseParagraph(p);
-            if (parsedP && parsedP.type === 'paragraph') {
-              cellParagraphs.push(parsedP);
+            for (const parsedP of await parseParagraph(p)) {
+              if (parsedP.type === 'paragraph') {
+                cellParagraphs.push(parsedP);
+              }
             }
           }
 
@@ -542,6 +605,14 @@ export async function parseDocxDocument(
         blocks.push({ type: 'table', alignment: 'left', colWidths, rows });
       }
     }
+  }
+
+  if (winansiBlankedRuns > 0) {
+    logAction(
+      'winansi-dropped-text',
+      fileName,
+      `${winansiBlankedRuns} run(s) contained non-WinAnsi characters and were rendered blank`,
+    );
   }
 
   return {
@@ -749,26 +820,31 @@ export async function renderDocxModelToPdf(
             borderWidth: 0.75,
           });
 
+          // Bug-Hunt C8b — wrap cell text to the cell width with the shared
+          // geometry helper instead of truncating to cellW/6 chars (long cell
+          // text used to collapse to "first six characters…"). Lines that no
+          // longer fit the already-computed row height are clipped honestly.
+          const cellBottom = currentY - maxCellHeight + 6;
           let pY = currentY - 14;
           for (const p of cell.paragraphs) {
-            let pText = p.runs.map((r) => r.text).join(' ');
+            const pText = p.runs.map((r) => r.text).join(' ').trim();
             if (pText) {
               const run = p.runs[0] || { fontSize: 10, bold: false, italic: false, color: { r: 0.15, g: 0.15, b: 0.15 } };
               const f = getFont(run.bold, run.italic);
+              const size = Math.min(10, run.fontSize);
 
-              const maxChars = Math.floor(cellW / 6);
-              if (pText.length > maxChars) {
-                pText = pText.substring(0, maxChars - 3) + '...';
+              const wrapped = wrapText(pText, Math.max(24, cellW - 12), (t, fs) => f.widthOfTextAtSize(t, fs), size);
+              for (const lineText of wrapped) {
+                if (pY < cellBottom) break;
+                currentPage.drawText(lineText, {
+                  x: cellX + 6,
+                  y: pY,
+                  size,
+                  font: f,
+                  color: rgb(run.color.r, run.color.g, run.color.b),
+                });
+                pY -= 12;
               }
-
-              currentPage.drawText(pText, {
-                x: cellX + 6,
-                y: pY,
-                size: Math.min(10, run.fontSize),
-                font: f,
-                color: rgb(run.color.r, run.color.g, run.color.b),
-              });
-              pY -= 12;
             }
           }
 
@@ -817,12 +893,19 @@ export async function renderDocxModelToPdf(
       if (block.alignment === 'center') chartX = marginLeft + (contentWidth - block.width) / 2;
       else if (block.alignment === 'right') chartX = pageWidth - marginRight - block.width;
 
-      drawChartVector(
-        currentPage,
-        block.chart,
-        { x: chartX, y: currentY - block.height, width: block.width, height: block.height },
-        { regular: fontRegular },
-      );
+      // Bug-Hunt C1 — fail open for ONE chart, never for the document: a
+      // chart part that still finds an unencodable glyph must not kill the
+      // whole DOCX→PDF conversion (the chart is skipped, the text continues).
+      try {
+        drawChartVector(
+          currentPage,
+          block.chart,
+          { x: chartX, y: currentY - block.height, width: block.width, height: block.height },
+          { regular: fontRegular },
+        );
+      } catch (chartErr) {
+        console.warn('Could not draw DOCX chart into PDF:', chartErr);
+      }
 
       currentY -= block.height + 12;
     } else if (block.type === 'smartart') {

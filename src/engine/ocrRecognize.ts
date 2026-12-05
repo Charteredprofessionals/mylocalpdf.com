@@ -114,6 +114,48 @@ export interface OcrWorkerEvent {
   progress: number;
 }
 
+// Bug-Hunt C10 — tesseract.js v7 bakes ONE logger into createWorker; its
+// recognize() call accepts no per-call logger in this version, so a logger
+// passed to getOcrWorker only ever fired on the FIRST boot and every
+// warmed/reused worker ran silently (multi-page progress stuck at ~20%).
+// This dispatch hub routes every worker event to the listeners registered for
+// the language; performPageOcr registers a fresh listener per call and
+// removes it in finally — progress now works for EVERY invocation.
+type OcrEventListener = (e: OcrWorkerEvent) => void;
+const ocrEventListeners = new Map<string, Set<OcrEventListener>>();
+
+/**
+ * Subscribe to the worker event stream for a language (boot + recognize
+ * progress). Returns an unsubscribe function — ALWAYS call it when the call
+ * or batch finishes.
+ */
+export function addOcrEventListener(lang: string, fn: OcrEventListener): () => void {
+  let set = ocrEventListeners.get(lang);
+  if (!set) {
+    set = new Set();
+    ocrEventListeners.set(lang, set);
+  }
+  set.add(fn);
+  return () => {
+    const cur = ocrEventListeners.get(lang);
+    if (!cur) return;
+    cur.delete(fn);
+    if (cur.size === 0) ocrEventListeners.delete(lang);
+  };
+}
+
+function dispatchOcrEvent(lang: string, event: OcrWorkerEvent): void {
+  const set = ocrEventListeners.get(lang);
+  if (!set) return;
+  for (const fn of set) {
+    try {
+      fn(event);
+    } catch {
+      // a listener must never break the worker event stream
+    }
+  }
+}
+
 /**
  * Create (or reuse) the recognition worker for a language.
  *
@@ -134,21 +176,28 @@ export function getOcrWorker(
       const { createWorker } = await import('tesseract.js');
       // LSTM_ONLY (1) — fastest, best quality on enhanced scans. tesseract.js
       // maps this to lstmOnly internally, so CDN fetches target the small
-      // *_best_int models. logger surfaces language-download progress.
+      // *_best_int models.
       return (await createWorker(lang, 1, {
         ...ocrWorkerOptions(lang),
         ...(optsOverride ?? {}),
-        ...(onWorkerEvent
-          ? {
-              logger: (m: { status?: string; progress?: number }) => {
-                try {
-                  onWorkerEvent({ status: String(m.status ?? ''), progress: Number(m.progress ?? 0) });
-                } catch {
-                  // logger must never break the worker
-                }
-              },
+        // Bug-Hunt C10 — the logger is ALWAYS installed now: it forwards to
+        // the per-call listener hub above so cached/reused workers still
+        // report progress, plus the boot caller's own onWorkerEvent (kept
+        // for the language-download progress surface, first boot only).
+        logger: (m: { status?: string; progress?: number }) => {
+          const event: OcrWorkerEvent = {
+            status: String(m.status ?? ''),
+            progress: Number(m.progress ?? 0),
+          };
+          dispatchOcrEvent(lang, event);
+          if (onWorkerEvent) {
+            try {
+              onWorkerEvent(event);
+            } catch {
+              // logger must never break the worker
             }
-          : {}),
+          }
+        },
         // UPSTREAM WORKAROUND (tesseract.js v7): without an errorHandler, a
         // failed language load is re-thrown uncaught inside the worker's
         // message handler (createWorker.js onMessage). Routing it here keeps
@@ -328,19 +377,24 @@ export async function performPageOcr(
   }
 
   onProgress?.(0.12, 'loading recognition model…');
+  // Bug-Hunt C10 — subscribe this call's progress mapper to the event hub for
+  // the WHOLE call (boot download phases + recognition): the old wiring passed
+  // the logger to getOcrWorker, which only fired on the first boot — cached
+  // workers ran silent and the progress bar stuck at ~20% per page.
+  const unsubscribe = addOcrEventListener(lang, ({ status, progress }) => {
+    // Boot phases map to the 0.12–0.19 pre-window; recognition progress maps
+    // to 0.2–0.95 of THIS page's slot.
+    if (status === 'recognizing text') {
+      onProgress?.(0.2 + progress * 0.75, 'recognizing text…');
+    } else {
+      onProgress?.(Math.min(0.19, 0.12 + progress * 0.07), status || 'loading recognition model…');
+    }
+  });
   let worker: TesseractWorker;
   try {
-    worker = await getOcrWorker(lang, ({ status, progress }) => {
-      // Boot phases map to the 0.12–0.19 pre-window; recognition progress
-      // (Bug-Hunt C10 — it used to be swallowed, freezing the bar at ~20% per
-      // page) maps to 0.2–0.95 of THIS page's slot.
-      if (status === 'recognizing text') {
-        onProgress?.(0.2 + progress * 0.75, 'recognizing text…');
-      } else {
-        onProgress?.(Math.min(0.19, 0.12 + progress * 0.07), status || 'loading recognition model…');
-      }
-    });
+    worker = await getOcrWorker(lang);
   } catch (error) {
+    unsubscribe();
     onProgress?.(1, 'OCR language load failed');
     throw error instanceof Error ? error : new Error(String(error));
   }
@@ -378,6 +432,7 @@ export async function performPageOcr(
     }
   } finally {
     markOcrWorkerIdle(lang);
+    unsubscribe(); // Bug-Hunt C10 — always detach this call's listener
   }
   const raw = traverseWords(data);
 

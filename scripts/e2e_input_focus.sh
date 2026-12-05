@@ -79,14 +79,18 @@ chk "blur drops raw buffer and shows stored value" "4" "$(val "$R")"
 $AB press Escape >/dev/null
 sleep 0.2
 
-# --- C: Extract modal should focus its range input on open; typing parses live ---
-$AB eval "window.__pdfedit.store.openModal('extract')" >/dev/null
+# --- C: Extract mode should focus its range input on switch; typing parses live ---
+# (Bug-Hunt 2026-12-05 U-08: the dead 'extract' modal id was removed; the live
+#  extract surface is SplitModal's extract mode, which now focuses its input)
+$AB eval "window.__pdfedit.store.openModal('split')" >/dev/null
 sleep 0.4
+$AB eval "(() => { const sel = document.querySelector('select[aria-label=\"Split mode\"]'); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set; set.call(sel, 'extract'); sel.dispatchEvent(new Event('change', { bubbles: true })); return 'switched'; })()" >/dev/null
+sleep 0.3
 R=$(ev "document.activeElement.getAttribute('aria-label')")
-chk "extract modal focuses the range input on open" "Page range" "$(val "$R")"
+chk "extract mode focuses the range input on switch" "Pages to extract" "$(val "$R")"
 $AB keyboard type "1-3" >/dev/null
 R=$(ev "JSON.stringify({tag: document.activeElement.tagName, hint: [...document.querySelectorAll('.modal-card .hint')].map(h => h.textContent).find(t => t.includes('page(s) selected')) || ''})")
-chk "range typing keeps focus + live parse" '{"tag":"INPUT","hint":"3 page(s) selected"}' "$(val "$R")"
+chk "range typing keeps focus + live parse" '{"tag":"INPUT","hint":"3 page(s) selected \u2014 ascending order, duplicates removed"}' "$(val "$R")"
 $AB press Escape >/dev/null
 sleep 0.2
 

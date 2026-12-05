@@ -4,20 +4,26 @@
 // tech-debt #4): the portal-based Dropdown, the ColorPicker swatch and the
 // ToolbarProps contract handed to EditToolbar.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown } from 'lucide-react';
 
 const MENU_GAP = 6;
 
 /**
- * Toolbar dropdown menu.
+ * Toolbar disclosure/popover panel (U-09).
  *
  * Rendered through a portal to document.body with position:fixed — the toolbar
  * row uses overflow-x:auto (which forces overflow-y to clip too), so an
- * in-flow absolute menu gets cut off behind the workspace. The portalled menu
+ * in-flow panel gets cut off behind the workspace. The portalled panel
  * flips upward when there is no room below, clamps to the window edges,
  * follows its trigger on scroll/resize, closes on Escape / outside click.
+ *
+ * ARIA: a plain disclosure pattern — the trigger carries aria-expanded +
+ * aria-controls, the panel is a labelled group. The old role="menu" /
+ * aria-haspopup="menu" markup promised menu semantics (menuitem roles,
+ * arrow-key navigation) that plain-button children never delivered, and
+ * forced form inputs like the crop panel inside a menu container.
  */
 export function Dropdown({
   label,
@@ -36,7 +42,8 @@ export function Dropdown({
   const [anchor, setAnchor] = useState<{ top: number; left: number } | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const panelId = useId();
 
   const reposition = useCallback(() => {
     const btn = btnRef.current;
@@ -49,15 +56,15 @@ export function Dropdown({
       setOpen(false);
       return;
     }
-    const menu = menuRef.current;
-    const menuW = menu?.offsetWidth ?? 180;
-    const menuH = menu?.offsetHeight ?? 150;
+    const panel = panelRef.current;
+    const panelW = panel?.offsetWidth ?? 180;
+    const panelH = panel?.offsetHeight ?? 150;
     const spaceBelow = window.innerHeight - r.bottom;
-    const up = spaceBelow < menuH + MENU_GAP + 8 && r.top > menuH + MENU_GAP;
-    const top = up ? r.top - MENU_GAP - menuH : r.bottom + MENU_GAP;
+    const up = spaceBelow < panelH + MENU_GAP + 8 && r.top > panelH + MENU_GAP;
+    const top = up ? r.top - MENU_GAP - panelH : r.bottom + MENU_GAP;
     setAnchor({
-      top: Math.max(8, Math.min(top, window.innerHeight - menuH - 8)),
-      left: Math.max(8, Math.min(r.left, window.innerWidth - menuW - 8)),
+      top: Math.max(8, Math.min(top, window.innerHeight - panelH - 8)),
+      left: Math.max(8, Math.min(r.left, window.innerWidth - panelW - 8)),
     });
   }, []);
 
@@ -68,8 +75,8 @@ export function Dropdown({
     if (open) reposition();
   }, [open, reposition]);
 
-  // Keep the menu glued to its trigger while open. A ResizeObserver also
-  // re-anchors when the menu's own height changes (dynamic panel content),
+  // Keep the panel glued to its trigger while open. A ResizeObserver also
+  // re-anchors when the panel's own height changes (dynamic panel content),
   // which plain scroll/resize listeners cannot see.
   useEffect(() => {
     if (!open) return;
@@ -80,8 +87,8 @@ export function Dropdown({
     document.addEventListener('scroll', onScrollOrResize, true);
     window.addEventListener('resize', onScrollOrResize);
     document.addEventListener('keydown', onKey);
-    const ro = menuRef.current ? new ResizeObserver(onScrollOrResize) : null;
-    if (menuRef.current && ro) ro.observe(menuRef.current);
+    const ro = panelRef.current ? new ResizeObserver(onScrollOrResize) : null;
+    if (panelRef.current && ro) ro.observe(panelRef.current);
     return () => {
       document.removeEventListener('scroll', onScrollOrResize, true);
       window.removeEventListener('resize', onScrollOrResize);
@@ -90,13 +97,13 @@ export function Dropdown({
     };
   }, [open, reposition]);
 
-  // Outside-close must treat the portalled menu as "inside".
+  // Outside-close must treat the portalled panel as "inside".
   useEffect(() => {
     if (!open) return;
     const handler = (e: MouseEvent) => {
       const t = e.target as Node;
       if (wrapRef.current?.contains(t)) return;
-      if (menuRef.current?.contains(t)) return;
+      if (panelRef.current?.contains(t)) return;
       setOpen(false);
     };
     document.addEventListener('mousedown', handler);
@@ -110,17 +117,19 @@ export function Dropdown({
         className={`tool-btn ${active ? 'active' : ''}`}
         disabled={disabled}
         onClick={() => setOpen(!open)}
-        aria-haspopup="menu"
         aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
       >
         {icon} {label} <ChevronDown size={12} className="chev" />
       </button>
       {open &&
         createPortal(
           <div
-            ref={menuRef}
+            ref={panelRef}
+            id={panelId}
             className="tool-dropdown portalized"
-            role="menu"
+            role="group"
+            aria-label={`${label} options`}
             style={anchor ? { top: anchor.top, left: anchor.left } : { visibility: 'hidden' }}
           >
             {children(() => setOpen(false))}

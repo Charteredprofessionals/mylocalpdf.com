@@ -11,7 +11,6 @@ import { useAppStore } from '@/state/store';
 
 const SignatureModal = dynamic(() => import('./modals/SignatureModal').then((m) => ({ default: m.SignatureModal })));
 const SettingsModal = dynamic(() => import('./modals/SettingsModal').then((m) => ({ default: m.SettingsModal })));
-const ExtractPagesModal = dynamic(() => import('./modals/DocumentModals').then((m) => ({ default: m.ExtractPagesModal })));
 const ImageToPdfModal = dynamic(() => import('./modals/DocumentModals').then((m) => ({ default: m.ImageToPdfModal })));
 const MergeModal = dynamic(() => import('./modals/DocumentModals').then((m) => ({ default: m.MergeModal })));
 const QuickMergeModal = dynamic(() => import('./modals/DocumentModals').then((m) => ({ default: m.QuickMergeModal })));
@@ -48,8 +47,8 @@ export function Modals() {
       return <MergeModal />;
     case 'quickmerge':
       return <QuickMergeModal />;
-    case 'extract':
-      return <ExtractPagesModal />;
+    // U-08 — the dead 'extract' case was removed: SplitModal carries its own
+    // extract mode, so nothing ever set modal='extract'.
     case 'split':
       return <SplitModal />;
     case 'compress':

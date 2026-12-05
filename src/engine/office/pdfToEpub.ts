@@ -2,8 +2,9 @@
 // (upload/engine_extracted/epubConverter.ts), wired to the in-house OCR
 // pipeline so scanned books convert as well.
 //
-// Produces a compliant EPUB: mimetype (stored, first entry), container.xml,
-// one XHTML chapter per page, stylesheet, toc.ncx + content.opf spine.
+// Produces a compliant EPUB 3: mimetype (stored, first entry), container.xml,
+// one XHTML chapter per page, stylesheet, nav.xhtml (epub:type toc) + toc.ncx
+// + content.opf spine.
 
 import JSZip from 'jszip';
 import type { PdfDocumentProxy } from '../pdfRenderer';
@@ -37,6 +38,18 @@ interface PageParagraphItem {
   transform?: number[];
 }
 
+/** pdf.js Util.transform equivalent — 3x2 matrix multiply m1 * m2 (Bug-Hunt C6). */
+function mulTransform(m1: number[], m2: number[]): number[] {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
 /**
  * Assemble the EPUB container from per-page paragraph lists — Task 65
  * (v3.17.0) worker split: chapter XHTML, toc.ncx, content.opf and the JSZip
@@ -48,7 +61,8 @@ interface PageParagraphItem {
  *
  * Moved verbatim from the former fused convertPdfToEpub: one XHTML chapter
  * per page (including blank pages → chapter with just the heading),
- * mimetype stored first, container.xml, stylesheet, toc.ncx + content.opf.
+ * mimetype stored first, container.xml, stylesheet, nav.xhtml (EPUB3 toc) +
+ * toc.ncx + content.opf.
  */
 export async function buildEpubPackage(
   paragraphsPerPage: string[][],
@@ -126,7 +140,30 @@ p {
 `,
   );
 
-  // 5. toc.ncx
+  // 5. nav.xhtml — the EPUB3 nav document is REQUIRED (EPUB3 §3.4.7.2; the
+  // legacy toc.ncx alone made the package invalid for EPUB3 checkers).
+  // Same chapter list as the NCX, same XHTML style as the chapters.
+  zip.file(
+    'OEBPS/nav.xhtml',
+    `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="${escapeXml(bookLanguage)}">
+<head>
+  <title>Table of Contents</title>
+  <link rel="stylesheet" type="text/css" href="style.css"/>
+</head>
+<body>
+  <nav epub:type="toc" id="toc">
+    <h2>Table of Contents</h2>
+    <ol>
+      ${chapters.map((ch) => `<li><a href="${ch.id}.xhtml">${escapeXml(ch.title)}</a></li>`).join('\n      ')}
+    </ol>
+  </nav>
+</body>
+</html>`,
+  );
+
+  // 6. toc.ncx
   const bookUuid = `urn:uuid:${Math.random().toString(36).substring(2, 15)}-${Date.now()}`;
   zip.file(
     'OEBPS/toc.ncx',
@@ -155,7 +192,7 @@ p {
 </ncx>`,
   );
 
-  // 6. content.opf
+  // 7. content.opf
   zip.file(
     'OEBPS/content.opf',
     `<?xml version="1.0" encoding="UTF-8"?>
@@ -164,16 +201,18 @@ p {
     <dc:identifier id="BookId">${bookUuid}</dc:identifier>
     <dc:title>${escapeXml(bookTitle)}</dc:title>
     <dc:creator>${escapeXml(bookAuthor)}</dc:creator>
-    <dc:language>${bookLanguage}</dc:language>
+    <dc:language>${escapeXml(bookLanguage)}</dc:language>
     <dc:date>${new Date().toISOString().split('T')[0]}</dc:date>
     <meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d+Z$/, 'Z')}</meta>
   </metadata>
   <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
     <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
     <item id="style" href="style.css" media-type="text/css"/>
     ${chapters.map((ch) => `<item id="${ch.id}" href="${ch.id}.xhtml" media-type="application/xhtml+xml"/>`).join('\n    ')}
   </manifest>
   <spine toc="ncx">
+    <itemref idref="nav"/>
     ${chapters.map((ch) => `<itemref idref="${ch.id}"/>`).join('\n    ')}
   </spine>
 </package>`,
@@ -250,12 +289,18 @@ export async function convertPdfToEpub(
         if (currentLine.trim()) pageParagraphs.push(currentLine.trim());
       } else {
         // Digital page — group text items into lines by baseline.
+        // Bug-Hunt C6 — raw transform[5] is unrotated user space: on
+        // /Rotate 90/180/270 pages the baseline key collapsed lines (visual y
+        // lives in user x). Map through the page viewport exactly like
+        // textEdit.ts so grouping uses VISUAL y (display frame, y-down).
+        const viewport = page.getViewport({ scale: 1, rotation: info.rotation });
+        const vpTransform = viewport.transform as unknown as number[];
         let currentLineY = -999;
         let currentLineText = '';
         for (const it of items) {
           const str = it.str;
           if (!str) continue;
-          const y = Math.round(it.transform?.[5] ?? 0);
+          const y = Math.round(mulTransform(vpTransform, it.transform ?? [1, 0, 0, 1, 0, 0])[5]);
           if (Math.abs(y - currentLineY) > 8 && currentLineText.trim()) {
             pageParagraphs.push(currentLineText.trim());
             currentLineText = str;

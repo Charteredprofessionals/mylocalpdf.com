@@ -40,7 +40,13 @@ async function replayExportSideChannels(res: ExportWorkerOk): Promise<void> {
   if ('redactStats' in res) {
     setLastRedactStats(res.redactStats as Parameters<typeof setLastRedactStats>[0]);
   }
-  if ('attachmentApply' in res) {
+  // X-02 — skip the attachment replay on the pendingBurn path: the worker
+  // realm returned from the core BEFORE its attachment block ran, so the
+  // frame's attachmentApply is a stale leftover (null, or a previous op's
+  // stats from the same worker session). The main-thread finisher
+  // (finishExportWithBurn → setLastAttachmentApply) sets the real stats for
+  // THIS export — replaying the stale value would clobber them.
+  if ('attachmentApply' in res && !res.pendingBurn) {
     setLastAttachmentApply(res.attachmentApply as Parameters<typeof setLastAttachmentApply>[0]);
   }
 }
@@ -50,15 +56,23 @@ async function replayExportSideChannels(res: ExportWorkerOk): Promise<void> {
  *  failure exactly like the pre-Task-62 inline pass. */
 async function finishExportResult(res: ExportWorkerOk, input: ExportInput): Promise<Uint8Array> {
   if (res.pendingBurn) {
+    const pending = res.pendingBurn;
     try {
       const { finishExportWithBurn } = await import('./rasterize');
+      // X-02 — the attachment fields travel with the input so the finisher
+      // can re-apply them to its REBUILT document (the rebuild's copyPages
+      // drops the source /Names tree; without this they were silently
+      // dropped on every text-edit export). input.attachments mirrors
+      // pending.attachments — the core copies it into the payload verbatim.
       const bytes = await finishExportWithBurn(
-        res.pendingBurn.intermediate,
+        pending.intermediate,
         input.pages,
-        new Set(res.pendingBurn.editedPages),
+        new Set(pending.editedPages),
         input.fileName,
         input.burnDpi,
         input.burnJpegQuality,
+        input.attachments,
+        input.attachmentsOpenOnLaunch,
       );
       logAction('export', input.fileName, `${input.pages.length} pages (burn finished on main thread)`);
       return bytes;
@@ -68,8 +82,63 @@ async function finishExportResult(res: ExportWorkerOk, input: ExportInput): Prom
         input.fileName,
         burnError instanceof Error ? burnError.message : String(burnError),
       );
-      // Fail-open: the vector intermediate is a complete, valid export.
-      return res.pendingBurn.intermediate;
+      // Fail-open — X-02 hardening: this path used to return the vector
+      // intermediate AS-IS, but that document was serialized BEFORE the
+      // core's attachment block (the pendingBurn early-return), so the
+      // session's attachments were silently dropped whenever the burn
+      // failed. Salvage them here: reload the intermediate (pdf-lib cannot
+      // mutate a serialized copy — same load as the finisher), re-apply the
+      // attachments with the core's exact fail-open contract (unreadable
+      // record → dropped with an audit row, export continues), sweep the
+      // orphans (this path ships an UNSWEPT intermediate — the main path
+      // sweeps at its own save), heal FontFile2 /Length1 for parity with
+      // the finisher, and re-save. Any salvage failure keeps the historical
+      // behavior: the untouched intermediate is still a complete, valid
+      // export.
+      try {
+        const [{ PDFDocument }, { applyAttachmentsToDoc, setLastAttachmentApply }, { gcOrphansWithAudit }, { ensureFontFileLength1 }] =
+          await Promise.all([
+            import('pdf-lib'),
+            import('./attachments'),
+            import('./reachabilityGc'),
+            import('./pdfExporter'),
+          ]);
+        const doc = await PDFDocument.load(pending.intermediate, { ignoreEncryption: true });
+        if (input.attachments) {
+          try {
+            const attStats = applyAttachmentsToDoc(
+              doc,
+              input.attachments,
+              input.attachmentsOpenOnLaunch ?? false,
+            );
+            setLastAttachmentApply(attStats);
+            if (attStats.embedded > 0 || attStats.dropped > 0) {
+              logAction(
+                'attachment-apply',
+                input.fileName,
+                `embedded:${attStats.embedded} dropped:${attStats.dropped}${attStats.openOnLaunch ? ' openOnLaunch' : ''}`,
+              );
+            }
+          } catch (attachError) {
+            setLastAttachmentApply({ embedded: 0, dropped: input.attachments.length, openOnLaunch: false });
+            logAction(
+              'attachment-apply-failed',
+              input.fileName,
+              attachError instanceof Error ? attachError.message : String(attachError),
+            );
+          }
+        }
+        gcOrphansWithAudit(doc, input.fileName, 'burn-fallback');
+        await ensureFontFileLength1(doc);
+        return await doc.save({ useObjectStreams: true });
+      } catch (salvageError) {
+        logAction(
+          'burn-fallback-failed',
+          input.fileName,
+          salvageError instanceof Error ? salvageError.message : String(salvageError),
+        );
+        return pending.intermediate;
+      }
     }
   }
   return res.bytes as Uint8Array;
@@ -79,7 +148,11 @@ async function finishExportResult(res: ExportWorkerOk, input: ExportInput): Prom
  * Save/export the modified document. Worker path: the core runs off-thread and
  * returns either final bytes or a pendingBurn intermediate (finished here on
  * the main thread). Falls back to the identical synchronous pipeline on any
- * worker failure.
+ * worker failure — including a timeout, which latches the worker path off for
+ * the session (ExportWorkerTimeoutError, E-01) so no second op can enter a
+ * worker that may still be chewing. The fallback is OBSERVABLE: every
+ * fallback logs an `export-worker-failed` audit row before re-running the
+ * sync core (E-01 — previously it silently re-exported on the main thread).
  */
 export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array> {
   try {
@@ -94,7 +167,18 @@ export async function exportModifiedPdf(input: ExportInput): Promise<Uint8Array>
     if (res.error) throw new Error(res.error);
     await replayExportSideChannels(res);
     return await finishExportResult(res, input);
-  } catch {
+  } catch (workerError) {
+    // E-01 — log the fallback honestly before re-running the sync core: a
+    // multi-MB document that just fell back to the main thread is a
+    // user-observable latency event, and a timeout additionally means the
+    // worker path is now latched off for the whole session. The reason (a
+    // distinguishable ExportWorkerTimeoutError message, or the op's error)
+    // lands verbatim in the Bug & Crash Capture trail.
+    logAction(
+      'export-worker-failed',
+      input.fileName,
+      workerError instanceof Error ? workerError.message : String(workerError),
+    );
     const { exportModifiedPdfCore } = await import('./pdfExporter');
     const coreRes = await exportModifiedPdfCore(input);
     const res: ExportWorkerOk = coreRes.pendingBurn

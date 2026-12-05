@@ -10,7 +10,23 @@ const ex = (pick: (m: typeof import('../exportActions')) => unknown) =>
 import { ColorPicker } from './shared';
 
 export function ProtectToolbar() {
-  const { watermark, bates, headerFooter, activeTool, defaults } = useAppStore();
+  const { watermark, bates, headerFooter, activeTool, defaults, fileBytes } = useAppStore();
+  const rebuildDecrypted = () => {
+    // Unlock-path guard (Bug-Hunt 2026-12-05): rebuild-decrypted exists for
+    // ENCRYPTED sources (their only exportable form is a raster rebuild).
+    // On an unencrypted document it would rasterize a copy with no annotation
+    // covers and no markups — point those users at Save instead.
+    if (!fileBytes) return;
+    void import('@/engine/protect')
+      .then(async (p) => {
+        if (await p.isPdfEncrypted(fileBytes)) {
+          ex((m) => m.rebuildDecryptedCopy());
+        } else {
+          store.toast('This document is not encrypted — use Save (Ctrl+S) to download your edited copy');
+        }
+      })
+      .catch(() => store.toast('Could not check encryption — try again'));
+  };
   return (
     <div className="toolbar" role="toolbar" aria-label="Protect tools">
       <div className="toolbar-group">
@@ -39,7 +55,7 @@ export function ProtectToolbar() {
         <button className="tool-btn" onClick={() => store.openModal('advancedocr')} title="Recognize scanned pages — burn an invisible, searchable text layer">
           <ScanSearch size={15} /> Advanced OCR
         </button>
-        <button className="tool-btn" onClick={() => ex((m) => m.rebuildDecryptedCopy())} title="Download a copy without a password (pages re-rendered as images)">
+        <button className="tool-btn" onClick={rebuildDecrypted} title="Download a copy without a password (pages re-rendered as images)">
           <Unlock size={15} /> Rebuild decrypted
         </button>
       </div>

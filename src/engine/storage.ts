@@ -3,6 +3,7 @@
 // localStorage `pdfedito_recent_files` guarded LRU (validate, cap 10, no throw).
 
 import { ERROR_CODES, wrapError } from './errors';
+import { logAction } from './audit';
 import type { AnyAnnotation, PageInfo, RecentFile } from '@/state/types';
 
 const DB_NAME = 'pdfedito';
@@ -44,8 +45,16 @@ export async function saveSession(session: WorkingSession): Promise<void> {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(wrapError(ERROR_CODES.STORAGE_FAILED, tx.error, 'saveSession'));
     });
-  } catch {
-    // Storage failures must never break the editing session (guarded, B10)
+  } catch (error) {
+    // Storage failures must never break the editing session (guarded, B10) —
+    // but they must not be FULLY silent (M-05): an audit-ring row is the
+    // engine-level surface (the live persist pipeline additionally toasts via
+    // storeCore's announcePersistFailure).
+    logAction(
+      'session-save-failed',
+      'IndexedDB',
+      error instanceof Error ? error.message : String(error),
+    );
   } finally {
     // Bug-Hunt C9 — close on EVERY path: a failed autosave used to leak one
     // IndexedDB connection per save (~every 1.5 s while editing near quota).
@@ -88,26 +97,55 @@ export async function clearSession(): Promise<void> {
   }
 }
 
+// ---- recent files (localStorage, guarded LRU) ----
+
+/** S-09 — stored names are length-capped and trimmed at BOTH the read and
+ * write boundary; a tampered entry must not smuggle a multi-MB string into
+ * every welcome-screen render. */
+const MAX_RECENT_NAME_LENGTH = 200;
+
+/** Keep a size only when it is a finite non-negative number (S-09: a NaN or
+ * negative size would otherwise flow straight out of localStorage into the
+ * recents UI); anything else drops the optional field. */
+function saneRecentSize(size: unknown): number | undefined {
+  return typeof size === 'number' && Number.isFinite(size) && size >= 0 ? size : undefined;
+}
+
 export function loadRecentFiles(): RecentFile[] {
   try {
     const raw = localStorage.getItem(RECENTS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (f): f is RecentFile =>
-          f && typeof f.name === 'string' && typeof f.lastOpened === 'number',
-      )
-      .slice(0, 10);
+    // S-09 — every field is sanitized, not just checked for presence: names
+    // are trimmed + length-capped, sizes finite non-negative, timestamps
+    // finite, and duplicates (case-insensitive) collapse to the newest entry.
+    const out: RecentFile[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (out.length >= 10) break;
+      if (!item || typeof item.name !== 'string') continue;
+      const name = item.name.trim().slice(0, MAX_RECENT_NAME_LENGTH);
+      if (!name) continue;
+      if (typeof item.lastOpened !== 'number' || !Number.isFinite(item.lastOpened)) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ name, lastOpened: item.lastOpened, sizeBytes: saneRecentSize(item.sizeBytes) });
+    }
+    return out;
   } catch {
     return [];
   }
 }
 
 export function addRecentFile(name: string, sizeBytes?: number): RecentFile[] {
-  const list = loadRecentFiles().filter((f) => f.name !== name);
-  list.unshift({ name, lastOpened: Date.now(), sizeBytes });
+  // S-09 — dedupe case-insensitively (matching uniquifyName's spirit) and
+  // enforce the same name cap the load path applies, so a hostile File name
+  // cannot grow the stored entry beyond what loadRecentFiles would accept.
+  const clean = name.trim().slice(0, MAX_RECENT_NAME_LENGTH) || name;
+  const list = loadRecentFiles().filter((f) => f.name.toLowerCase() !== clean.toLowerCase());
+  list.unshift({ name: clean, lastOpened: Date.now(), sizeBytes: saneRecentSize(sizeBytes) });
   const capped = list.slice(0, 10);
   try {
     localStorage.setItem(RECENTS_KEY, JSON.stringify(capped));

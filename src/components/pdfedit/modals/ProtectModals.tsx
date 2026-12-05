@@ -8,7 +8,7 @@ import { store } from '@/state/store';
 import { Modal } from './Modal';
 import { NumberInput } from '../controls';
 import { isSafeLinkUrl } from '@/engine/sanitize';
-import { extractPageText, renderPageToDataUrl } from '@/engine/pdfRenderer';
+import { extractPageText, loadDocument, renderPageToDataUrl, type LoadedDocument } from '@/engine/pdfRenderer';
 import { triggerAutoDownload } from '@/engine/storage';
 import { logAction } from '@/engine/audit';
 import { loadImageFromUrl, preprocessImageForOcrAsync, type OcrPreprocessStats } from '@/engine/ocrEngine';
@@ -239,6 +239,10 @@ export function LinkModal() {
 
 /* -------------------------- Extract text -------------------------- */
 
+// X-01 follow-up: both extraction paths read the EXPORTED (redacted, edited)
+// document, never the live one — redacted text still lives in the live doc.
+import { exportedPageInfos, loadExportedDoc } from '../exportActions';
+
 export function TextExtractModal() {
   const { pages, currentPageIndex, pdfDoc, fileName } = store.getSnapshot();
   const [scope, setScope] = useState<'current' | 'all'>('all');
@@ -252,31 +256,51 @@ export function TextExtractModal() {
   const extractEmbedded = async () => {
     if (!pdfDoc) return;
     setBusy(true);
+    let fresh: LoadedDocument | null = null;
     try {
+      // X-01 follow-up: preview the EXPORTED (redacted, edited) document.
+      fresh = await loadExportedDoc('Preparing secure export…');
+      const infos = exportedPageInfos(fresh, pages);
       const idx = scope === 'current'
         ? [currentPageIndex]
-        : pages.map((_, i) => i);
+        : infos.map((_, i) => i);
       const parts: string[] = [];
       for (const i of idx) {
-        const p = pages[i];
         parts.push(`----- Page ${i + 1} -----\n`);
-        if (!p.isBlank) parts.push(await extractPageText(pdfDoc, p.originalIndex));
+        if (!infos[i].isBlank) parts.push(await extractPageText(fresh.pdfDoc, infos[i].originalIndex));
         parts.push('\n\n');
       }
       setText(parts.join(''));
       logAction('extract-text-preview', fileName, `${idx.length} pages`);
+    } catch {
+      // Fail-closed honesty: the export gate (or extraction) can genuinely
+      // fail — surface it instead of the historical silent no-op.
+      store.toast('Text extraction failed');
     } finally {
       setBusy(false);
+      if (fresh) {
+        try {
+          await fresh.pdfDoc.loadingTask.destroy();
+        } catch {
+          // destroy best-effort
+        }
+      }
     }
   };
 
   const runOcr = async () => {
     if (!pdfDoc || !ocrConsent) return;
     setOcrRunning(true);
-    const taskId = `ocr-${Date.now()}`;
-    store.setBackgroundTask({ id: taskId, label: 'OCR running (background)', progress: 0, startedAt: Date.now() });
     let worker: TesseractWorkerLike | null = null;
+    let fresh: LoadedDocument | null = null;
     try {
+      // X-01 follow-up: OCR the EXPORTED (redacted, edited) document — the
+      // live doc still carries redacted-but-present text. The export pass
+      // shows its own "Preparing secure export…" background task first.
+      fresh = await loadExportedDoc('Preparing secure export…');
+      const infos = exportedPageInfos(fresh, pages);
+      const taskId = `ocr-${Date.now()}`;
+      store.setBackgroundTask({ id: taskId, label: 'OCR running (background)', progress: 0, startedAt: Date.now() });
       // R8 (audit §9.1): worker core + English language data are self-hosted
       // under /ocr/ — zero third-party network traffic. Bug-Hunt C1: this boot
       // used to call raw createWorker with NO errorHandler, deadline or
@@ -287,7 +311,7 @@ export function TextExtractModal() {
       worker = await getOcrWorker('eng', (m) => {
         if (m.status === 'recognizing text') store.updateBackgroundTaskProgress(taskId, m.progress);
       });
-      const scope_ = scope === 'current' ? [currentPageIndex] : pages.map((_, i) => i);
+      const scope_ = scope === 'current' ? [currentPageIndex] : infos.map((_, i) => i);
       const parts: string[] = [];
       const preStats: OcrPreprocessStats[] = [];
       // Bug-Hunt C3 — mark the shared singleton busy across the batch so a
@@ -298,11 +322,11 @@ export function TextExtractModal() {
       try {
         for (let n = 0; n < scope_.length; n++) {
           const i = scope_[n];
-          const p = pages[i];
+          const info = infos[i];
           parts.push(`----- Page ${i + 1} -----\n`);
-          if (!p.isBlank) {
+          if (!info.isBlank) {
             // PNG (not JPEG) — binarization-friendly edges, no chroma artifacts.
-            const dataUrl = await renderPageToDataUrl(pdfDoc, p.originalIndex, p.rotation, 1700, 'image/png');
+            const dataUrl = await renderPageToDataUrl(fresh.pdfDoc, info.originalIndex, info.rotation, 1700, 'image/png');
             let ocrInput: string = dataUrl;
             if (enhance) {
               // Advanced pre-processing: contrast stretch -> deskew -> Otsu
@@ -350,6 +374,17 @@ export function TextExtractModal() {
       logAction('ocr-error', fileName, error instanceof Error ? error.message : String(error));
       store.toast('OCR failed — see Settings → Bug & Crash Capture');
     } finally {
+      if (fresh) {
+        // Release the temporary pdf.js document (pdfRenderer exposes no
+        // destroy helper yet — loadingTask.destroy() is the typed public
+        // teardown; PDFDocumentProxy.destroy is absent from the pdfjs-dist 6
+        // typings).
+        try {
+          await fresh.pdfDoc.loadingTask.destroy();
+        } catch {
+          // destroy best-effort
+        }
+      }
       // Always release the WASM worker thread — previously leaked on error paths.
       // (terminateOcrWorker honors the C3 busy-guard and notes prefetch state.)
       try {
@@ -451,6 +486,9 @@ import {
   OCR_LANGS,
   type OcrLangStatus,
 } from '@/engine/ocrLangs';
+// X-01 (Bug-Hunt 2026-12-05): the searchable layer is built from the EXPORTED
+// (redacted, edited) document, never the live/raw one — see run() below.
+import { getExportedStateBytes } from '../exportActions';
 
 export function AdvancedOcrModal() {
   const { pages, currentPageIndex, pdfDoc, fileName, fileBytes } = store.getSnapshot();
@@ -485,25 +523,32 @@ export function AdvancedOcrModal() {
     setRunning(true);
     setResult(null);
     setResultBlob(null);
-    const taskId = `advocr-${Date.now()}`;
-    store.setBackgroundTask({
-      id: taskId,
-      label: needsDownload
-        ? `Advanced OCR — downloading ${picked?.name ?? lang} data (~${picked?.approxMb ?? '?'} MB, one-time)…`
-        : 'Advanced OCR (searchable layer)',
-      progress: 0,
-      startedAt: Date.now(),
-    });
+    let fresh: LoadedDocument | null = null;
     try {
-      const targets = scope === 'current' ? [pages[currentPageIndex]] : pages;
+      // X-01 (Bug-Hunt 2026-12-05): build the searchable layer from the
+      // EXPORTED (redacted, edited) document — the raw original bytes still
+      // carry redacted-but-extractable text and pages deleted afterwards.
+      // Fail-closed: an export failure aborts the run in the catch below and
+      // NEVER falls back to the unredacted source.
+      const exported = await getExportedStateBytes('Preparing secure export…');
+      const taskId = `advocr-${Date.now()}`;
+      store.setBackgroundTask({
+        id: taskId,
+        label: needsDownload
+          ? `Advanced OCR — downloading ${picked?.name ?? lang} data (~${picked?.approxMb ?? '?'} MB, one-time)…`
+          : 'Advanced OCR (searchable layer)',
+        progress: 0,
+        startedAt: Date.now(),
+      });
+      fresh = await loadDocument(exported);
+      const targets = scope === 'current' ? [fresh.pages[currentPageIndex]] : fresh.pages;
       const out = await buildSearchableOcrPdf(
-        fileBytes,
-        pdfDoc,
+        exported,
+        fresh.pdfDoc,
         targets, // full PageInfo — viewX/viewY ride through for origin-correct text placement (Bug-Hunt A3)
         {
           lang,
           onProgress: (fraction, status) => {
-            store.updateBackgroundTaskProgress(taskId, fraction);
             store.setBackgroundTask({ id: taskId, label: `Advanced OCR — ${status}`, progress: fraction, startedAt: Date.now() });
           },
         },
@@ -525,7 +570,11 @@ export function AdvancedOcrModal() {
     } catch (error) {
       store.setBackgroundTask(null);
       logAction('advanced-ocr-error', fileName, error instanceof Error ? error.message : String(error));
-      if (needsDownload) {
+      if (error instanceof Error && error.message.startsWith('secure export failed')) {
+        // X-01: the export pass failed — say so; do NOT blame the language
+        // download (fail-closed abort, nothing was leaked or downloaded).
+        store.toast(`Advanced OCR failed — ${error.message}`);
+      } else if (needsDownload) {
         store.toast(
           `Could not download the ${picked?.name ?? lang} OCR data (~${picked?.approxMb ?? '?'} MB). Check your connection and try again — English works offline.`,
         );
@@ -534,6 +583,17 @@ export function AdvancedOcrModal() {
       }
     } finally {
       setRunning(false);
+      if (fresh) {
+        // Release the temporary pdf.js document (pdfRenderer exposes no
+        // destroy helper yet — loadingTask.destroy() is the typed public
+        // teardown; PDFDocumentProxy.destroy is absent from the pdfjs-dist 6
+        // typings).
+        try {
+          await fresh.pdfDoc.loadingTask.destroy();
+        } catch {
+          // destroy best-effort
+        }
+      }
     }
   };
 
@@ -611,9 +671,7 @@ export function AdvancedOcrModal() {
                 </span>
               ))}
             </div>
-            <button className="btn small" style={{ marginTop: 6 }} onClick={openInEditor}>
-              <FolderOpen size={13} /> Open in editor to select &amp; edit the recognized text
-            </button>
+            {/* single "Open in editor" action — the modal footer owns it (dedup 14e) */}
           </div>
         </div>
       )}
@@ -625,23 +683,70 @@ export function AdvancedOcrModal() {
 
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import type { PreflightReport } from '@/engine/office/preflight';
+import { checkPdfACompliance } from '../exportActions';
 
 export function PreflightModal() {
-  const report = (typeof window !== 'undefined'
-    ? (window as unknown as Record<string, unknown>).__pdfeditPreflight
-    : null) as PreflightReport | null;
+  // U-02 (Bug-Hunt 2026-12-05): the Welcome "Check PDF/A" card opens this
+  // modal without running the check first (window.__pdfeditPreflight is
+  // written only by checkPdfACompliance), so it dead-ended on "No report
+  // available". The modal now auto-runs the check on mount when no report
+  // exists yet, shows its own busy indicator, and keeps a manual re-run
+  // button for every other entry path. NOTE: the window global hand-off is
+  // checkPdfACompliance's existing side effect — relied on for now (single
+  // writer, read on demand).
+  const { docLoaded } = store.getSnapshot();
+  const [report, setReport] = useState<PreflightReport | null>(() =>
+    (typeof window !== 'undefined'
+      ? (window as unknown as Record<string, unknown>).__pdfeditPreflight
+      : null) as PreflightReport | null,
+  );
+  const [running, setRunning] = useState(false);
+  const [attempted, setAttempted] = useState(false);
+  const autoRan = useRef(false);
+
+  const runCheck = async () => {
+    if (running) return;
+    setRunning(true);
+    try {
+      // checkPdfACompliance owns its failures (toast + background task) and
+      // no-ops without a loaded document — the report global then simply
+      // stays absent and the honest empty state below renders.
+      await checkPdfACompliance();
+      setReport(
+        (window as unknown as Record<string, unknown>).__pdfeditPreflight as PreflightReport | null,
+      );
+    } finally {
+      setRunning(false);
+      setAttempted(true);
+    }
+  };
+
+  useEffect(() => {
+    if (autoRan.current) return; // StrictMode double-invoke guard
+    autoRan.current = true;
+    // Deferred: react-hooks/set-state-in-effect forbids a synchronous
+    // setState path inside the effect body (runCheck sets `running` first);
+    // a macrotask keeps the auto-run while satisfying the rule.
+    const t = setTimeout(() => {
+      if (!report) void runCheck();
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
 
   return (
     <Modal
       title="PDF/A-1b archival preflight"
       onClose={() => store.closeModal()}
       footer={
-        <button className="btn primary" onClick={() => store.closeModal()}>Close</button>
+        <>
+          <button className="btn" onClick={() => void runCheck()} disabled={running}>
+            {running ? <span className="pe-spinner" /> : 'Re-run check'}
+          </button>
+          <button className="btn primary" onClick={() => store.closeModal()}>Close</button>
+        </>
       }
     >
-      {!report ? (
-        <p className="hint">No report available — run Preflight from the Export section.</p>
-      ) : (
+      {report ? (
         <>
           <div className="prop-row">
             {report.isPdfA1bCompliant
@@ -660,6 +765,12 @@ export function PreflightModal() {
             </div>
           )}
         </>
+      ) : running ? (
+        <p className="hint"><span className="pe-spinner" /> Running PDF/A-1b preflight…</p>
+      ) : attempted && docLoaded ? (
+        <p className="hint">Preflight could not complete — check the notification for details.</p>
+      ) : (
+        <p className="hint">No report available — run Preflight from the Export section.</p>
       )}
     </Modal>
   );

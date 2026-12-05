@@ -205,11 +205,6 @@ export function AttachmentsDrawer() {
     const closeBtn = drawer.querySelector<HTMLElement>('.att-close');
     closeBtn?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        close();
-        return;
-      }
       if (e.key !== 'Tab') return;
       const list = focusables();
       if (!list.length) return;
@@ -224,7 +219,21 @@ export function AttachmentsDrawer() {
       }
     };
     drawer.addEventListener('keydown', onKey);
-    return () => drawer.removeEventListener('keydown', onKey);
+    // U-10 — Esc was bound on the drawer element only, so once focus fell to
+    // <body> the key stopped closing it. Document-level listener closes the
+    // gap; gated on NO store modal being open so Escaping a dialog stacked
+    // above the drawer never also tears the drawer down.
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !store.getSnapshot().modal) {
+        e.stopPropagation();
+        close();
+      }
+    };
+    document.addEventListener('keydown', onDocKey);
+    return () => {
+      drawer.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onDocKey);
+    };
   }, [attachmentsDrawerOpen, close]);
 
   if (!attachmentsDrawerOpen) return null;

@@ -154,60 +154,138 @@ export function currentDocEpoch(): number {
   return docEpoch;
 }
 
-export async function renderPageToCanvas(
+/** Handle for one in-flight page raster (Bug-Hunt M-01). The caller cancels a
+ * superseded request; its result is then discarded instead of painting over
+ * the newer render ("last-completed wins" used to let a slow old zoom win). */
+export interface PageRenderHandle {
+  /** Resolves when the raster is painted — or REJECTS on a genuine
+   * PAGE_RENDER_FAILED (cancels resolve silently). */
+  promise: Promise<void>;
+  /** Abort the render. Safe at any point (before/during/after completion):
+   * it flips a synchronous stale flag checked after every await and cancels
+   * the underlying pdf.js RenderTask mid-raster. */
+  cancel(): void;
+}
+
+export function renderPageToCanvas(
   pdfDoc: PdfDocumentProxy,
   { canvas, pageIndex, zoom, rotation }: RenderTarget,
-): Promise<void> {
-  try {
-    const page = await pdfDoc.getPage(pageIndex + 1);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const base = page.getViewport({ scale: zoom * dpr, rotation });
-    if (!(base.width > 0) || !(base.height > 0)) {
-      throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, 'degenerate page box');
-    }
-    const k = clampScale(base.width, base.height);
-    const viewport = page.getViewport({ scale: zoom * dpr * k, rotation });
-    const w = Math.max(1, Math.floor(viewport.width));
-    const h = Math.max(1, Math.floor(viewport.height));
-    const context = canvas.getContext('2d', { alpha: false });
-    if (!context) throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, '2D context unavailable');
-    canvas.width = w;
-    canvas.height = h;
-    canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
-    canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
+): PageRenderHandle {
+  // `cancelled` is flipped SYNCHRONOUSLY by cancel() and re-checked after
+  // every await resume, so an aborted request can never resize or paint the
+  // visible canvas (a resize alone would blank a newer render's output).
+  let cancelled = false;
+  // pdf.js page.render() returns a RenderTask with .cancel() — typed
+  // structurally here, matching the file's derived-type style.
+  let task: { cancel: () => void; promise: Promise<void> } | null = null;
+  // The epoch at request time: a document swap mid-flight must neither cache
+  // this raster under the NEW epoch's key nor paint it onto a canvas the new
+  // document already owns (same guard family as the cache key below).
+  const epochAtStart = docEpoch;
+  const promise = (async (): Promise<void> => {
+    try {
+      const page = await pdfDoc.getPage(pageIndex + 1);
+      if (cancelled || docEpoch !== epochAtStart) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const base = page.getViewport({ scale: zoom * dpr, rotation });
+      if (!(base.width > 0) || !(base.height > 0)) {
+        throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, 'degenerate page box');
+      }
+      const k = clampScale(base.width, base.height);
+      const viewport = page.getViewport({ scale: zoom * dpr * k, rotation });
+      const w = Math.max(1, Math.floor(viewport.width));
+      const h = Math.max(1, Math.floor(viewport.height));
+      const context = canvas.getContext('2d', { alpha: false });
+      if (!context) throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, '2D context unavailable');
+      canvas.width = w;
+      canvas.height = h;
+      canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
+      canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
 
-    // ---- raster cache: annotation edits / page revisits must not re-raster ----
-    // Key covers every input that changes pixels (doc epoch, page, zoom, dpr,
-    // rotation, size). Cache holds offscreen canvases; painting one onto the
-    // visible canvas via drawImage is ~100× cheaper than a pdf.js raster pass.
-    const key = `${docEpoch}|${pageIndex}|${zoom}|${dpr}|${rotation}|${w}x${h}`;
-    const hit = rasterCache.get(key);
-    if (hit) {
-      // LRU touch
-      rasterCache.delete(key);
-      rasterCache.set(key, hit);
-      context.drawImage(hit.canvas, 0, 0, w, h);
-      return;
+      // ---- raster cache: annotation edits / page revisits must not re-raster ----
+      // Key covers every input that changes pixels (doc epoch, page, zoom, dpr,
+      // rotation, size). Cache holds offscreen canvases; painting one onto the
+      // visible canvas via drawImage is ~100× cheaper than a pdf.js raster pass.
+      const key = `${epochAtStart}|${pageIndex}|${zoom}|${dpr}|${rotation}|${w}x${h}`;
+      const hit = rasterCache.get(key);
+      if (hit) {
+        // LRU touch
+        rasterCache.delete(key);
+        rasterCache.set(key, hit);
+        if (cancelled || docEpoch !== epochAtStart) return;
+        context.drawImage(hit.canvas, 0, 0, w, h);
+        return;
+      }
+      const off = document.createElement('canvas');
+      off.width = w;
+      off.height = h;
+      const offCtx = off.getContext('2d', { alpha: false });
+      if (!offCtx) throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, '2D context unavailable');
+      task = page.render({ canvas: off, canvasContext: offCtx, viewport });
+      try {
+        await task.promise;
+      } finally {
+        task = null;
+      }
+      // A COMPLETED raster stays cache-worthy even when its request was
+      // superseded mid-flight — the offscreen buffer is not the visible
+      // canvas, and the key is epoch-scoped so it can never satisfy a
+      // different document. A rejected (cancelled/incomplete) render never
+      // reaches this line, so partial output is never cached.
+      rasterCache.set(key, { canvas: off, pixels: w * h });
+      rasterCachePixels += w * h;
+      while (rasterCache.size > 1 && rasterCachePixels > RASTER_CACHE_MAX_PIXELS) {
+        const oldest = rasterCache.keys().next().value as string | undefined;
+        if (oldest === undefined) break;
+        const evicted = rasterCache.get(oldest);
+        rasterCache.delete(oldest);
+        if (evicted) rasterCachePixels -= evicted.pixels;
+      }
+      // The visible canvas belongs to the newest request only.
+      if (cancelled || docEpoch !== epochAtStart) return;
+      context.drawImage(off, 0, 0, w, h);
+    } catch (error) {
+      // Aborted renders reject by design (RenderTask.cancel, destroyed worker
+      // after a document swap) — stay silent; the hook's stale-token/epoch
+      // guards own those. Only genuine failures propagate.
+      if (cancelled || docEpoch !== epochAtStart) return;
+      if (error instanceof PdfEditError) throw error;
+      throw wrapError(ERROR_CODES.PAGE_RENDER_FAILED, error, `render page ${pageIndex + 1}`);
     }
-    const off = document.createElement('canvas');
-    off.width = w;
-    off.height = h;
-    const offCtx = off.getContext('2d', { alpha: false });
-    if (!offCtx) throw new PdfEditError(ERROR_CODES.PAGE_RENDER_FAILED, '2D context unavailable');
-    await page.render({ canvas: off, canvasContext: offCtx, viewport }).promise;
-    rasterCache.set(key, { canvas: off, pixels: w * h });
-    rasterCachePixels += w * h;
-    while (rasterCache.size > 1 && rasterCachePixels > RASTER_CACHE_MAX_PIXELS) {
-      const oldest = rasterCache.keys().next().value as string | undefined;
-      if (oldest === undefined) break;
-      const evicted = rasterCache.get(oldest);
-      rasterCache.delete(oldest);
-      if (evicted) rasterCachePixels -= evicted.pixels;
-    }
-    context.drawImage(off, 0, 0, w, h);
-  } catch (error) {
-    if (error instanceof PdfEditError) throw error;
-    throw wrapError(ERROR_CODES.PAGE_RENDER_FAILED, error, `render page ${pageIndex + 1}`);
+  })();
+  return {
+    promise,
+    cancel() {
+      if (cancelled) return;
+      cancelled = true;
+      try {
+        task?.cancel();
+      } catch {
+        // the render may have already finished or failed — nothing to cancel
+      }
+      task = null;
+    },
+  };
+}
+
+/**
+ * Tear down a pdf.js document proxy (worker + parsed data) — Bug-Hunt M-04:
+ * without this, every document swap leaked the previous document's parsed
+ * structures and worker for the rest of the session. Best-effort by design:
+ * destroy() rejects while renders are still in flight, and those rejections
+ * are expected (the render hook's cancel/stale-token handling treats them as
+ * cancellation), so cleanup must never fail or delay the swap. Swap sites
+ * call this AFTER the new proxy is assigned: the outgoing doc is already
+ * unreferenced by state, and any late paint from it is discarded by the
+ * epoch guard above.
+ */
+export function destroyPdfDoc(doc: PdfDocumentProxy | null | undefined): void {
+  if (!doc) return;
+  try {
+    const done = (doc as { destroy?: () => Promise<void> }).destroy?.();
+    if (done && typeof done.catch === 'function') done.catch(() => undefined);
+  } catch {
+    // a broken proxy must never break the swap
   }
 }
 

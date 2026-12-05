@@ -4,8 +4,8 @@
 // Open PDF (picker + drag-drop), Create Blank, Image→PDF, Recent files (LRU 10).
 // Task 66: Quick Tools expanded to 12 cards with a strict NO-REPEATS policy —
 // the hero owns Open / Create Blank / Image → PDF, so the grid never repeats
-// them; within the grid each card is one distinct capability (Split covers
-// extract — 'extract' is the same modal family, not a separate card).
+// them; within the grid each card is one distinct capability (Split's modal
+// carries its own extract mode — there is no separate 'extract' modal).
 
 import { useRef, useState } from 'react';
 import Link from 'next/link';
@@ -120,8 +120,9 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
       {/* Quick tools — one-click jumps into the editor's tool set (Task 66:
           12 cards, each a distinct capability). NO-REPEATS policy: actions the
           hero buttons already own (Open, Create Blank, Image → PDF) never get
-          a card, and no two cards share a modal ('extract' renders the same
-          split/extract modal as 'split', so Split is the single entry).
+          a card, and no two cards share a modal (Split's modal has a built-in
+          extract mode — there is no separate 'extract' modal; U-08 removed the
+          dead id).
           Headless tools (Merge) open their modal directly; document tools pick
           a PDF and land in the editor with the tool modal already open.
           Everything stays local — no uploads, per ADR-0001. */}

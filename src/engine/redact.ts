@@ -11,9 +11,11 @@
 //   1. Tokenize each content stream at byte level (strings, names, numbers,
 //      arrays, dicts, inline images), preserving exact spans so untouched
 //      operators are copied verbatim.
-//   2. Execute the content-stream state machine: CTM (cm/q/Q), text state
+//   2. Execute the content-stream state machine: CTM (cm/q/Q — seeded with a
+//      base CTM: identity for page content, form /Matrix first then the
+//      invoking CTM for Form XObjects, ISO 32000-1 §8.10.2), text state
 //      (Tf Tc Tw Tz Ts TL), text matrix (BT ET Tm Td TD T*), recursing into
-//      Form XObjects (Do) with CTM·Matrix folded into the base transform.
+//      Form XObjects (Do).
 //   3. For every text-showing operator (Tj ' " TJ) compute each glyph's
 //      bounding box in user space from the font metrics (/Widths, Type0 /W,
 //      standard-14 AFM via @pdf-lib/standard-fonts) and kill every glyph
@@ -247,7 +249,11 @@ type Mat = [number, number, number, number, number, number];
 const IDENTITY: Mat = [1, 0, 0, 1, 0, 0];
 
 function mul(m1: Mat, m2: Mat): Mat {
-  // m1 × m2 — m2 maps first (PDF concatenation convention)
+  // mul(A, B) applies A to the point FIRST, then B (composition B∘A): the
+  // cm/Td/T* sites pass the new inner transform first, and glyph geometry
+  // composes inner→outer as mul(tm, ctm). The old "m2 maps first" note was
+  // inverted — reading it is what produced the mul(ctm, tm)/mul(ctm, mtx)
+  // order bugs. Verify new call sites against this comment, not ×-notation.
   return [
     m1[0] * m2[0] + m1[1] * m2[2],
     m1[0] * m2[1] + m1[1] * m2[3],
@@ -639,8 +645,12 @@ function killTest(rects: RedactRect[], x0: number, y0: number, x1: number, y1: n
   return false;
 }
 
-/** User-space AABB of one glyph (LOCAL box: x∈[0,glyphW], y∈[y0,y1] — the
- *  pen position is already inside tm's translation); true if it hits any rect. */
+/** Page-user-space AABB of one glyph (LOCAL box: x∈[0,glyphW], y∈[y0,y1] — the
+ *  pen position is already inside tm's translation); true if it hits any rect.
+ *  Chain per ISO 32000-1: local point (text space) → tm → the stream's user
+ *  space → ctm → page user space, hence mul(tm, ctm) — mul applies its first
+ *  argument first, so tm composes UNDER ctm. Identity ctm collapses to tm
+ *  exactly, byte-identical to the old mul(ctm, tm) at identity. */
 function glyphHit(
   rects: RedactRect[],
   tm: Mat,
@@ -654,7 +664,7 @@ function glyphHit(
   const bx1 = glyphW + margin;
   const by0 = Math.min(y0, y1) - margin;
   const by1 = Math.max(y0, y1) + margin;
-  const m = mul(ctm, tm);
+  const m = mul(tm, ctm); // tm (text→stream user space) first, then ctm (→page)
   const pts: Array<[number, number]> = [
     [bx0, by0],
     [bx1, by0],
@@ -710,8 +720,9 @@ function rewriteShowOp(
   const margin = fm.exactWidths ? 0 : st.size * 0.15;
 
   // vertical writing — conservative: drop the whole op if its start is inside
+  // (same inner→outer chain as glyphHit: tm first, then ctm)
   if (fm.vertical) {
-    const m = mul(ctm, st.tm);
+    const m = mul(st.tm, ctm);
     const [px, py] = applyPt(m, 0, 0);
     const pad = st.size * 2;
     if (killTest(ctx.rects, px - pad, py - pad, px + pad, py + pad)) {
@@ -727,6 +738,12 @@ function rewriteShowOp(
 
   for (const el of elems) {
     if (el.kind === 'num') {
+      // `"` operands aw ac are SPACING settings (ISO 32000-1 §9.4.3), not TJ
+      // kern displacements — the executor has already applied them to
+      // st.tw/st.tc, and emitting them as kerns (plus the pen shift below)
+      // displaced every kill box and the surviving text by
+      // -(aw+ac)/1000·Tfs·Th. TJ numbers stay real kerns.
+      if (op === '"') continue;
       out.push({ kern: el.v });
       // a TJ number displaces the pen by -n/1000·Tfs·Th (calibrated) — the
       // following strings' kill geometry depends on it
@@ -819,11 +836,13 @@ function rewriteShowOp(
   } else if (op === "'") {
     replacement = `T* [${body}] TJ`;
   } else if (op === '"') {
-    // operands were aw ac str — preserve their spacing semantics
+    // operands were aw ac str — preserve their spacing semantics. E-03: emit
+    // `aw Tw ac Tc` — each operator pops ONE operand off the stack, so the
+    // previous `aw ac Tw Tc` order made Tw consume ac and Tc consume aw.
     const nums = elems.filter((e): e is { kind: 'num'; v: number } => e.kind === 'num');
     const aw = nums[0]?.v ?? 0;
     const ac = nums[1]?.v ?? 0;
-    replacement = `T* ${fmtNum(aw)} ${fmtNum(ac)} Tw Tc [${body}] TJ`;
+    replacement = `T* ${fmtNum(aw)} Tw ${fmtNum(ac)} Tc [${body}] TJ`;
   } else {
     replacement = `[${body}] TJ`;
   }
@@ -839,6 +858,17 @@ export function executeStream(
   rects: RedactRect[],
   stats: RedactStats,
   depth: number,
+  // R-02b: form XObject write-backs are async (deflate pump) while this
+  // executor is sync — the caller supplies one shared array across all
+  // recursion levels and awaits it before doc.save(), so a still-pending
+  // rewrite can never race serialization into stale bytes.
+  pendingWrites: Array<Promise<void>> = [],
+  // Form-space CTM: the CTM this stream starts in — identity for page content
+  // (rects are page user space) and, for a Form XObject, the form /Matrix
+  // applied FIRST then the invoking CTM (ISO 32000-1 §8.10.2, concatenated
+  // in the same manner as cm). Seeding ctm with it is exactly equivalent to
+  // the parent having run `cm Matrix` before invoking the child stream.
+  baseCtm: Mat = IDENTITY,
 ): Uint8Array {
   const ctx: RunCtx = { doc, rects, stats, resources, depth };
   const toks = tokenize(src);
@@ -850,7 +880,9 @@ export function executeStream(
   // token '[' array aborts the redaction instead of OOM-ing the tab.
   let arrayDepth = 0;
   const gstack: Array<{ ctm: Mat; st: Partial<TextState> }> = [];
-  let ctm: Mat = [...IDENTITY] as Mat;
+  // defensive copy: ctm is only ever reassigned below, but never alias the
+  // caller-passed array (incl. the shared IDENTITY constant)
+  let ctm: Mat = [...baseCtm] as Mat;
   let st = freshTextState();
   let formsExecuted = 0;
 
@@ -992,6 +1024,38 @@ export function executeStream(
       case "'":
       case '"':
       case 'TJ': {
+        // R-01 (ISO 32000-1 §9.4.3): `'` and `"` are "show text with line
+        // advance" — they BEGIN with a T*, i.e. tlm translated by -tl in y and
+        // tm re-synced to it. This must land on the executor state BEFORE any
+        // kill-box work: rewriteShowOp derives glyph geometry from st.tm/st.tlm,
+        // so with the advance skipped every box for these ops (and every later
+        // Td, which is relative to the stale tlm) sat one line off — a rect
+        // covering the true line killed nothing and the glyphs survived
+        // verbatim under the opaque cover. The advance applies unconditionally
+        // (it is part of the operator's semantics, not of the rewrite), keeping
+        // the state valid even when the rewrite path below is skipped.
+        if (op === "'" || op === '"') {
+          st.tlm = mul([1, 0, 0, 1, 0, -st.tl], st.tlm);
+          st.tm = [...st.tlm] as Mat;
+        }
+        if (op === '"') {
+          // ISO 32000-1 §9.4.3: `"` also SETS word/char spacing from its
+          // aw ac operands before showing. The executor never applied this, so
+          // st.tw/st.tc stayed stale for every later op in the block and
+          // rewriteShowOp's tc/tw-scaled advances used the pre-`"` values.
+          // Applied before the rewrite (operator semantics, not rewrite
+          // machinery — mirrors the T* advance above); rewriteShowOp in turn
+          // no longer treats these operands as TJ kern displacements.
+          const strIdx = lastIndexOfStr(operands);
+          // locals: TS can't narrow operands[strIdx - n] through the union by
+          // a check on a non-constant index expression
+          const awTok = strIdx >= 2 ? operands[strIdx - 2] : null;
+          const acTok = strIdx >= 2 ? operands[strIdx - 1] : null;
+          if (awTok && acTok && awTok.t === 'num' && acTok.t === 'num') {
+            st.tw = awTok.v;
+            st.tc = acTok.v;
+          }
+        }
         const fm = st.fontDict ? fontMetrics(doc, st.fontDict) : null;
         if (fm && st.size !== 0 && rects.length > 0) {
           let elems: Array<{ kind: 'str'; bytes: Uint8Array } | { kind: 'num'; v: number }> | null = null;
@@ -1076,11 +1140,26 @@ export function executeStream(
                   // decodable, we only refuse its size, and silently skipping
                   // the form would leave its glyphs unredacted (a leak).
                   assertActualSize(`form xobject "${name}"`, raw.length);
-                  const innerCtm = mul(ctm, mtx);
-                  const inner = executeStream(doc, raw, res, rects, stats, depth + 1);
+                  // Form-space CTM: the child's base CTM concatenates the form
+                  // /Matrix with the invoking CTM exactly like a cm operator
+                  // (ISO 32000-1 §8.10.2) — Matrix maps form space first, then
+                  // the parent ctm maps on to page user space, so kill boxes
+                  // inside the form land where the viewer paints the glyphs.
+                  // The old code built mul(ctm, mtx) (order inverted — it read
+                  // the then-inverted mul note) and never passed it: the child
+                  // executed with ctm = identity and tested rects against raw
+                  // FORM-space coordinates — misses (leaks) and over-kills.
+                  const innerCtm = mul(mtx, ctm);
+                  const inner = executeStream(doc, raw, res, rects, stats, depth + 1, pendingWrites, innerCtm);
                   if (inner !== raw) {
-                    // write the form stream back through its ref (or inline dict)
-                    void replaceStream(doc, obj as PDFRawStream, inner);
+                    // write the form stream back through its ref (or inline dict).
+                    // R-02b: this used to be fire-and-forget (`void`) — the async
+                    // deflate could still be pending when the exporter serialized,
+                    // nondeterministically shipping the form's OLD bytes. Collect
+                    // the promise instead; applyTrueRedaction awaits it and fails
+                    // closed on rejection (an un-redacted form leaking is worse
+                    // than a failed export).
+                    pendingWrites.push(replaceStream(doc, obj as PDFRawStream, inner));
                   }
                 } catch (error) {
                   if (error instanceof DecompressionLimitError) throw error; // fail closed — the page-level catch records it
@@ -1158,13 +1237,25 @@ function resolveFont(ctx: RunCtx, name: string): PDFDict | null {
 
 async function replaceStream(doc: PDFDocument, original: PDFRawStream, bytes: Uint8Array): Promise<void> {
   const deflated = await deflateBytes(bytes);
-  const dict = deflated
-    ? doc.context.obj({ Length: deflated.data.length, Filter: 'FlateDecode' })
-    : doc.context.obj({ Length: bytes.length });
+  // R-02: rebuild the dict from the ORIGINAL entries rather than a bare
+  // {Length, Filter} skeleton. For page content streams the skeleton happened
+  // to be enough, but the `Do` recursion hands us Form XObjects too — there it
+  // destroyed /Type, /Subtype /Form, /BBox, /Matrix, /Resources and /Group,
+  // leaving viewers rendering the whole form blank or erroring.
+  const dict = doc.context.obj({});
+  for (const [key, value] of original.dict.entries()) dict.set(key, value);
+  // The rewritten bytes carry a different filter state: drop the old Filter
+  // AND its DecodeParms unconditionally — a stale DecodeParms beside the new
+  // single FlateDecode would corrupt the stream — then re-add the filter only
+  // when deflate actually succeeded; uncompressed bytes must ship filterless.
+  dict.delete(PDFName.of('Filter'));
+  dict.delete(PDFName.of('DecodeParms'));
+  dict.set(PDFName.of('Length'), PDFNumber.of(deflated ? deflated.data.length : bytes.length));
+  if (deflated) dict.set(PDFName.of('Filter'), PDFName.of('FlateDecode'));
   // mutate in place so every reference to this stream sees the new bytes
   // (readonly is compile-time only — the fields are plain JS properties)
   const mutable = original as unknown as { dict: PDFDict; contents: Uint8Array };
-  mutable.dict = dict as PDFDict;
+  mutable.dict = dict;
   mutable.contents = deflated ? deflated.data : bytes;
 }
 
@@ -1278,6 +1369,13 @@ export async function applyTrueRedaction(
     warnings: [],
   };
   const failedPages: number[] = [];
+  // R-02b: the Do recursion rewrites Form XObject streams asynchronously, but
+  // executeStream itself is synchronous, so those write-backs cannot be
+  // awaited inline. Collect them here (one shared array across every page,
+  // stream and recursion level) and drain before this function resolves — the
+  // exporter awaits applyTrueRedaction before doc.save(), making this the last
+  // defense against serializing a form's pre-rewrite bytes.
+  const pendingFormWrites: Array<Promise<void>> = [];
 
   for (const [pageIndex, rects] of pageRects) {
     if (pageIndex < 0 || pageIndex >= doc.getPageCount()) continue;
@@ -1292,7 +1390,9 @@ export async function applyTrueRedaction(
       for (const stream of streams) {
         const dec = await decodeContentStreamWithCeiling(stream);
         stats.bytesBefore += dec.length;
-        const out = executeStream(doc, dec, resources, rects, stats, 0);
+        // page content starts in page user space (identity) — the space the
+        // rects are expressed in
+        const out = executeStream(doc, dec, resources, rects, stats, 0, pendingFormWrites, IDENTITY);
         if (out !== dec) {
           stats.streamsRewritten++;
           await replaceStream(doc, stream, out);
@@ -1370,6 +1470,19 @@ export async function applyTrueRedaction(
     }
   } catch {
     // no AcroForm — fine
+  }
+
+  // R-02b: drain every collected form write-back BEFORE resolving — fail
+  // closed on rejection (a form whose rewritten bytes never landed would ship
+  // its glyphs unredacted, which is worse than a failed export). Draining
+  // before the failedPages throw also leaves no rejection orphaned when the
+  // page-level failure path aborts the export.
+  try {
+    await Promise.all(pendingFormWrites);
+  } catch (error) {
+    throw new Error(
+      `true redaction: form XObject rewrite failed to persist: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 
   if (failedPages.length) {

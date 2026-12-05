@@ -27,7 +27,11 @@
 // Protocol (request → response, matched by `id`):
 //   { op:'export',  id, input: ExportInput }
 //     → { id, bytes, stats }                              on success
-//     → { id, pendingBurn:{intermediate, editedPages}, stats }  Edit-Text pages
+//     → { id, pendingBurn:{intermediate, editedPages, attachments?,
+//         attachmentsOpenOnLaunch?}, stats }              Edit-Text pages
+//       (X-02: the attachment fields ride the payload because the core's
+//       early return happens BEFORE its attachment block — the main-thread
+//       finisher re-applies them to its rebuilt document)
 //   { op:'merge',   id, baseBytes, appendBytes, appendName }
 //     → { id, bytes, addedPages, startIndex }
 //   { op:'extract', id, sourceBytes, indices }
@@ -48,7 +52,12 @@
 //   thread replays them through logAction) and, for 'export', the redact /
 //   attachment side-channel stats (replayed via setLast* on the main thread)
 //   plus the pipeline counters (ExportPipelineStats). Any failure → { id,
-//   error } (main thread falls back to the identical synchronous pipelines).
+//   error, audit } — E-02: the op's own audit rows ride the error frame so
+//   they stay attributed to the op that produced them and diagnostics are
+//   never lost (previously they stayed in the ring and were replayed with the
+//   NEXT op's response); the main-thread client replays error-frame rows
+//   through logAction before rejecting, then falls back to the identical
+//   synchronous pipelines.
 
 import {
   createBlankPdf,
@@ -65,7 +74,7 @@ import { buildDocxPackage, type DocxPageWords } from './office/pdfToDocx';
 import { buildEpubPackage, type EpubBookMeta } from './office/pdfToEpub';
 import { getLastAttachmentApply } from './attachments';
 import { getLastRedactStats } from './redact';
-import { getLogs } from './audit';
+import { drainLogsSince } from './audit';
 
 interface WorkerMessage {
   id?: number;
@@ -88,24 +97,32 @@ interface WorkerMessage {
 
 const scope = self as unknown as Worker;
 
-// Ops are serialized by the client (one at a time), so a simple mark-based
-// drain of the audit ring is ordered and lossless.
-let auditMark = 0;
+// Ops are serialized by the client (one at a time), so a seq-based drain of
+// the audit ring is ordered — and (E-02) trim-proof: the mark is an ABSOLUTE
+// row sequence clamped into the ring's current window (drainLogsSince), never
+// a raw array index that a MAX_ENTRIES trim could silently slide past
+// unreported rows.
+let auditSeq = 0;
 
 function drainAudit(): Array<{ ts: string; action: string; target: string; detail?: string }> {
-  const all = getLogs();
-  const fresh = all.slice(auditMark);
-  auditMark = all.length;
-  return fresh;
+  const { rows, nextSeq } = drainLogsSince(auditSeq);
+  auditSeq = nextSeq;
+  return rows;
 }
 
 scope.onmessage = async (e: MessageEvent<WorkerMessage>) => {
   const msg = e.data;
   const id = typeof msg.id === 'number' ? msg.id : -1;
   const fail = (error: unknown) => {
+    // E-02 — a failed op drains its audit rows INTO its own error frame: they
+    // stay attributed to the op that produced them (never replayed with the
+    // next op's success response) and diagnostics are never lost. The
+    // main-thread client replays error-frame rows through logAction before
+    // rejecting into the synchronous fallback.
     scope.postMessage({
       id,
       error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      audit: drainAudit(),
     });
   };
   try {

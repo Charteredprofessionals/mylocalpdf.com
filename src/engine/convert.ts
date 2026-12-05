@@ -63,7 +63,11 @@ function decodeImage(dataUrl: string): Promise<HTMLImageElement> {
 
 /** True size of an SVG (viewBox / width+height) — Image() alone gives 300×150. */
 function svgIntrinsicSize(svgText: string): { w: number; h: number } | null {
-  const vb = svgText.match(/viewBox\s*=\s*"[\d.eE+\-]+\s*[,\s]\s*([\d.eE+\-]+)\s*[,\s]\s*([\d.eE+\-]+)/i);
+  // viewBox="min-x min-y width height" — capture width/height (Bug-Hunt C13a:
+  // the old pattern skipped only min-x, so groups 1/2 landed on min-y/width).
+  const vb = svgText.match(
+    /viewBox\s*=\s*"[\d.eE+\-]+\s*[,\s]\s*[\d.eE+\-]+\s*[,\s]\s*([\d.eE+\-]+)\s*[,\s]\s*([\d.eE+\-]+)/i,
+  );
   if (vb) return { w: parseFloat(vb[1]), h: parseFloat(vb[2]) };
   const w = svgText.match(/<svg[^>]*?\bwidth\s*=\s*"([\d.eE+\-]+)/i);
   const h = svgText.match(/<svg[^>]*?\bheight\s*=\s*"([\d.eE+\-]+)/i);
@@ -72,6 +76,79 @@ function svgIntrinsicSize(svgText: string): { w: number; h: number } | null {
 }
 
 const MAX_RASTER_DIM = 4096; // keep canvas allocations sane on mobile Safari
+
+/**
+ * Minimal no-dependency EXIF orientation probe (Bug-Hunt C11): walk the JPEG
+ * segment table, find the APP1/Exif payload, read the TIFF IFD0 0x0112
+ * (Orientation) SHORT. Returns 1 (default) when absent or unreadable —
+ * truncated/hostile segment tables must degrade to the old behavior, never
+ * throw.
+ */
+function jpegExifOrientation(bytes: Uint8Array): number {
+  try {
+    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return 1;
+    let off = 2;
+    while (off + 4 <= bytes.length) {
+      if (bytes[off] !== 0xff) return 1; // marker sync lost — give up
+      const marker = bytes[off + 1];
+      if (marker === 0xff) {
+        off += 1; // fill byte — keep scanning
+        continue;
+      }
+      if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
+        off += 2; // standalone markers carry no length field
+        continue;
+      }
+      if (marker === 0xd9 || marker === 0xda) return 1; // EOI / start of scan — EXIF never appeared
+      const len = (bytes[off + 2] << 8) | bytes[off + 3];
+      if (len < 2) return 1;
+      if (marker === 0xe1 && len >= 16) {
+        const p = off + 4; // payload: "Exif\0\0" then the TIFF header
+        if (
+          bytes[p] === 0x45 && bytes[p + 1] === 0x78 && bytes[p + 2] === 0x69 &&
+          bytes[p + 3] === 0x66 && bytes[p + 4] === 0x00 && bytes[p + 5] === 0x00
+        ) {
+          const o = readTiffOrientationTag(bytes, p + 6);
+          if (o !== 1) return o;
+        }
+      }
+      off += 2 + len;
+    }
+  } catch {
+    // truncated/hostile segment table — orientation unknown → treat as 1
+  }
+  return 1;
+}
+
+/** Read the TIFF IFD0 Orientation (0x0112) SHORT; 1 when absent/unreadable. */
+function readTiffOrientationTag(bytes: Uint8Array, tiff: number): number {
+  const le = bytes[tiff] === 0x49 && bytes[tiff + 1] === 0x49; // 'II'
+  const be = bytes[tiff] === 0x4d && bytes[tiff + 1] === 0x4d; // 'MM'
+  if (!le && !be) return 1;
+  const u16 = (p: number) => {
+    if (p + 1 >= bytes.length) return 0;
+    return le ? bytes[p] | (bytes[p + 1] << 8) : (bytes[p] << 8) | bytes[p + 1];
+  };
+  const u32 = (p: number) => {
+    if (p + 3 >= bytes.length) return 0;
+    return le
+      ? ((bytes[p] | (bytes[p + 1] << 8) | (bytes[p + 2] << 16) | (bytes[p + 3] << 24)) >>> 0)
+      : (((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]) >>> 0);
+  };
+  if (u16(tiff + 2) !== 42) return 1; // TIFF magic
+  const ifd = tiff + u32(tiff + 4);
+  const count = u16(ifd);
+  for (let i = 0; i < count && i < 256; i++) {
+    const e = ifd + 2 + i * 12;
+    if (e + 12 > bytes.length) return 1;
+    if (u16(e) === 0x0112) {
+      // SHORT (type 3) — the value sits inline in the entry's value field
+      const v = u16(e + 8);
+      return v >= 1 && v <= 8 ? v : 1;
+    }
+  }
+  return 1;
+}
 
 async function imageFileToPdf(file: File): Promise<Uint8Array> {
   if (file.size === 0) throw new ConvertError(`${file.name} is empty`);
@@ -90,11 +167,19 @@ async function imageFileToPdf(file: File): Promise<Uint8Array> {
 
   // lossless pass-through: jpeg/png embed their original bytes (no re-encode)
   if (mime === 'image/jpeg' || mime === 'image/png') {
-    const dataUrl = await readAsDataUrl(file);
-    await decodeImage(dataUrl).catch(() => {
-      throw new ConvertError(`${file.name} could not be decoded — the file may be corrupt`);
-    });
-    return imagesToPdfBytes([{ dataUrl, mimeType: mime }]);
+    // Bug-Hunt C11 — JPEG byte pass-through ignored EXIF orientation, so
+    // phone photos landed sideways. Probe the raw bytes: any orientation
+    // other than 1 falls through to the canvas rasterize path below, which
+    // bakes the orientation when the browser decodes. PNG pass-through (no
+    // EXIF orientation in practice) is unaffected.
+    const exifRotated = mime === 'image/jpeg' && jpegExifOrientation(new Uint8Array(await file.arrayBuffer())) !== 1;
+    if (!exifRotated) {
+      const dataUrl = await readAsDataUrl(file);
+      await decodeImage(dataUrl).catch(() => {
+        throw new ConvertError(`${file.name} could not be decoded — the file may be corrupt`);
+      });
+      return imagesToPdfBytes([{ dataUrl, mimeType: mime }]);
+    }
   }
 
   // everything else: decode → rasterize → PNG page
@@ -133,6 +218,12 @@ async function imageFileToPdf(file: File): Promise<Uint8Array> {
 // ---------------------------------------------------------------------------
 
 const BODY_SIZE = 11;
+
+// Bug-Hunt C13c — text routes read the WHOLE file into memory (the extractors
+// then hold several derived copies: decoded string, DOM walks, line arrays)
+// with no ceiling at all. 20 MB is generous for text-shaped input and keeps a
+// multi-hundred-MB "csv" from freezing the tab during extraction.
+const MAX_TEXT_ROUTE_BYTES = 20 * 1024 * 1024;
 
 function plainLines(text: string, opts: { mono?: boolean; size?: number } = {}): TypeLine[] {
   const normalized = text.replace(/\r\n?/g, '\n').replace(/\n{4,}/g, '\n\n\n').trimEnd();
@@ -540,6 +631,15 @@ export async function convertFileToPdfBytes(file: File): Promise<ConversionResul
       note: 'Word layout rendered — headings, tables, images and page setup preserved',
       name: stem(file),
     };
+  }
+
+  // Bug-Hunt C13c — honest refusal instead of a frozen tab (the image route
+  // has had the same gate all along). Reached only by the text family below;
+  // image/pdf/docx returned earlier.
+  if (file.size > MAX_TEXT_ROUTE_BYTES) {
+    throw new ConvertError(
+      `${file.name} is ${(file.size / (1024 * 1024)).toFixed(1)} MB — over the 20 MB text-conversion limit`,
+    );
   }
 
   let text = '';

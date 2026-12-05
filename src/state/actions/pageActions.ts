@@ -6,10 +6,11 @@
 import { logAction } from '@/engine/audit';
 import { cropFromMargins, effectiveDims } from '@/engine/geometry';
 import { HistoryManager } from '@/engine/historyManager';
-import { clearRenderCache, type PdfDocumentProxy } from '@/engine/pdfRenderer';
+import { clearRenderCache, destroyPdfDoc, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import type { ImageReplacement } from '@/engine/imageReplace';
-import { newReplacementId } from '@/engine/imageReplaceShared';
+import { invalidateImageAnalysis, newReplacementId } from '@/engine/imageReplaceShared';
 import { clearRecentFiles } from '@/engine/storage';
+import { clearPendingAttachmentOp } from './attachmentActions';
 import type { AppState } from '../appState';
 import type {
   AnyAnnotation,
@@ -32,6 +33,8 @@ export interface PageCtx {
     | 'cropMarginsPreview'
     | 'imageReplacements'
     | 'fileName'
+    | 'pdfDoc'
+    | 'modal'
   >;
   set: (patch: Partial<AppState>) => void;
   commit: (
@@ -181,6 +184,13 @@ export function pageActions(ctx: PageCtx) {
       const annotations = resetAnnotations ? [] : s.annotations;
       setHistory(new HistoryManager({ annotations, pages }));
       clearRenderCache(); // new backing document — rasters are stale
+      // C-04: the image-analysis cache is per source document — without this,
+      // Edit Image on doc B after doc A returned doc A's placements.
+      invalidateImageAnalysis();
+      // M-08: a stashed signature-gate op belongs to the OLD document — it
+      // must never run against the rebuilt one, and an open gate modal
+      // closes with it.
+      clearPendingAttachmentOp();
       set({
         fileBytes: bytes,
         pdfDoc,
@@ -192,7 +202,16 @@ export function pageActions(ctx: PageCtx) {
         canRedo: false,
         selectedAnnotationId: null,
         propertiesOpen: false,
+        // M-08: the rebuilt document has not been signature-scanned — reset
+        // the gate to the same fresh-open state openBytes starts from.
+        hasDigitalSignatures: false,
+        signatureGateAck: false,
+        modal: s.modal === 'sigwarning' ? null : s.modal,
       });
+      // M-04: the previous proxy is unreferenced now — tear down its worker
+      // and parsed data AFTER the swap (any in-flight render on it rejects,
+      // which the render hook's cancel/epoch handling discards).
+      destroyPdfDoc(s.pdfDoc);
       logAction('replace-doc', fileName ?? s.fileName, `${pages.length} pages`);
     },
 
@@ -206,6 +225,10 @@ export function pageActions(ctx: PageCtx) {
       set({
         annotations: snap.annotations,
         pages: snap.pages,
+        // M-03: the restored page set may be smaller than the current one
+        // (redo of a delete-last-page, then undo) — an unclamped index left
+        // the viewport showing "Page 9 of 8" / nothing.
+        currentPageIndex: Math.max(0, Math.min(snap.pages.length - 1, getState().currentPageIndex)),
         canUndo: history.canUndo,
         canRedo: history.canRedo,
         selectedAnnotationId: null,
@@ -221,6 +244,8 @@ export function pageActions(ctx: PageCtx) {
       set({
         annotations: snap.annotations,
         pages: snap.pages,
+        // M-03: same clamp — redoing a delete-last-page restores FEWER pages.
+        currentPageIndex: Math.max(0, Math.min(snap.pages.length - 1, getState().currentPageIndex)),
         canUndo: history.canUndo,
         canRedo: history.canRedo,
         selectedAnnotationId: null,
@@ -314,16 +339,41 @@ export function pageActions(ctx: PageCtx) {
       margins: { top: number; bottom: number; left: number; right: number },
       scope: 'all' | 'odd' | 'even',
     ) {
+      const s = getState();
       let applied = 0;
-      const pages = getState().pages.map((p, i) => {
+      let changed = false;
+      const pages = s.pages.map((p, i) => {
         // 1-based display parity: "odd pages" = 1st, 3rd, … (index 0, 2, …)
         const want = scope === 'all' || (scope === 'odd' ? i % 2 === 0 : i % 2 === 1);
         if (!want) return p;
         applied++;
         const eff = effectiveDims(p.width, p.height, p.rotation);
-        return { ...p, crop: cropFromMargins(eff.width, eff.height, margins) };
+        const crop = cropFromMargins(eff.width, eff.height, margins);
+        const cur = p.crop;
+        if (
+          !cur ||
+          cur.x !== crop.x ||
+          cur.y !== crop.y ||
+          cur.width !== crop.width ||
+          cur.height !== crop.height
+        ) {
+          changed = true;
+        }
+        return { ...p, crop };
       });
-      commit(getState().annotations, pages, undefined, 'cropMargins');
+      // M-09: a no-op must not consume an undo step ("even" scope on a 1-page
+      // doc used to commit unchanged pages and toast "applied to 0 pages").
+      if (applied === 0) {
+        set({ cropMarginsPreview: null });
+        toast('No pages match this scope — nothing to crop');
+        return;
+      }
+      if (!changed) {
+        set({ cropMarginsPreview: null });
+        toast('Crop margins already match — nothing to change');
+        return;
+      }
+      commit(s.annotations, pages, undefined, 'cropMargins');
       set({ cropMarginsPreview: null });
       toast(`Crop applied to ${applied} page${applied === 1 ? '' : 's'}`);
     },

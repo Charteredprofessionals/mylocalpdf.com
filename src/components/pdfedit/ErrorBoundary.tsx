@@ -53,7 +53,8 @@ export class ErrorBoundary extends Component<Props, State> {
             </div>
             <p className="scanned-notice-body">
               The editor hit an unexpected error and cannot continue. Your last session was
-              autosaved locally and will be offered for recovery on reload.
+              autosaved locally when storage allowed, and recovery will be offered on reload
+              if a saved session is available.
             </p>
             <div className="scanned-notice-foot">
               <button type="button" className="btn primary" onClick={() => window.location.reload()}>

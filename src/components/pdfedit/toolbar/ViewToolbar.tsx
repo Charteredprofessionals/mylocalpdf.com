@@ -1,13 +1,15 @@
 'use client';
 
 // View tab toolbar. Split verbatim from Toolbars.tsx (tech-debt #4).
+// No-repeat mandate (audit duplicate #1): zoom in/out/% live ONLY on the page
+// bar (Viewport PageBar) — this tab keeps fit/layout controls only.
 
-import { Droplets, Eye, Minus, PanelLeft, Plus } from 'lucide-react';
+import { Droplets, Eye, PanelLeft } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
 import { Dropdown } from './shared';
 
 export function ViewToolbar() {
-  const { zoom, viewMode, theme, sidebarOpen } = useAppStore();
+  const { viewMode, theme, sidebarOpen } = useAppStore();
   return (
     <div className="toolbar" role="toolbar" aria-label="View tools">
       <div className="toolbar-group">
@@ -18,13 +20,6 @@ export function ViewToolbar() {
           aria-label="Toggle page sidecar"
         >
           <PanelLeft size={15} /> Pages
-        </button>
-        <button className="tool-btn" onClick={store.zoomOut} title="Zoom out (Ctrl+-)" aria-label="Zoom out">
-          <Minus size={15} />
-        </button>
-        <span className="zoom-value" aria-live="polite">{Math.round(zoom * 100)}%</span>
-        <button className="tool-btn" onClick={store.zoomIn} title="Zoom in (Ctrl+=)" aria-label="Zoom in">
-          <Plus size={15} />
         </button>
         <button
           className="tool-btn"

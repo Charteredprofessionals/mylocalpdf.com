@@ -1,7 +1,10 @@
 'use client';
 
-// ThumbnailSidebar — page cards with render, rotate/delete/insert actions and
-// drag-and-drop reordering. Spec: docs/PRD.md §7, docs/ARCHITECTURE.md §8.
+// ThumbnailSidebar — page cards with render + drag-and-drop reordering.
+// Spec: docs/PRD.md §7, docs/ARCHITECTURE.md §8.
+// No-repeat mandate (audit duplicates #2/#3/#4): per-thumbnail rotate /
+// insert / delete were removed — the page bar (Viewport PageBar) owns those
+// actions; thumbnails keep click-to-select + drag reorder only.
 //
 // Flex mode (prefs.sidebarFlex): the sidecar stays hidden and slides in as an
 // overlay only when the pointer approaches the left edge of the workspace —
@@ -11,7 +14,7 @@
 // (trigger click, Pages toolbar button, P shortcut, in-panel pin/close).
 
 import { memo, useEffect, useRef, useState } from 'react';
-import { Pin, PinOff, Plus, RotateCcw, RotateCw, Trash2, X } from 'lucide-react';
+import { Pin, PinOff, X } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
 import { renderPageToDataUrl, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import type { PageInfo } from '@/state/types';
@@ -196,20 +199,9 @@ export function ThumbnailSidebar() {
     >
       <Thumb pdfDoc={pdfDoc} page={page} />
       <span className="thumbnail-page-num">{i + 1}</span>
-      <div className="thumbnail-actions" onClick={(e) => e.stopPropagation()}>
-        <button className="mini-btn" title="Rotate CCW" onClick={() => store.rotatePage(i, 'ccw')} aria-label={`Rotate page ${i + 1} counterclockwise`}>
-          <RotateCcw size={13} />
-        </button>
-        <button className="mini-btn" title="Rotate CW" onClick={() => store.rotatePage(i, 'cw')} aria-label={`Rotate page ${i + 1} clockwise`}>
-          <RotateCw size={13} />
-        </button>
-        <button className="mini-btn" title="Insert blank after" onClick={() => store.insertBlankPage(i)} aria-label={`Insert blank page after page ${i + 1}`}>
-          <Plus size={13} />
-        </button>
-        <button className="mini-btn danger" title="Delete page" onClick={() => store.deletePage(i)} aria-label={`Delete page ${i + 1}`}>
-          <Trash2 size={13} />
-        </button>
-      </div>
+      {/* Per-thumbnail rotate/insert/delete buttons removed (no-repeat
+          mandate) — the page bar owns those actions; cards keep
+          click-to-select + drag reorder only. */}
     </div>
   ));
 

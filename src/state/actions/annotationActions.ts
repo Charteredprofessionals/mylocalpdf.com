@@ -136,6 +136,9 @@ export function annotationActions(ctx: AnnotationCtx) {
       const s = getState();
       const ann = s.annotations.find((a) => a.id === id);
       if (!ann) return;
+      // M-09: already frontmost — re-appending would push an identical
+      // snapshot as a fresh undo step. Bail before the commit.
+      if (s.annotations[s.annotations.length - 1] === ann) return;
       commit(
         [...s.annotations.filter((a) => a.id !== id), ann],
         s.pages,

@@ -35,7 +35,9 @@ export type ModalId =
   | 'settings'
   | 'reorganizer'
   | 'merge'
-  | 'extract'
+  // U-08 — the dead 'extract' id was removed: SplitModal carries its own
+  // extract mode, so the standalone ExtractPagesModal renderer had zero
+  // callers (openModal('extract') would now be a compile error).
   | 'split'
   | 'compress'
   | 'protect'

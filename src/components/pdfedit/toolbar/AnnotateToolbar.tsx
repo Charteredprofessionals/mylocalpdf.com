@@ -133,13 +133,18 @@ export function AnnotateToolbar() {
             <label className="tool-label">Width</label>
             <input
               type="range"
-              min={1}
-              max={activeTool === 'highlight' ? 24 : 10}
-              value={activeTool === 'highlight' ? 16 : defaults.drawingStrokeWidth}
+              // U-05 — bound to the real defaults.drawingStrokeWidth (the
+              // pinned 16 lied): the engine draws with that value, clamped to
+              // ≥10 for the highlighter (useInkTools). Band matches the ink
+              // toolbar's sizes (PEN_SIZES 1-20, HIGHLIGHT_SIZES 10-24).
+              min={activeTool === 'highlight' ? 10 : 1}
+              max={activeTool === 'highlight' ? 24 : 20}
+              value={activeTool === 'highlight' ? Math.max(10, defaults.drawingStrokeWidth) : defaults.drawingStrokeWidth}
               onChange={(e) => store.setDefaults({ drawingStrokeWidth: Number(e.target.value) })}
               style={{ accentColor: 'var(--accent)' }}
               aria-label="Stroke width"
             />
+            <span className="tool-label">{defaults.drawingStrokeWidth}pt</span>
           </>
         )}
         {activeTool === 'contenteraser' && (

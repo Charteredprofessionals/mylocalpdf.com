@@ -39,6 +39,73 @@ function hasTextLayer(items: unknown[]): boolean {
     .trim().length > 0;
 }
 
+/** pdf.js Util.transform equivalent — 3x2 matrix multiply m1 * m2 (Bug-Hunt C6). */
+function mulTransform(m1: number[], m2: number[]): number[] {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
+/**
+ * Bug-Hunt C5 — before a line cluster becomes a word-per-cell table, require
+ * actual column-structure evidence:
+ *   1. at least 2 distinct x-start positions that REPEAT across the lines
+ *      (clustered with ~⅓ of the median glyph width as tolerance) — a real
+ *      column re-aligns on (almost) every row, prose word starts never do;
+ *   2. column counts within ±1 on at least one pair of consecutive lines.
+ * Prose from pdf.js is word-per-item, so the old "≥2 items × ≥2 lines" gate
+ * turned whole paragraphs into mangled tables. Deliberately conservative: a
+ * missed table (paragraph output) is far better than mangled prose.
+ */
+function looksLikeTableGrid(rows: MappedItem[][]): boolean {
+  if (rows.length < 2) return false;
+  const all = rows.flat();
+  if (all.length < 4) return false;
+  const sizes = all.map((it) => it.fontSize).filter((s) => s > 0).sort((a, b) => a - b);
+  const medianSize = sizes.length > 0 ? sizes[Math.floor(sizes.length / 2)] : 11;
+  // average glyph advance ≈ 0.55 em → tolerance ≈ ⅓ of that, min 2pt
+  const tol = Math.max(2, (medianSize * 0.55) / 3);
+  // a column must appear on ≥80% of the rows (100% when the cluster is 2 rows)
+  const needLines = Math.max(2, Math.ceil(rows.length * 0.8));
+
+  const buckets: number[] = [];
+  const bucketLines: number[] = [];
+  const colCounts: number[] = [];
+  for (const row of rows) {
+    const seen = new Set<number>();
+    for (const it of row) {
+      let b = -1;
+      for (let k = 0; k < buckets.length; k++) {
+        if (Math.abs(buckets[k] - it.x) <= tol) {
+          b = k;
+          break;
+        }
+      }
+      if (b === -1) {
+        buckets.push(it.x);
+        bucketLines.push(0);
+        b = buckets.length - 1;
+      }
+      if (!seen.has(b)) {
+        seen.add(b);
+        bucketLines[b]++;
+      }
+    }
+    colCounts.push(seen.size);
+  }
+
+  if (bucketLines.filter((n) => n >= needLines).length < 2) return false;
+  for (let i = 1; i < colCounts.length; i++) {
+    if (Math.abs(colCounts[i] - colCounts[i - 1]) <= 1) return true;
+  }
+  return false;
+}
+
 /**
  * Assemble the Word document from per-page extracted words — Task 65
  * (v3.17.0) worker split: clustering, line/table reconstruction and the
@@ -96,7 +163,7 @@ export async function buildDocxPackage(pagesWords: DocxPageWords): Promise<Uint8
             } else break;
           }
 
-          if (tableRows.length >= 2) {
+          if (tableRows.length >= 2 && looksLikeTableGrid(tableRows)) {
             const docxRows: TableRow[] = tableRows.map((rowItems) => {
               const cells: TableCell[] = rowItems.map((cellItem) => new TableCell({
                 width: { size: Math.max(1200, Math.round(sanitizeForWinAnsi(cellItem.str).length * cellItem.fontSize * 10)), type: WidthType.DXA },
@@ -211,16 +278,25 @@ export async function convertPdfToDocx(
       const items = textContent.items as Array<{ str?: string; transform?: number[]; width?: number; fontName?: string }>;
 
       if (hasTextLayer(items) && !useOcr) {
+        // Bug-Hunt C6 — cluster in VISUAL (display) space: raw transform[4]/[5]
+        // live in unrotated user space, so on /Rotate 90/180/270 pages the
+        // reading order collapses (y becomes x). Apply the page viewport
+        // transform exactly like textEdit.ts, then negate y — the display
+        // frame is y-down and the shared clustering sorter is descending-y
+        // (same convention the OCR path already feeds).
+        const viewport = page.getViewport({ scale: 1, rotation: info.rotation });
+        const vpTransform = viewport.transform as unknown as number[];
         pageWords = items
           .filter((it) => (it.str ?? '').trim())
           .map((it) => {
-            const transform = it.transform ?? [1, 0, 0, 1, 0, 0];
-            const fontSize = Math.round(Math.hypot(transform[0], transform[1])) || 11;
+            const tx = mulTransform(vpTransform, it.transform ?? [1, 0, 0, 1, 0, 0]);
+            // hypot is rotation-invariant — same size as the raw transform
+            const fontSize = Math.round(Math.hypot(tx[0], tx[1])) || 11;
             const fontName = (it.fontName ?? '').toLowerCase();
             return {
               str: it.str ?? '',
-              x: transform[4],
-              y: transform[5],
+              x: tx[4],
+              y: -tx[5],
               fontSize,
               isBoldFont: /bold|black|heavy/.test(fontName),
               isItalicFont: /italic|oblique/.test(fontName),

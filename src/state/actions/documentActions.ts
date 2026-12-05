@@ -10,15 +10,20 @@ import { logAction, logCrash } from '@/engine/audit';
 // chain) into the first-load bundle through the STORE itself. The converter
 // itself is dynamic-imported at the only call site below.
 import { routeForFileName } from '@/engine/convertRoute';
-import { loadDocument } from '@/engine/pdfRenderer';
+import { destroyPdfDoc, loadDocument, type PdfDocumentProxy } from '@/engine/pdfRenderer';
+import { invalidateImageAnalysis } from '@/engine/imageReplaceShared';
 import { HistoryManager } from '@/engine/historyManager';
 import { addRecentFile } from '@/engine/storage';
+import { clearPendingAttachmentOp } from './attachmentActions';
+import { normalizeAnnotations } from '../normalize';
 import type { AppState, ModalId } from '../appState';
 import type { PageInfo } from '../types';
 
 export interface DocumentCtx {
   getState: () => {
     passwordGate: { fileName: string; bytes: Uint8Array; size: number } | null;
+    pdfDoc: PdfDocumentProxy | null;
+    modal: ModalId | null;
   };
   set: (patch: Partial<AppState>) => void;
   ready: Promise<void>;
@@ -111,10 +116,17 @@ export function documentActions(ctx: DocumentCtx) {
 
     async createBlank(): Promise<void> {
       await ready;
+      // C-04/M-08: a blank document is a document swap — the previous file's
+      // image-analysis cache and any stashed signature-gate op must not leak
+      // into it (an open gate modal closes with the op).
+      invalidateImageAnalysis();
+      clearPendingAttachmentOp();
       try {
         const { createBlankPdf } = await import('@/engine/exportOps');
         const bytes = await createBlankPdf(1);
         const { pdfDoc, pages } = await loadDocument(bytes);
+        const prevDoc = getState().pdfDoc;
+        const prevModal = getState().modal;
         setHistory(new HistoryManager({ annotations: [], pages }));
         set({
           fileName: 'Untitled.pdf',
@@ -134,8 +146,11 @@ export function documentActions(ctx: DocumentCtx) {
           bates: null,
           headerFooter: null,
           recovery: null,
+          modal: prevModal === 'sigwarning' ? null : prevModal,
           recentFiles: addRecentFile('Untitled.pdf', bytes.length),
         });
+        // M-04: tear down the previous document's pdf.js proxy AFTER the swap
+        destroyPdfDoc(prevDoc);
         toast('Blank document created');
       } catch (error) {
         logCrash('createBlank', error);
@@ -153,6 +168,10 @@ export function documentActions(ctx: DocumentCtx) {
 
     async restoreSession(): Promise<void> {
       await ready;
+      // C-04/M-08: a restored session is a document swap — stale image-analysis
+      // cache entries and a stashed signature-gate op must not carry into it.
+      invalidateImageAnalysis();
+      clearPendingAttachmentOp();
       const { loadSession, clearSession } = await import('@/engine/storage');
       const session = await loadSession();
       if (!session) {
@@ -162,23 +181,36 @@ export function documentActions(ctx: DocumentCtx) {
       try {
         const bytes = new Uint8Array(session.fileBytes);
         const { pdfDoc } = await loadDocument(bytes);
+        const prevDoc = getState().pdfDoc;
         // Preserve session page sequence, rotations and blank insertions
         const restoredPages: PageInfo[] = session.pages.map((p, i) => ({ ...p, index: i }));
-        setHistory(new HistoryManager({ annotations: session.annotations, pages: restoredPages }));
+        // M-06: the legacy recovery path used to feed session.annotations
+        // straight into state + HistoryManager — old-schema/tampered sessions
+        // reached renderers/exporters unvalidated. Run the same trust boundary
+        // as the persist-middleware path (store.ts rehydrateDocument) and
+        // clamp the page index into the restored range (Math.min alone could
+        // produce a negative index; empty pages would yield -1).
+        const restoredAnnotations = normalizeAnnotations(session.annotations, restoredPages.length);
+        setHistory(new HistoryManager({ annotations: restoredAnnotations, pages: restoredPages }));
+        const restoredIndex = Number.isFinite(session.currentPageIndex) ? session.currentPageIndex : 0;
         set({
           fileName: session.fileName,
           fileBytes: bytes,
           pdfDoc,
           pages: restoredPages,
-          annotations: session.annotations,
-          currentPageIndex: Math.min(session.currentPageIndex, restoredPages.length - 1),
+          annotations: restoredAnnotations,
+          currentPageIndex: Math.max(0, Math.min(restoredPages.length - 1, restoredIndex)),
           zoom: Number.isFinite(session.zoom) ? session.zoom : 1,
           docLoaded: true,
           activeSection: 'view',
           recovery: null,
           canUndo: false,
           canRedo: false,
+          selectedAnnotationId: null,
+          propertiesOpen: false,
         });
+        // M-04: tear down the previous document's pdf.js proxy AFTER the swap
+        destroyPdfDoc(prevDoc);
         toast('Session restored');
       } catch (error) {
         // Password-protected autosave: loadDocument without a password throws

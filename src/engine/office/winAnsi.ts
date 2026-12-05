@@ -14,7 +14,12 @@ export function sanitizeForWinAnsi(input: string): string {
     .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' ') // nbsp & wide spaces
     .replace(/[\u200B\u200C\u200D\uFEFF]/g, '') // zero-width spaces
     .replace(/\t/g, '    ') // tabs to 4 spaces
-    .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, (char) => {
+    // Bug-Hunt C2 — literal \n/\r inside a w:t used to survive here and reach
+    // drawText → "WinAnsi cannot encode 0x000A" (the run splitter only splits
+    // on spaces). Newlines are layout, not glyphs: normalize to a plain space
+    // like the tab above (textLayout.ts strips \r the same way on its route).
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[^\x09\x20-\x7E\xA0-\xFF]/g, (char) => {
       const code = char.charCodeAt(0);
       if (code >= 0x2190 && code <= 0x21ff) return '->'; // arrows
       if (code === 0x2713 || code === 0x2714) return '[OK]'; // checkmarks

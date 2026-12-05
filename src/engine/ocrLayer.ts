@@ -7,7 +7,7 @@
 // searchable copy is reopened in the editor, Edit Text can operate on it.
 // This is the same approach OCRmyPDF/Acrobat "Recognize Text" use.
 
-import { PDFDocument, PDFOperator, PDFOperatorNames, PDFNumber, StandardFonts, degrees } from 'pdf-lib';
+import { PDFDocument, PDFOperator, PDFOperatorNames, PDFNumber, StandardFonts, degrees, type PDFFont } from 'pdf-lib';
 import type { PdfDocumentProxy } from '@/engine/pdfRenderer';
 import type { PageInfo, Rotation } from '@/state/types';
 import { performPageOcr, terminateOcrWorker, type OcrWordItem } from './ocrRecognize';
@@ -44,6 +44,17 @@ const OP_VISIBLE_TEXT = PDFOperator.of(PDFOperatorNames.SetTextRenderingMode, [P
 
 function isBlankText(text: string): boolean {
   return !text.replace(/\s/g, '').length;
+}
+
+/**
+ * Bug-Hunt C3 — true when the WinAnsi sanitizer blanked non-whitespace
+ * characters (Cyrillic/CJK/Arabic … → spaces): the word cannot survive a
+ * Standard-14 font and needs the embedded DejaVu face instead.
+ */
+function dropsNonWhitespace(original: string, sanitized: string): boolean {
+  const strip = (s: string) => s.replace(/\s/g, '');
+  const orig = strip(original);
+  return orig.length > 0 && strip(sanitized).length < orig.length;
 }
 
 /**
@@ -96,7 +107,25 @@ export async function buildSearchableOcrPdf(
   onProgress?.(0.93, 'burning invisible text layer…');
   const out = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
   out.registerFontkit((await import('@pdf-lib/fontkit')).default);
-  const font = await out.embedFont(StandardFonts.Helvetica);
+  const helv = await out.embedFont(StandardFonts.Helvetica);
+  // Bug-Hunt C3 — the invisible layer used to be Helvetica-only and silently
+  // DROPPED every word the WinAnsi sanitizer blanked, so the 27 non-Latin
+  // registry languages produced empty "searchable" PDFs. When any kept word
+  // carries a char outside WinAnsi, embed the already-shipped DejaVuSans face
+  // (fontkit custom-font path, same pattern as the text-edit export) for the
+  // whole run; Helvetica stays for pure-WinAnsi documents.
+  let font: PDFFont = helv;
+  const needsDejaVu = targets.some((info) =>
+    (wordsByPage.get(info.originalIndex) ?? []).some((w) => dropsNonWhitespace(w.str, sanitizeForWinAnsi(w.str))),
+  );
+  if (needsDejaVu) {
+    const res = await fetch('/fonts/DejaVuSans.ttf');
+    if (res.ok) {
+      font = await out.embedFont(await res.arrayBuffer(), { subset: true, customName: 'DejaVuSans' });
+    } else {
+      console.warn(`searchable OCR: /fonts/DejaVuSans.ttf unavailable (${res.status}) — non-WinAnsi words will be blank`);
+    }
+  }
 
   for (const info of targets) {
     const words = wordsByPage.get(info.originalIndex) ?? [];
@@ -105,18 +134,25 @@ export async function buildSearchableOcrPdf(
     const { width: W, height: H } = info;
     page.pushOperators(OP_INVISIBLE_TEXT);
     for (const w of words) {
-      const text = sanitizeForWinAnsi(w.str);
+      // Helvetica is WinAnsi-only → layout-safe sanitize; DejaVu encodes the
+      // recognized Unicode natively through fontkit, so draw it verbatim.
+      const text = font === helv ? sanitizeForWinAnsi(w.str) : w.str;
       if (!text.trim()) continue;
       // baseline ≈ bbox top + 0.8 × glyph height (display space, y-down)
       const baselineDisplay = w.y + w.height * 0.8;
       const p = displayPointToUser(w.x, baselineDisplay, W, H, info.rotation, info.viewX ?? 0, info.viewY ?? 0);
-      page.drawText(text, {
-        x: p.x,
-        y: p.y,
-        size: Math.max(4, Math.min(96, w.fontSize)),
-        font,
-        rotate: degrees(0),
-      });
+      try {
+        page.drawText(text, {
+          x: p.x,
+          y: p.y,
+          size: Math.max(4, Math.min(96, w.fontSize)),
+          font,
+          rotate: degrees(0),
+        });
+      } catch {
+        // DejaVu lacks the glyph (e.g. CJK) — skip THIS word, never fail the
+        // whole searchable copy (fail-open per word).
+      }
     }
     page.pushOperators(OP_VISIBLE_TEXT);
   }

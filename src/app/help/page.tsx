@@ -77,7 +77,7 @@ export default function HelpPage() {
       <h3>Fill forms and sign</h3>
       <p>
         Fill interactive form fields, add your own form fields (text, checkbox,
-        radio, dropdown) to flat documents, and draw, type or insert a signature,
+        dropdown) to flat documents, and draw, type or insert a signature,
         then place it anywhere on the page.
       </p>
 

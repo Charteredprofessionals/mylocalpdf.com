@@ -34,6 +34,25 @@ export function clearPendingAttachmentOp(): void {
   pendingAttachmentOp = null;
 }
 
+/** Bug-Hunt M-02 — hydration is ADDITIVE: the 0.5–2 s source parse must never
+ * drop an attachment the user added while it ran (the old code reset the whole
+ * list with `set({ attachments: records })`). Anything already in the list
+ * wins; hydrated source records are appended unless they duplicate an existing
+ * record — by id, or by name+size (case-insensitive, matching uniquifyName's
+ * spirit). */
+function mergeHydratedRecords(
+  current: AttachmentRecord[],
+  records: AttachmentRecord[],
+): AttachmentRecord[] {
+  if (records.length === 0) return current;
+  const takenIds = new Set(current.map((a) => a.id));
+  const takenKeys = new Set(current.map((a) => `${a.name.toLowerCase()}|${a.size}`));
+  const additions = records.filter(
+    (r) => !takenIds.has(r.id) && !takenKeys.has(`${r.name.toLowerCase()}|${r.size}`),
+  );
+  return additions.length ? [...current, ...additions] : current;
+}
+
 export function attachmentActions(ctx: AttachmentCtx) {
   const { getState, set, toast } = ctx;
 
@@ -51,8 +70,10 @@ export function attachmentActions(ctx: AttachmentCtx) {
   return {
     /** Hydrate source-document attachments after load (called from openBytes). */
     hydrateAttachments(records: AttachmentRecord[], hasSignatures: boolean): void {
+      // M-02: additive — never drop records already present (same merge rule
+      // as the async loadSourceAttachments path below).
       set({
-        attachments: records,
+        attachments: mergeHydratedRecords(getState().attachments, records),
         hasDigitalSignatures: hasSignatures,
         signatureGateAck: false,
         attachmentsOpenOnLaunch: false,
@@ -80,8 +101,10 @@ export function attachmentActions(ctx: AttachmentCtx) {
         // empty (same honesty as the exporter's assertNotEncrypted guard).
         if (doc.isEncrypted) {
           if (getState().fileBytes !== bytes) return;
+          // M-02: the user may have added attachments during the parse — an
+          // encrypted source contributes no records, so only the gate flags
+          // reset; the list itself is left untouched.
           set({
-            attachments: [],
             hasDigitalSignatures: false,
             signatureGateAck: false,
             attachmentsOpenOnLaunch: false,
@@ -107,7 +130,9 @@ export function attachmentActions(ctx: AttachmentCtx) {
         const hasSignatures = hasDigitalSignatures(doc);
         if (getState().fileBytes !== bytes) return; // re-check after async parse
         set({
-          attachments: records,
+          // M-02: merge, don't overwrite — the list was reset to [] at open and
+          // may have gained user-added records during this 0.5–2 s parse.
+          attachments: mergeHydratedRecords(getState().attachments, records),
           hasDigitalSignatures: hasSignatures,
           signatureGateAck: false,
           attachmentsOpenOnLaunch: false,

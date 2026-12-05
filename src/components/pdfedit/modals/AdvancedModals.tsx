@@ -4,7 +4,7 @@
 //   Split (multi-output ZIP) · Compress · Protect (AES-256) ·
 //   Header & Footer · Extract images · Password gate (Unlock)
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   Baseline as BaselineIcon,
@@ -18,6 +18,7 @@ import { store } from '@/state/store';
 import { Modal } from './Modal';
 import { NumberInput } from '../controls';
 import { parseRanges } from './DocumentModals';
+import { rasterizeExportedState } from '../exportActions';
 import { extractPagesBytes, exportModifiedPdf } from '@/engine/exportOps';
 import { rasterizeToPdfBytes } from '@/engine/rasterize';
 import { encryptPdfBytes } from '@/engine/protect';
@@ -53,6 +54,13 @@ export function SplitModal() {
   const [ranges, setRanges] = useState('');
   const [extract, setExtract] = useState('');
   const [busy, setBusy] = useState(false);
+  const extractInputRef = useRef<HTMLInputElement>(null);
+
+  // U-08 follow-up (Bug-Hunt 2026-12-05): the removed dead 'extract' modal
+  // focused its range input on open — keep that UX on the live extract mode.
+  useEffect(() => {
+    if (mode === 'extract') extractInputRef.current?.focus();
+  }, [mode]);
 
   const pageCount = pages.length;
   const rangeGroups = ranges
@@ -180,13 +188,14 @@ export function SplitModal() {
         <div className="field">
           <label className="field-label">Pages to extract (e.g. 1-3, 5)</label>
           <input
+            ref={extractInputRef}
             className="pe-input"
             value={extract}
             onChange={(e) => setExtract(e.target.value)}
             placeholder={`1-${pageCount}`}
             aria-label="Pages to extract"
           />
-          <span className="hint">{extractSel.length} page(s) selected</span>
+          <span className="hint">{extractSel.length} page(s) selected — ascending order, duplicates removed</span>
         </div>
       )}
       <p className="hint">
@@ -241,12 +250,31 @@ export function CompressModal() {
       } else {
         if (!pdfDoc) return;
         const p = PRESETS.find((x) => x.id === preset)!;
-        bytes = await rasterizeToPdfBytes(pdfDoc, pages, { dpi: p.dpi, jpegQuality: p.quality, mode: colorMode });
+        // X-01 family (Bug-Hunt 2026-12-05): unencrypted sources rasterize the
+        // EXPORTED state so redaction covers and markups are baked in — live
+        // pages carry no annotation covers, so live rasters would ship
+        // unredacted pixels. Encrypted sources keep the historical live-doc
+        // rasterize: pdf.js already decrypts for rendering and the exporter
+        // refuses encrypted input (assertNotEncrypted), so export-first would
+        // turn the only working compress path for those docs into a loud
+        // failure. Attachment re-embedding happens inside the helper.
+        let encrypted = false;
+        try {
+          const { isPdfEncrypted } = await import('@/engine/protect');
+          encrypted = await isPdfEncrypted(fileBytes);
+        } catch {
+          encrypted = false;
+        }
+        if (encrypted) {
+          bytes = await rasterizeToPdfBytes(pdfDoc, pages, { dpi: p.dpi, jpegQuality: p.quality, mode: colorMode });
+        } else {
+          bytes = await rasterizeExportedState(pages, { dpi: p.dpi, jpegQuality: p.quality, mode: colorMode }, attachments, attachmentsOpenOnLaunch);
+        }
       }
       setResult({ before, after: bytes.length });
       const tag = preset === 'lossless' ? 'optimized' : colorMode === 'color' ? 'compressed' : `compressed-${colorMode}`;
       triggerAutoDownload(`${baseName()}-${tag}.pdf`, bytes as unknown as BlobPart, 'application/pdf');
-      const attStats = preset === 'lossless' ? getLastAttachmentApply() : null;
+      const attStats = attachments.length > 0 ? getLastAttachmentApply() : null;
       const droppedNote = attStats && attStats.dropped > 0 ? ` — ${attStats.dropped} attachment(s) could not be embedded` : '';
       store.toast(`Compressed: ${fmtSize(before)} → ${fmtSize(bytes.length)}${droppedNote}`);
       logAction('compress', preset === 'lossless' ? 'lossless' : `${preset}:${colorMode}`, `${fmtSize(before)} → ${fmtSize(bytes.length)}`);
@@ -324,6 +352,12 @@ export function CompressModal() {
 export function ProtectModal() {
   const [userPassword, setUserPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  // S-04 — the permission checkboxes are only enforceable with a DISTINCT
+  // owner password: with just an open password its holder is automatically
+  // the owner, so every flag is advisory. The field is optional; when left
+  // empty the legacy behavior (ownerPassword = userPassword) is kept and the
+  // UI says so honestly.
+  const [ownerPassword, setOwnerPassword] = useState('');
   const [allowPrinting, setAllowPrinting] = useState(true);
   const [allowCopying, setAllowCopying] = useState(false);
   const [allowModifying, setAllowModifying] = useState(false);
@@ -332,7 +366,8 @@ export function ProtectModal() {
   const [allowDocumentAssembly, setAllowDocumentAssembly] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const valid = userPassword.length >= 4 && userPassword === confirm;
+  const ownerSet = ownerPassword.length >= 8;
+  const valid = userPassword.length >= 8 && userPassword === confirm && (ownerPassword === '' || ownerSet);
 
   return (
     <Modal
@@ -370,7 +405,9 @@ export function ProtectModal() {
                 });
                 const bytes = await encryptPdfBytes(edited, {
                   userPassword,
-                  ownerPassword: userPassword,
+                  // S-04: a distinct owner password enforces the permission
+                  // flags; empty falls back to the open password (advisory).
+                  ownerPassword: ownerSet ? ownerPassword : userPassword,
                   allowPrinting,
                   allowCopying,
                   allowModifying,
@@ -398,7 +435,7 @@ export function ProtectModal() {
       }
     >
       <div className="field">
-        <label className="field-label">Password to open the document (min 4 chars)</label>
+        <label className="field-label">Password to open the document (min 8 chars)</label>
         <input
           className="pe-input"
           type="password"
@@ -421,7 +458,25 @@ export function ProtectModal() {
         {confirm && userPassword !== confirm && <span className="hint">Passwords do not match</span>}
       </div>
       <div className="field">
-        <span className="field-label">Allow readers to</span>
+        <label className="field-label">Owner password (advanced) — optional, min 8 chars</label>
+        <input
+          className="pe-input"
+          type="password"
+          value={ownerPassword}
+          onChange={(e) => setOwnerPassword(e.target.value)}
+          autoComplete="new-password"
+          aria-label="Owner password"
+        />
+        <span className="hint">
+          Enforces the permission checkboxes below in strict viewers. Leave empty to reuse the
+          open password — the permissions are then advisory only, because anyone holding the
+          password is also the document owner.
+        </span>
+      </div>
+      <div className="field">
+        <span className="field-label">
+          Allow readers to {ownerSet ? '(enforced by the distinct owner password)' : '(advisory unless a distinct owner password is set)'}
+        </span>
         {([
           ['Printing', allowPrinting, setAllowPrinting],
           ['Copy text & images', allowCopying, setAllowCopying],
