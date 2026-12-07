@@ -1277,33 +1277,66 @@ export async function extractPagesBytes(
     const source = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
     assertNotEncrypted(source, 'split/extract');
     const target = await PDFDocument.create();
-    const valid = pageIndices.filter((i) => i >= 0 && i < source.getPageCount());
-    if (!valid.length) throw new PdfEditError(ERROR_CODES.INVALID_RANGE, 'Page range out of bounds');
+    const sourceCount = source.getPageCount();
+    // Online2PDF parity: -1 marks a BLANK page inserted at that position
+    // (parsePageSpec's `0` token); everything else must be a valid source index.
+    const seq = pageIndices.filter((i) => i === -1 || (i >= 0 && i < sourceCount));
+    if (!seq.some((i) => i >= 0)) throw new PdfEditError(ERROR_CODES.INVALID_RANGE, 'Page range out of bounds');
     // E-05 — mirror the Task-65 rebuild batching (exportModifiedPdfCore):
     // copyPages runs in runs of consecutive UNIQUE indices, and a repeated
     // index always starts a NEW run. pdf-lib's per-call copier identity-
     // caches objects, so duplicate indices inside ONE call would share a
     // single page dict (rotation/crop mutation cross-talk); each duplicate
     // gets a fresh copier instead and owns an independent page dict.
+    // Blanks (-1) flush the current run and materialize a real empty page,
+    // sized from the nearest copied page (previous, else next real index,
+    // else A4) so inserted separators match the surrounding layout.
     let strippedActions = 0;
-    let i = 0;
-    while (i < valid.length) {
-      const run: number[] = [];
-      const seen = new Set<number>();
-      let j = i;
-      while (j < valid.length && !seen.has(valid[j])) {
-        seen.add(valid[j]);
-        run.push(valid[j]);
-        j++;
-      }
+    let run: number[] = [];
+    const seen = new Set<number>();
+    let lastW = 0;
+    let lastH = 0;
+    const flushRun = async (): Promise<void> => {
+      if (!run.length) return;
       const copied = await target.copyPages(source, run);
       for (const p of copied) {
         target.addPage(p);
         // SEC-1: extracted pages keep the source's annotation dictionaries.
         strippedActions += sanitizePageActiveContent(target, p.node);
+        lastW = p.getWidth();
+        lastH = p.getHeight();
       }
-      i = j;
+      run = [];
+      seen.clear();
+    };
+    for (let pos = 0; pos < seq.length; pos++) {
+      const idx = seq[pos];
+      if (idx < 0) {
+        await flushRun();
+        let w = lastW;
+        let h = lastH;
+        if (!w || !h) {
+          for (let k = pos + 1; k < seq.length; k++) {
+            if (seq[k] >= 0) {
+              const size = source.getPage(seq[k]).getSize();
+              w = size.width;
+              h = size.height;
+              break;
+            }
+          }
+        }
+        if (!w || !h) {
+          w = 595;
+          h = 842;
+        }
+        target.addPage([Math.round(w), Math.round(h)]);
+        continue;
+      }
+      if (seen.has(idx)) await flushRun();
+      seen.add(idx);
+      run.push(idx);
     }
+    await flushRun();
     if (strippedActions > 0) logAction('sanitize-actions', 'extract-pages', `defused:${strippedActions}`);
     await ensureFontFileLength1(target); // copied pages may carry source font programs
     // S-01 — sweep orphans left by the per-page sanitize before the final

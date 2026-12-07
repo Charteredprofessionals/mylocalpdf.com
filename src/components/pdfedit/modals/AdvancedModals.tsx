@@ -17,7 +17,7 @@ import {
 import { store } from '@/state/store';
 import { Modal } from './Modal';
 import { NumberInput } from '../controls';
-import { parseRanges } from './DocumentModals';
+import { applyPageSelection, parsePageSpec } from '@/engine/pageSpec';
 import { rasterizeExportedState } from '../exportActions';
 import { extractPagesBytes, exportModifiedPdf } from '@/engine/exportOps';
 import { rasterizeToPdfBytes } from '@/engine/rasterize';
@@ -67,7 +67,7 @@ export function SplitModal() {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  const extractSel = parseRanges(extract, pageCount);
+  const extractSel = parsePageSpec(extract, pageCount);
 
   const outputs = ((): Array<{ label: string; idx: number[] }> => {
     const src = sourceIndices(pages);
@@ -87,9 +87,8 @@ export function SplitModal() {
       const out: Array<{ label: string; idx: number[] }> = [];
       let gi = 1;
       for (const g of rangeGroups) {
-        const sel = parseRanges(g, pageCount)
-          .map((i) => (pages[i].isBlank ? -1 : pages[i].originalIndex))
-          .filter((i) => i >= 0);
+        const sel = parsePageSpec(g, pageCount)
+          .map((i) => (i < 0 ? -1 : pages[i].isBlank ? -1 : pages[i].originalIndex));
         if (sel.length) out.push({ label: `part-${gi++}`, idx: sel });
       }
       return out;
@@ -97,7 +96,9 @@ export function SplitModal() {
     return [
       {
         label: 'extracted',
-        idx: extractSel.map((i) => (pages[i].isBlank ? -1 : pages[i].originalIndex)).filter((i) => i >= 0),
+        // -1 markers survive the mapping → extractPagesBytes materializes
+        // real blank pages for the online2pdf-style `0` token.
+        idx: extractSel.map((i) => (i < 0 ? -1 : pages[i].isBlank ? -1 : pages[i].originalIndex)),
       },
     ];
   })();
@@ -181,22 +182,32 @@ export function SplitModal() {
             placeholder="1-3, 4-6, 7"
             aria-label="Split ranges"
           />
-          <span className="hint">{rangeGroups.length || 0} group(s) defined</span>
+          <span className="hint">{rangeGroups.length || 0} group(s) defined — each accepts 1-4 · 3- (open) · 5-1 (reverse) · # · 1,3... · 0 = blank</span>
         </div>
       )}
       {mode === 'extract' && (
-        <div className="field">
-          <label className="field-label">Pages to extract (e.g. 1-3, 5)</label>
-          <input
-            ref={extractInputRef}
-            className="pe-input"
-            value={extract}
-            onChange={(e) => setExtract(e.target.value)}
-            placeholder={`1-${pageCount}`}
-            aria-label="Pages to extract"
-          />
-          <span className="hint">{extractSel.length} page(s) selected — ascending order, duplicates removed</span>
-        </div>
+        <>
+          <div className="field">
+            <label className="field-label">Pages to extract (e.g. 1-3, 5, #)</label>
+            <input
+              ref={extractInputRef}
+              className="pe-input"
+              value={extract}
+              onChange={(e) => setExtract(e.target.value)}
+              placeholder={`1-${pageCount}`}
+              aria-label="Pages to extract"
+            />
+            <span className="hint">
+              {extractSel.length
+                ? `${extractSel.length} page(s) selected${extractSel.some((i) => i < 0) ? ' (incl. blank)' : ''} — order kept exactly as typed`
+                : `Document has ${pageCount} pages`}
+            </span>
+          </div>
+          <p className="hint">
+            Syntax: 1-4 · 3- (to the end) · 5-1 (reverse) · # (last page) · #-1 (all reversed) ·
+            1,3... (odd) · 2,4... (even) · 0 = insert a blank page.
+          </p>
+        </>
       )}
       <p className="hint">
         {outputs.length > 1
@@ -215,12 +226,37 @@ const PRESETS = [
   { id: 'quality', label: 'High quality', dpi: 150, quality: 0.8 },
 ] as const;
 
+// Online2PDF parity (its Compression tab, v11.6): beyond the fixed presets a
+// CUSTOM level exposes the same two controls that site offers — a resolution
+// ladder and a 1–10 image-quality scale (8 = "Standard, optimal quality").
+const DPI_LADDER = [
+  { dpi: 72, label: '72 dpi — lowest resolution' },
+  { dpi: 96, label: '96 dpi — low resolution' },
+  { dpi: 120, label: '120 dpi' },
+  { dpi: 150, label: '150 dpi — medium resolution' },
+  { dpi: 200, label: '200 dpi' },
+  { dpi: 250, label: '250 dpi' },
+  { dpi: 300, label: '300 dpi — standard, optimal' },
+  { dpi: 600, label: '600 dpi — high resolution' },
+];
+
+function qualityLabel(q: number): string {
+  if (q === 1) return ' — low quality';
+  if (q === 5) return ' — medium quality';
+  if (q === 8) return ' — standard, optimal';
+  if (q === 10) return ' — high quality';
+  return '';
+}
+
 export function CompressModal() {
   const { fileBytes, pdfDoc, pages, annotations, bates, watermark, headerFooter, flattenForms, prefs, attachments, attachmentsOpenOnLaunch } = store.getSnapshot();
-  const [preset, setPreset] = useState<(typeof PRESETS)[number]['id'] | 'lossless'>('balanced');
+  const [preset, setPreset] = useState<(typeof PRESETS)[number]['id'] | 'custom' | 'lossless'>('balanced');
   const [colorMode, setColorMode] = useState<'color' | 'gray' | 'bw'>('color');
+  const [customDpi, setCustomDpi] = useState(150);
+  const [customQuality, setCustomQuality] = useState(8);
+  const [pageSpec, setPageSpec] = useState('');
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ after: number; before: number } | null>(null);
+  const [result, setResult] = useState<{ after: number; before: number; pageCount?: number } | null>(null);
 
   const run = async () => {
     if (!fileBytes) return;
@@ -228,6 +264,15 @@ export function CompressModal() {
     setResult(null);
     try {
       const before = fileBytes.length;
+      // Online2PDF parity — page scope: an optional page-spec limits the
+      // compression to the typed selection (order preserved, `0` inserts a
+      // blank page). Lossless mode always processes the whole file.
+      const specText = pageSpec.trim();
+      const selection = preset === 'lossless' || !specText ? null : parsePageSpec(pageSpec, pages.length);
+      if (selection && selection.length === 0) {
+        store.toast(`Compress failed: "${specText}" matches no page`);
+        return;
+      }
       let bytes: Uint8Array;
       if (preset === 'lossless') {
         bytes = await exportModifiedPdf({
@@ -249,7 +294,9 @@ export function CompressModal() {
         });
       } else {
         if (!pdfDoc) return;
-        const p = PRESETS.find((x) => x.id === preset)!;
+        const effParams = preset === 'custom'
+          ? { dpi: customDpi, quality: customQuality / 10 }
+          : PRESETS.find((x) => x.id === preset)!;
         // X-01 family (Bug-Hunt 2026-12-05): unencrypted sources rasterize the
         // EXPORTED state so redaction covers and markups are baked in — live
         // pages carry no annotation covers, so live rasters would ship
@@ -266,18 +313,29 @@ export function CompressModal() {
           encrypted = false;
         }
         if (encrypted) {
-          bytes = await rasterizeToPdfBytes(pdfDoc, pages, { dpi: p.dpi, jpegQuality: p.quality, mode: colorMode });
+          bytes = await rasterizeToPdfBytes(
+            pdfDoc,
+            selection ? applyPageSelection(pages, selection) : pages,
+            { dpi: effParams.dpi, jpegQuality: effParams.quality, mode: colorMode },
+          );
         } else {
-          bytes = await rasterizeExportedState(pages, { dpi: p.dpi, jpegQuality: p.quality, mode: colorMode }, attachments, attachmentsOpenOnLaunch);
+          bytes = await rasterizeExportedState(
+            pages,
+            { dpi: effParams.dpi, jpegQuality: effParams.quality, mode: colorMode },
+            attachments,
+            attachmentsOpenOnLaunch,
+            selection ?? undefined,
+          );
         }
       }
-      setResult({ before, after: bytes.length });
+      setResult({ before, after: bytes.length, pageCount: selection?.length });
       const tag = preset === 'lossless' ? 'optimized' : colorMode === 'color' ? 'compressed' : `compressed-${colorMode}`;
       triggerAutoDownload(`${baseName()}-${tag}.pdf`, bytes as unknown as BlobPart, 'application/pdf');
       const attStats = attachments.length > 0 ? getLastAttachmentApply() : null;
       const droppedNote = attStats && attStats.dropped > 0 ? ` — ${attStats.dropped} attachment(s) could not be embedded` : '';
-      store.toast(`Compressed: ${fmtSize(before)} → ${fmtSize(bytes.length)}${droppedNote}`);
-      logAction('compress', preset === 'lossless' ? 'lossless' : `${preset}:${colorMode}`, `${fmtSize(before)} → ${fmtSize(bytes.length)}`);
+      const scopeNote = selection ? ` (${selection.length} of ${pages.length} pages)` : '';
+      store.toast(`Compressed: ${fmtSize(before)} → ${fmtSize(bytes.length)}${scopeNote}${droppedNote}`);
+      logAction('compress', preset === 'lossless' ? 'lossless' : `${preset}:${colorMode}`, `${fmtSize(before)} → ${fmtSize(bytes.length)}${scopeNote}`);
     } catch (error) {
       store.toast(`Compress failed: ${error instanceof Error ? error.message : 'unknown'}`);
     } finally {
@@ -304,6 +362,7 @@ export function CompressModal() {
           {PRESETS.map((p) => (
             <option key={p.id} value={p.id}>{p.label} — {p.dpi} DPI</option>
           ))}
+          <option value="custom">Custom — pick resolution &amp; quality</option>
           <option value="lossless">Lossless optimize (keep text & vectors)</option>
         </select>
       </div>
@@ -322,10 +381,57 @@ export function CompressModal() {
               <option value="bw">Black &amp; white (1-bit) — scanned text, smallest</option>
             </select>
           </div>
+          {preset === 'custom' && (
+            <>
+              <div className="field">
+                <label className="field-label">Resolution of images</label>
+                <select
+                  className="pe-select"
+                  value={customDpi}
+                  onChange={(e) => setCustomDpi(parseInt(e.target.value, 10))}
+                  aria-label="Image resolution in DPI"
+                >
+                  {DPI_LADDER.map((d) => (
+                    <option key={d.dpi} value={d.dpi}>{d.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label className="field-label">Quality of images</label>
+                <select
+                  className="pe-select"
+                  value={customQuality}
+                  onChange={(e) => setCustomQuality(parseInt(e.target.value, 10))}
+                  aria-label="Image quality 1 to 10"
+                >
+                  {Array.from({ length: 10 }, (_, i) => i + 1).map((q) => (
+                    <option key={q} value={q}>{q}{qualityLabel(q)}</option>
+                  ))}
+                </select>
+                <span className="hint">The lower the quality or resolution, the smaller the file.</span>
+              </div>
+            </>
+          )}
+          <div className="field">
+            <label className="field-label">Pages — leave empty for all {pages.length}</label>
+            <input
+              className="pe-input"
+              value={pageSpec}
+              onChange={(e) => setPageSpec(e.target.value)}
+              placeholder={`1-${pages.length}`}
+              aria-label="Pages to compress"
+            />
+            <span className="hint">
+              {pageSpec.trim()
+                ? `${parsePageSpec(pageSpec, pages.length).length} page(s) selected — order kept exactly as typed`
+                : 'All pages'}
+            </span>
+          </div>
           <p className="hint">
-            Image-PDF mode re-renders every page as a picture at the chosen resolution —
-            pick full color, grayscale, or 1-bit black &amp; white (best for scanned text).
-            Text becomes non-selectable.
+            Page syntax: 1-4 · 3- (to the end) · 5-1 (reverse) · # (last page) · #-1 (all reversed) ·
+            1,3... (odd) · 2,4... (even) · 0 = insert a blank page. Image-PDF mode re-renders every
+            selected page as a picture at the chosen resolution — pick full color, grayscale, or
+            1-bit black &amp; white (best for scanned text). Text becomes non-selectable.
           </p>
         </>
       )}
@@ -341,6 +447,7 @@ export function CompressModal() {
           ({result.after < result.before
             ? `-${Math.max(0, Math.round((1 - result.after / result.before) * 100))}%`
             : 'no reduction'}{result.after >= result.before ? ' — source was already efficient' : ''})
+          {result.pageCount ? ` · ${result.pageCount} page(s)` : ''}
         </div>
       )}
     </Modal>

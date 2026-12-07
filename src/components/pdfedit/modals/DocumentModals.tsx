@@ -8,6 +8,7 @@ import { store } from '@/state/store';
 import { Modal } from './Modal';
 import { renderPageToDataUrl } from '@/engine/pdfRenderer';
 import { extractPagesBytes, imagesToPdfBytes, mergePdfBytes } from '@/engine/exportOps';
+import { parsePageSpec } from '@/engine/pageSpec';
 import { logAction } from '@/engine/audit';
 import { validateImageFile } from '@/engine/sanitize';
 import type { PageInfo } from '@/state/types';
@@ -382,34 +383,19 @@ export function QuickMergeModal() {
 
 /* ----------------------- Extract / Split ----------------------- */
 
-export function parseRanges(input: string, max: number): number[] {
-  const out = new Set<number>();
-  for (const part of input.split(',')) {
-    const seg = part.trim();
-    if (!seg) continue;
-    const m = seg.match(/^(\d+)\s*-\s*(\d+)$/);
-    if (m) {
-      // E-04 — a reversed range ("5-1") used to loop 5..1 and silently yield
-      // zero pages; swap the ends so it extracts the same pages, ascending.
-      let a = parseInt(m[1], 10);
-      let b = parseInt(m[2], 10);
-      if (a > b) [a, b] = [b, a];
-      a = Math.max(1, a);
-      b = Math.min(max, b);
-      for (let i = a; i <= b; i++) out.add(i - 1);
-    } else {
-      const n = parseInt(seg, 10);
-      if (!Number.isNaN(n) && n >= 1 && n <= max) out.add(n - 1);
-    }
-  }
-  return [...out].sort((a, b) => a - b);
-}
+// Superseded by @/engine/pageSpec.parsePageSpec (online2pdf-grade syntax:
+// open-ended ranges, reversed ranges, #, step continuation, blank pages).
+// All page-selection surfaces now share that one parser.
 
 export function ExtractPagesModal() {
   const { pages, fileName } = store.getSnapshot();
   const [range, setRange] = useState('');
   const [busy, setBusy] = useState(false);
-  const parsed = parseRanges(range, pages.length);
+  // Online2PDF parity: order-preserving spec parser — supports 3- (open),
+  // 5-1 (reverse), #, #-1, 1,3... (odd/even/step) and 0 (blank page). -1
+  // entries materialize as real blank pages inside extractPagesBytes.
+  const parsed = parsePageSpec(range, pages.length);
+  const blankCount = parsed.filter((i) => i < 0).length;
 
   return (
     <Modal
@@ -427,15 +413,14 @@ export function ExtractPagesModal() {
               setBusy(true);
               try {
                 const sourceIdx = parsed
-                  .map((i) => (s.pages[i].isBlank ? -1 : s.pages[i].originalIndex))
-                  .filter((i) => i >= 0);
+                  .map((i) => (i < 0 ? -1 : s.pages[i].isBlank ? -1 : s.pages[i].originalIndex));
                 const bytes = await extractPagesBytes(s.fileBytes, sourceIdx);
                 const base = fileName.replace(/\.pdf$/i, '') || 'document';
                 const { triggerAutoDownload } = await import('@/engine/storage');
                 triggerAutoDownload(`${base}-pages.pdf`, bytes as unknown as BlobPart, 'application/pdf');
                 store.closeModal();
-                store.toast(`Extracted ${parsed.length} page(s) — downloading`);
-                logAction('split', fileName, `${parsed.length} pages`);
+                store.toast(`Extracted ${parsed.length} page(s)${blankCount ? ` (incl. ${blankCount} blank)` : ''} — downloading`);
+                logAction('split', fileName, `${parsed.length} pages${blankCount ? ` +${blankCount} blank` : ''}`);
               } catch (error) {
                 store.toast(`Extract failed: ${error instanceof Error ? error.message : 'unknown'}`);
               } finally {
@@ -449,7 +434,7 @@ export function ExtractPagesModal() {
       }
     >
       <div className="field">
-        <label className="field-label">Pages to extract (e.g. 1-3, 5, 8)</label>
+        <label className="field-label">Pages to extract (e.g. 1-3, 5, #)</label>
         <input
           className="pe-input"
           value={range}
@@ -458,10 +443,16 @@ export function ExtractPagesModal() {
           aria-label="Page range"
         />
         <span className="hint">
-          {parsed.length ? `${parsed.length} page(s) selected` : `Document has ${pages.length} pages`}
+          {parsed.length
+            ? `${parsed.length} page(s) selected${blankCount ? ` (incl. ${blankCount} blank)` : ''} — order kept exactly as typed`
+            : `Document has ${pages.length} pages`}
         </span>
       </div>
-      <p className="hint">The result is a brand-new PDF containing only the selected pages — page order is ascending and duplicates are removed.</p>
+      <p className="hint">
+        The result is a brand-new PDF containing only the selected pages. Syntax: 1-4 · 3- (to the
+        end) · 5-1 (reverse) · # (last page) · #-1 (all reversed) · 1,3... (odd) · 2,4... (even) ·
+        0 = insert a blank page. Order and duplicates are kept exactly as typed.
+      </p>
     </Modal>
   );
 }

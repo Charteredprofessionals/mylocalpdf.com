@@ -15,6 +15,7 @@ import { OCR_LANGS } from '@/engine/ocrLangs';
 import type { LoadedDocument } from '@/engine/pdfRenderer';
 import type { PageInfo } from '@/state/types';
 import type { RasterizeOptions } from '@/engine/rasterize';
+import { applyPageSelection } from '@/engine/pageSpec';
 import type { AttachmentRecord } from '@/engine/attachments';
 
 // Re-exported for consumers of the exported-state gate (modals, debugHook).
@@ -406,11 +407,17 @@ export async function rasterizeExportedState(
   options: RasterizeOptions,
   attachments?: AttachmentRecord[],
   attachmentsOpenOnLaunch?: boolean,
+  select?: number[],
 ): Promise<Uint8Array> {
   const fresh = await loadExportedDoc('Preparing secure export…');
   try {
     const { rasterizeToPdfBytes } = await import('@/engine/rasterize');
-    let bytes = await rasterizeToPdfBytes(fresh.pdfDoc, exportedPageInfos(fresh, pages), options);
+    const infos = exportedPageInfos(fresh, pages);
+    // Online2PDF parity — Compress page scope: the exported infos correspond
+    // 1:1 with store positions, so a parsePageSpec() selection reorders and
+    // subsets them here; -1 markers materialize as synthetic blank pages.
+    const targetInfos = select && select.length > 0 ? applyPageSelection(infos, select) : infos;
+    let bytes = await rasterizeToPdfBytes(fresh.pdfDoc, targetInfos, options);
     // The raster rebuild creates a fresh document (covers, markups and
     // redaction baked in) but, like every copyPages-style rebuild, it drops
     // the /Names tree — re-embed the session's document-level attachments so
