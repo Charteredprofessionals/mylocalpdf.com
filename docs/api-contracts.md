@@ -1,54 +1,74 @@
+---
+last-verified: 2026-12-05
+commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+source-of-truth: Code
+---
+
 # API Contracts — PdfEditor
 
-**There is no backend API.** The app is 100% client-side (ADR-0001). The only HTTP surface is Next's static/asset serving. This doc lists the contracts that actually exist and that something depends on.
+**There is no backend API.** `[FACT]` The app is 100% client-side (ADR-0001); the former `/api` template route was deleted 2026-10-27 (open-questions #3); grep shows zero `fetch`/`XMLHttpRequest`/`FormData`/`WebSocket`/`sendBeacon` calls that send document data (2026-12-05). This doc lists the contracts that actually exist and that something depends on.
 
-## HTTP surface (FACT)
+## 1. HTTP surface (static)
 
-| Route | Method | Behavior | Consumers |
-|---|---|---|---|
-| `/` | GET | App shell (`src/app/page.tsx` → `PdfEditorApp`) | users; E2E suites |
-| `/api` | GET | `{ message: "Hello, world!" }` — vestigial template (`src/app/api/route.ts`); **not used by app code** (grep: no fetch to `/api` in `src/`) | nothing — scheduled for removal (tech-debt) |
-| `/_next/static/*`, `/pdfjs/*`, `/ocr/*`, `/fonts/*`, `favicon.ico`, `robots.txt`, `logo.svg`, fixtures | GET | Static files; excluded from proxy matcher (`src/proxy.ts` config.matcher) | app runtime, OCR worker |
+`[FACT]` Auth: none. No sessions, cookies, or server state. All routes GET-only static content.
 
-Auth: **none** (no sessions, no cookies, no server state). Error format: n/a server-side; engine errors use codes from `src/engine/errors.ts` (see troubleshooting.md).
-
-## Internal contract 1 — `window.__pdfedit` debug hook
-
-Installed by `src/components/pdfedit/debugHook.ts` in `PdfEditorApp.tsx`. **Consumers: all `scripts/e2e_*.sh` suites via agent-browser.** Breaking any member breaks 6 suites (invariants §9).
-
-| Member | Signature (observed) | Used by |
+| Route | Behavior | Consumers |
 |---|---|---|
-| `store` | store instance; `getState()`, `setTool(t)`, `select(id)`, state fields | all suites |
-| `setTool` | `(tool: ToolType) => void` | tool-driving suites |
-| `audit` | `() => AuditEntry[]` (from `src/engine/audit.ts logAction`) | action-verification |
-| `debugExport` / `debugExportFull` | export current doc; Full returns `{ b64 }` — **must be valid base64** (past bug: latin1 raw) | export verification |
-| `debugVerifyExport` | pdf.js round-trip of exported bytes → e.g. `page1View` (/CropBox check) | `e2e_crop_margins.sh` |
-| `debugPageText` | `(n) => Promise<string>` — text of page n | OCR round-trip proof |
-| `debugTextLines` | `(n) => Promise<{ count, lines: [{ text, rect, fontFamily, fontSize, bold, italic }] }>` | markup snap, font-detection E2E |
-| `debugTextBlocks` | `(n) => Promise<{ lineCount, count, blocks: [{ kind, lines, rect, first }] }>` — OpenAcro paragraph clustering (Task 42) | `e2e_textedit_blocks.sh` |
-| `debugAdvancedOcr` | runs `buildSearchableOcrPdf` end-to-end | `e2e_task13_ocr_engines.sh` C-suite |
-| `debugConvertDocx` / `debugConvertEpub` / `debugDocxToPdf` | office converters → Blob/bytes | D1/E1/G1 |
-| `debugPreflight` | PDF/A report → `window.__pdfeditPreflight` | F1 |
+| `/` | App shell (`src/app/page.tsx:1-5` → `PdfEditorApp`) | users; all E2E suites |
+| `/about`, `/help`, `/privacy` | SeoShell content pages | users; AdSense review; `sitemap.ts:14-20` |
+| `/sitemap.xml`, `/robots.txt` | generated (`dynamic = 'force-static'`, `sitemap.ts:12`) | crawlers |
+| `/_next/static/*` | immutable cache (`gen_cloudflare_headers.mjs:174-175`) | app runtime |
+| `/pdfjs/*`, `/ocr/*`, `/fonts/*` | vendored runtime assets (sha256 manifest `docs/asset-integrity.json`) | pdf.js, Tesseract, font embedding |
+| `/workers/*.worker.js` | generated worker artifacts | `exportOpsClient.ts:24`, `imageOpsClient.ts` |
+| `out/_headers` | CSP + security headers per route | Cloudflare Pages edge |
 
-## Internal contract 2 — browser storage
+Error format: n/a server-side. `[FACT]` Engine errors carry codes from `ERROR_CODES` (`src/engine/errors.ts:4-17`): `PDF_LOAD_FAILED … STORAGE_FAILED, MERGE_FAILED, SPLIT_FAILED, INVALID_RANGE, UNKNOWN` + `DECOMPRESSION_LIMIT_EXCEEDED` (`limits.ts:31-40`) + `ExportWorkerTimeoutError` (`exportOpsClient.ts:72-79`).
 
-| Mechanism | Key/Name | Shape | Consumers |
-|---|---|---|---|
-| IndexedDB | db `pdfedito`, store `workingState` | autosave blob (session recovery) | `store.ts:274,493` |
-| localStorage | `pdfedito_recent_files` | validated JSON array, cap 10 | recents UI |
-| localStorage | `pdfedit.scanNotice.dismissed` | `'1'` | `ScannedNotice.tsx:20` |
-| localStorage | prefs/theme keys | JSON | settings/theme |
+## 2. Internal contract 1 — export worker op/frame protocol
 
-## Internal contract 3 — export byte shapes (outputs others depend on)
+`[FACT]` Client `exportOpsClient.ts` ↔ `public/workers/export.worker.js` (compiled from `src/engine/exportWorker.ts`).
 
-| Artifact | Producer | Contract |
+| Op (`ExportOpName`, `exportOpsClient.ts:49-59`) | Timeout | Implemented by |
 |---|---|---|
-| Edited PDF | `pdfExporter.ts` | pdf-lib save with object streams (`useObjectStreams`) — **do not byte-grep outputs**; verify via pdf.js round-trip |
-| Searchable PDF | `ocrLayer.ts buildSearchableOcrPdf` | invisible text (TextRenderingMode 3), words ≥ minConfidence 25, rotation-aware placement |
-| DOCX | `office/pdfToDocx.ts` (+ `docx` npm) | valid OOXML zip (starts `PK`) |
-| EPUB | `office/pdfToEpub.ts` (+ jszip) | `mimetype` FIRST entry, STORE (uncompressed); container.xml; per-page XHTML |
-| Preflight report | `office/preflight.ts` | `PreflightReport` shape rendered by PreflightModal |
+| `export` | 180000 ms (`exportOps.ts:166`) | `pdfExporter.exportModifiedPdfCore` |
+| `merge` | 120000 (`:203`) | `pdfExporter.mergePdfBytes` |
+| `extract` | 120000 (`:226`) | `pdfExporter.extractPagesBytes` |
+| `images` | 120000 (`:243`) | `pdfExporter.imagesToPdfBytes` |
+| `blank` | 30000 (`:256`) | `createBlankPdf` |
+| `lines` | 120000 (`:280`) | `textLayout.linesToPdfBytesCore` |
+| `docxpdf` | 180000 (`:298`) | `office/docxToPdf` |
+| `docxpack` | 120000 (`:312`) | `office/pdfToDocx` |
+| `epubpack` | 120000 (`:329`) | `office/pdfToEpub` |
 
-## Breaking-change rule
+`[FACT]` Request/response: frames matched by `id`; success frame carries `bytes` + side-channels `audit`, `attachmentApply`, `redactStats`, `stats`, and `pendingBurn` for the Edit-Text two-phase finish (`exportWorker.ts:27-60,183-192`; `exportOps.ts:34-52`). Error frame carries its own audit rows (E-02, `exportWorker.ts:105-127`). Buffers are transferred, not cloned ("a structured clone would DOUBLE the peak heap", `exportOps.ts:159-165`). `[FACT]` Failure semantics: any fatal error or timeout latches the worker permanently disabled for the session — "every current and future caller takes the synchronous fallback" (`exportOpsClient.ts:13-20,148-161`); fallback is the IDENTICAL sync pipeline ("a broken worker costs latency, never correctness", `exportOps.ts:4-8`).
 
-These contracts have exactly one consumer class (in-repo E2E + the app itself). If you change a member/key/shape, update `debugHook.ts`, the affected `scripts/e2e_*.sh`, and this doc in the same commit — and say so in `worklog.md`.
+## 3. Internal contract 2 — `window.__pdfedit` debug hook
+
+`[FACT]` Installed by `src/components/pdfedit/debugHook.ts`, **dev-only** (`debugHook.ts:19` NODE_ENV gate). **Consumers: all `scripts/e2e_*.sh` suites via agent-browser.** The 18-member contract is statically asserted by `scripts/verify.sh:14-36` — removing/renaming a member fails the gate.
+
+| Member | Purpose |
+|---|---|
+| `store` (+ `setTool`, `select`) | drive state in suites |
+| `audit` / `exportLogsJson` | verify `logAction` rows |
+| `debugExport` / `debugExportFull` | export; Full returns valid base64 |
+| `debugVerifyExport` | pdf.js round-trip of exported bytes |
+| `debugPageText` / `debugTextLines` / `debugTextBlocks` | text/line/paragraph probes |
+| `debugAdvancedOcr` | full searchable-OCR run |
+| `debugConvertDocx` / `debugConvertEpub` / `debugDocxToPdf` | office converters |
+| `debugPreflight` | PDF/A report → `window.__pdfeditPreflight` |
+| `debugRedactVerify` | redaction stats replay |
+
+## 4. Internal contract 3 — browser storage schema
+
+`[FACT]` Full inventory in `docs/data-model.md` §5. Contract-critical keys: persist name `pdfedito-session` v1 (`storeCore.ts:50-51`); legacy IDB `pdfedito`/`workingState`/`session` (`storage.ts:9-11`); OCR lang cache `pdfedit-ocr-langs` (`ocrLangs.ts:34`); localStorage `pdfedito_recent_files` (validated JSON, cap 10), `pdfedito_theme`, `pdfedito_prefs` (schema-validated `storage.ts:203-235`), `pdfedit.scanNotice.dismissed`. Breaking a key shape without running `normalizeAnnotations`/`hydrateMerge` breaks restore — see migration rules (`docs/data-model.md` §6).
+
+## 5. Internal contract 4 — module seams
+
+| Seam | Rule | Evidence |
+|---|---|---|
+| `imageReplaceShared.ts` | pdf-lib-free seam — must NOT import pdf-lib ("keep first-load small") | `imageReplaceShared.ts:1-22` |
+| `textLayout.ts` | pure core used by both main thread and worker | `textLayout.ts:1-31` |
+| `imageOpsCore.ts` | ONE algorithm source for main thread + worker ("Generated imageops worker must match its TS source", `verify.sh:47-48`) | `imageOpsCore.ts` |
+| `exportWorker.ts` → artifact | source of truth is the TS file; artifact regenerated via `bun scripts/gen_export_worker.ts`; drift check fails verify | `gen_export_worker.ts:22-33`; `verify.sh:48-50` |
+| `getExportedStateBytes` gate | every derived-format export MUST start from exported bytes; fail-closed, no raw/live fallback | `exportActions.ts:313-370` |
+| `commit()` | one commit = one undo step; never mutate `annotations`/`pages` outside it | `storeCore.ts:300-315` |

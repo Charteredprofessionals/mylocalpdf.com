@@ -30,6 +30,16 @@ const nextConfig: NextConfig = {
   // Wildcard semantics follow remotePatterns: '**.space-z.ai' matches any
   // subdomain depth but never the bare domain. Prod builds are unaffected.
   allowedDevOrigins: ["**.space-z.ai"],
+  // Dev-only: keep the Next.js DevTools badge out of the bottom-left corner.
+  // Default 'bottom-left' parks the badge exactly over the Welcome screen's
+  // Settings gear (44x44 button at the rail's bottom edge), swallowing its
+  // clicks — an automated QA pass saw "gear click does nothing" because the
+  // click landed on the DevTools portal overlay instead. The status bar it
+  // now floats over in the editor is read-only text, so nothing interactive
+  // is covered. Production builds have no DevTools badge at all.
+  devIndicators: {
+    position: "bottom-right",
+  },
   // lucide-react is imported in 18 files — tree-shake per-icon instead of
   // pulling the full icon barrel (bundle size + compile time).
   // agentUpgrade: set by `next upgrade --agent=security` (2026-12-04, Task 61)

@@ -1,3 +1,8 @@
+---
+last-verified: 2026-12-05
+commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+source-of-truth: Code
+---
 # Tech Debt — PdfEditor
 
 Statuses updated 2026-12-04 (original cleanup run: worklog Task 17; refresh: Task 27; Task 28 batch; Task 29 security-audit batch; Task 30 outline-export + limits + store split; Task 31 god-component split + supply-chain guardrails). Resolved items kept for history; remaining items ordered by risk-to-future-work.

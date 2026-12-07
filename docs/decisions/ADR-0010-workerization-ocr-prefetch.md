@@ -1,3 +1,8 @@
+---
+last-verified: 2026-12-05
+commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+source-of-truth: Code
+---
 # ADR-0010 — Workerization pattern (generated imageops worker) + OCR engine warm-up
 
 **Status**: Accepted (2026-11-23, Task 58, v3.11.0)
@@ -42,3 +47,7 @@ What moved off the main thread (Task 58): the OCR enhance pipeline (`preprocessI
 - New invariant: buffers handed to the imageops worker must be OWNED copies — never views over `state.fileBytes` or canvas-read buffers reused on a fallback path.
 - The parked `references/parked-2026-11-19/ocr-extras/` drafts are superseded by this ADR (their intended design is now landed properly, with the algorithm kept in ONE source instead of a drifted compiled copy).
 - Large-doc behavior measured (see tech-debt #15): 150-page synthetic — open→first paint 219 ms, jump-to-page 173 ms, crop 1 ms, undo 1 ms, full export 190-244 ms (dev server, text-only fixture; image-heavy docs remain unbenchmarked).
+
+## Do not change unless
+
+Never hand-edit either generated artifact, never re-fan page/thumb renders per-card, never prefetch a not-downloaded OCR language — unless the constraints that forced this pattern are re-evaluated: (1) Turbopack still emits `new Worker(new URL('./x.ts'))` as a raw `.ts` asset, AND (2) ADR-0001's no-build-config-change rule is explicitly revised. Any alternative (bundled TS workers, build-plugin compilation) must regenerate BOTH artifacts, keep the `verify.sh` drift gates, preserve the `test_imageops_worker.ts` byte-parity proof, and keep the permanent sync-fallback latch semantics.

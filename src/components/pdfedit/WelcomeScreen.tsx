@@ -76,7 +76,8 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
         }
       }}
     >
-      <h1 className="welcome-title">PdfEditor</h1>
+      <div className="welcome-inner">
+        <h1 className="welcome-title">PdfEditor</h1>
       <p className="welcome-sub">Professional PDF editing — fast, private, entirely in your browser</p>
 
       <input
@@ -259,6 +260,7 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
         <span aria-hidden="true">·</span>
         <Link href="/privacy">Privacy</Link>
       </nav>
+      </div>
     </div>
   );
 }

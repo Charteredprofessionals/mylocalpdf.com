@@ -1,10 +1,45 @@
+---
+last-verified: 2026-12-05
+commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+source-of-truth: Code
+---
+
 # Data Model — PdfEditor
 
-Source of truth: `src/state/types.ts` (393 lines), `src/state/store.ts`. FACT unless tagged. No server/DB — all persistence is browser-local.
+Source of truth: `src/state/types.ts`, `src/state/appState.ts:89-173`, `src/state/storeCore.ts`. `[FACT]` unless labeled. No server/DB — all persistence is browser-local (ADR-0001, ADR-0008).
 
-## Entities
+## 1. State entity model
 
-### PageInfo (`types.ts:10-21`)
+```mermaid
+erDiagram
+    WORKING_STATE ||--|| DOCUMENT : holds
+    DOCUMENT ||--o{ PAGE : "pages[]"
+    DOCUMENT ||--o{ ANNOTATION : "annotationsByPage Map"
+    DOCUMENT ||--o{ ATTACHMENT : "attachments[]"
+    WORKING_STATE ||--|| PREFS : defaults+prefs
+    WORKING_STATE ||--o| PROTECT_CONFIGS : watermark-bates-headerFooter
+    WORKING_STATE ||--|| WORKFLOW_UI : activeSection-tool-modal
+    WORKING_STATE ||--o{ RECENT_FILE : "localStorage LRU cap 10"
+```
+
+`[FACT]` Store split (Task 30, tech-debt #4): `appState.ts` (shape) → `normalize.ts` (migration) → `storeCore.ts` (vanilla store + persist) → `actions/*` (behavior groups) → `store.ts` (facade) — composition `store.ts:350-359`.
+
+### State slices (`appState.ts:89-173`)
+
+| Slice | Key fields | Persisted? |
+|---|---|---|
+| document | `fileName, fileBytes, pdfDoc, pages, annotationsByPage, currentPageIndex, zoom, viewMode, docLoaded` (`:91-99`) | fileBytes/pages/annotations yes; `pdfDoc` NO (transient) |
+| workflow/UI | `activeSection, activeTool, modal, pendingModal, saving, toast` (`:102-117`) | activeSection yes; modal/pendingModal NO ("deliberately NOT persisted", `:111-114`) |
+| annotations | `annotationsByPage: Map<number, AnyAnnotation[]>` (`:123`) | via flattened array |
+| tool defaults | `defaults` (draw styles, eraser, fonts) (`:126`) | yes |
+| prefs | `prefs` + undo flags (`:129-131`) | yes |
+| protect configs | `watermark/bates/headerFooter/flattenForms/flattenAnnotations/imageReplacements` (`:138-145`); `flattenAnnotations` default TRUE — "Acrobat-style: baked-in by default" (`:244`) | yes |
+| attachments | `attachments[]` + signature gate (`:152-161`); 100 MB cap each (`attachments.ts:75`) | yes |
+| password gate | `passwordGate` (`:164`) | no |
+| recents/recovery | `recents`, `recovery` (`:171-172`) | recents in localStorage |
+
+## 2. PageInfo (`types.ts:10-21`)
+
 | Field | Type | Meaning |
 |---|---|---|
 | `index` | number | **Mutable** current position (changes on reorder/delete) |
@@ -15,59 +50,50 @@ Source of truth: `src/state/types.ts` (393 lines), `src/state/store.ts`. FACT un
 | `isBlank` | boolean | Page created in-editor (skipped by OCR) |
 | `crop?` | `CropRect` | Display-space crop → `/CropBox` on export |
 
-### AnnotationBase (`types.ts:43-50`) — shared by all annotations
-`id: string`, `pageIndex: number` (current sequence), `x, y, width, height` — **display space: top-left origin, y-down, 72 dpi**. Optional `origin?: 'textedit'` — provenance tag written by the Edit Text commit (`useTextTools.commitTextEdit`) on BOTH the whiteout cover and the replacement text; pages carrying any tagged annotation are rasterized ("burned") into full-page images on export (Task 37, `pdfExporter burnTextEditedPages`). Never set it from other tools — the tag silently rasterizes the page.
+**Invariant**: never conflate `pageIndex` (current) with `originalIndex` (source). Undo/redo clamps `currentPageIndex` into range (`pageActions.ts:220-256`, M-03).
 
-### Annotation types (`types.ts:70-140`)
+## 3. Annotations (`types.ts:43-140`)
+
+`[FACT]` `AnnotationBase`: `id`, `pageIndex` (current sequence), `x,y,width,height` — **display space: top-left origin, y-down, 72 dpi**. Optional `origin?: 'textedit'` — provenance tag written by the Edit Text commit on BOTH the whiteout cover and replacement text; pages carrying any tagged annotation are rasterized ("burned") on export (Task 37). Never set it from other tools — the tag silently rasterizes the page.
+
 | type | Interface | Export shape |
 |---|---|---|
-| `text` | `TextAnnotation` — text, fontSize, fontFamily (`FontFamilyKey`), color, bold, italic, align | Text ops w/ subset-embedded TTF or Standard-14 |
-| `shape` | `ShapeAnnotation` — shapeType rectangle\|ellipse\|line\|arrow, stroke/fill/width | Vector path ops |
-| `draw` | `DrawAnnotation` — freehand points, color, width | Polyline path |
-| `markup` | `MarkupAnnotation` — highlight\|underline\|strikethrough, color | Path + blend/alpha for highlight |
+| `text` | `TextAnnotation` — text, fontSize, fontFamily, color, bold, italic, align | Text ops w/ subset-embedded TTF or Standard-14 |
+| `shape` | `ShapeAnnotation` — rectangle\|ellipse\|line\|arrow\|polyline\|polygon\|cloud | Vector path ops |
+| `draw` | `DrawAnnotation` — freehand points | Polyline path |
+| `markup` | `MarkupAnnotation` — highlight\|underline\|strikethrough\|squiggle | Path + blend/alpha |
 | `whiteout` | `WhiteoutAnnotation` | Opaque rect painted FIRST (z-bottom) |
-| `image` | `ImageAnnotation` — dataURL/bytes, aspect-locked | XObject embed |
-| `signature` | `SignatureAnnotation` | Image XObject (+ optional appearance) |
-| `link` | `LinkAnnotation` — target URL | `/Annots` Link |
-| `formfield` | `FormFieldAnnotation` — fieldType text\|checkbox\|dropdown | AcroForm field |
+| `image` | `ImageAnnotation` — dataURL/bytes | XObject embed |
+| `signature` | `SignatureAnnotation` | Image XObject |
+| `link` | `LinkAnnotation` — target URL (allowlist-validated) | `/Annots` Link |
+| `formfield` | `FormFieldAnnotation` — text\|checkbox\|dropdown | AcroForm field |
 | `sticky` | `StickyAnnotation` | Note-style rendering |
-| (transient) | `TextEditAnnotation` (`types.ts:162`) — in-place editor payload; NOT persisted as annotation | n/a |
+| (transient) | `TextEditAnnotation` (`types.ts:162`) — editor payload; NOT persisted as annotation | n/a |
 
-### Font system (`types.ts:24-40` + tables)
-- `FontFamilyKey`: named = `calibri, arial, helvetica, verdana, times, garamond, georgia`; legacy = `inter, serif, mono, cursive`.
-- Tables: `FONT_FAMILY_LABELS`, `FONT_GROUPS` (Sans-Serif "Clean & Modern" ×4 / Serif "Classic" ×3 / Other ×4), `FONT_FAMILY_TTF` (embed map; Garamond → Standard-14 Times fallback), `FONT_FAMILY_PDF` (fallback map).
-- Physical files: `public/fonts/*.ttf` — 18 metric clones (Carlito→Calibri, Liberation Sans→Arial/Helvetica, Tinos→Times, DejaVu Sans→Verdana, DejaVu Serif→Georgia).
+`[FACT]` Restore boundary: every annotation passes `normalizeAnnotations` (`normalize.ts:88-210`) — non-array → `[]` ("tampered payload", `:89`), non-finite numerics repaired (`num` `:27-29`), draw style enum re-validated (SEC-A5 `:138-144`), link URL re-validated "SEC-B5: re-validate at the trust boundary" (`:190-194`).
 
-### Store state (`store.ts:87-230`, selected)
-- Document: `fileName`, `fileBytes`, `pdfDoc`, `pages[]`, `annotations[]`, `currentPageIndex`, `zoom`, `viewMode 'single'|'continuous'`, `docLoaded`.
-- UI/workflow: `activeSection` (`WorkflowSection`: home\|view\|edit\|annotate\|protect\|organize\|export), `activeTool` (`ToolType`), `selectedAnnotationId`, `sidebarOpen`, `propertiesOpen`, `theme` (`light|sepia|nordic|dark|oled`), `toast`, `backgroundTask`, `modal: ModalId|null`.
-- `ModalId` union (`store.ts:45-66`): signature, settings, reorganizer, merge, extract, split, compress, protect, headerfooter, extractimages, password, watermark, bates, link, textextract, imagetopdf, formats, scanned, advancedocr, preflight.
-- History: `HistoryManager` (`src/engine/historyManager.ts`) — entries pushed only via `commit()` (`store.ts:226`).
+## 4. Font system
 
-## Persistence (browser-local)
+- `[FACT]` `FontFamilyKey` named fonts: `calibri, arial, helvetica, verdana, times, georgia` + legacy keys; Garamond REMOVED entirely (Task 28; restored sessions migrate `garamond→times`).
+- `[FACT]` Tables: `FONT_FAMILY_LABELS`, `FONT_GROUPS`, `FONT_FAMILY_TTF` (embed map), `FONT_FAMILY_PDF` (fallback map) (`types.ts:24-40`).
+- `[FACT]` Physical files: `public/fonts/*.ttf` — 18 metric clones (Carlito→Calibri, Liberation Sans→Arial/Helvetica, Tinos→Times, DejaVu Sans→Verdana, DejaVu Serif→Georgia); fetched at export (`pdfExporter.ts:72`) and OCR layer (`ocrLayer.ts:122`).
 
-| Store | Key/Name | Contents | Code |
-|---|---|---|---|
-| IndexedDB `pdfedito` | store `workingState` | Session autosave/recovery blob | `src/engine/storage.ts` (lazy: `store.ts:274,493`) |
-| localStorage | `pdfedito_recent_files` | Recents LRU, validated, cap 10, never throws | `storage.ts:85-105` |
-| localStorage | `pdfedit.scanNotice.dismissed` | `'1'` = notice silenced | `ScannedNotice.tsx:15` |
-| localStorage | prefs / theme keys | User prefs, selected theme | `ScannedNotice.tsx` neighborhood, `storage.ts` |
+## 5. Persistence stores (the "database")
 
-## Relationships (ER, client-side)
+`[FACT]` There is no SQL/ER model. Four browser stores:
 
-```
-fileBytes ──pdf.js──> pdfDoc ──> pages: PageInfo[] (1..n)
-pages 1 ──< annotations: AnnotationBase (0..n, keyed by pageIndex)
-pages 1 ──< crops (CropRect, 0..1 per page)
-annotations ──> FontFamilyKey (text only) ──> public/fonts TTF (export) 
-HistoryEntry 1 ──< commit() snapshots of {annotations, pages}
-workingState ── {fileBytes, pages, annotations} autosave
-```
+| Store | Key/Name | Contents | Writer | Evidence |
+|---|---|---|---|---|
+| IndexedDB `pdfedito-session` (zustand persist v1) | single persist entry | full working state incl. `fileBytes` ("structured-cloned into IDB — no base64, no JSON", `storeCore.ts:27`), pages, annotations, defaults, prefs, protect configs, attachments | persist middleware, 350 ms debounce + pagehide flush | `storeCore.ts:50-51,85,126-134` |
+| IndexedDB `pdfedito` / store `workingState` / key `session` | legacy crash-recovery blob | `WorkingSession` (superseded layer, kept for recovery) | `saveSession`/`loadSession` | `storage.ts:2,9-11,38,65` |
+| IndexedDB `pdfedit-ocr-langs` (idb-keyval) | per-language keys | downloaded `.traineddata` OCR packs | OCR download flow | `ocrLangs.ts:34,126` |
+| localStorage | `pdfedito_recent_files` (LRU cap 10), `pdfedito_theme`, `pdfedito_prefs` (schema-validated), `pdfedit.scanNotice.dismissed` | names/sizes/timestamps; theme string; prefs (`burnDpi` 96..400, `burnJpegQuality` 0.5..1, `filenamePattern`); `'1'` | `storage.ts:12-14,203-235`; `ScannedNotice.tsx:15` |
 
-## Schema-change rules (annotations/types)
+## 6. Migration rules (how to change persisted shape safely)
 
-1. New field on an annotation type → add to interface, default in store creation path, render in PageCanvas, burn in pdfExporter, expose in PropertiesPanel if user-editable (checklist in change-impact.md §Global 2).
-2. Never repurpose `pageIndex`↔`originalIndex`; exporters must keep mapping by `originalIndex`.
-3. New `ToolType`/`ModalId` values are additive unions — update `Toolbars.tsx` / `Modals.tsx` exhaustive switch in the same change.
-4. Versioned browser storage: bump `DB_VERSION` (`storage.ts`) only with a migration path; localStorage keys are unversioned — treat renames as destructive.
-5. No server schema exists — the former `prisma/` template (User model) was deleted 2026-10-27 after grep-verifying zero `@prisma/client` imports.
+1. `[FACT]` **Every restore is a trust boundary** — persist middleware runs `migrate` through `normalizeAnnotations` + page clamp ("migrate is a trust boundary, not a cast", `storeCore.ts:240-247`); the legacy recovery path runs the same boundary (`documentActions.ts:187-194`, M-06 fix).
+2. `[FACT]` **Shallow-merge backfill** — `hydrateMerge` backfills nested `defaults`/`prefs` so older sessions never yield `undefined` numerics ("`undefined * zoom = NaN`", `storeCore.ts:207-226`); NaN zoom → 1 (`:224`).
+3. `[FACT]` **Additive fields only need the normalizer** — new annotation fields get defaults in `normalizeAnnotations`; new state fields must be added to `partializeState` (`storeCore.ts:53-78`) AND backfilled in `hydrateMerge`.
+4. `[FACT]` **Encrypted autosave is kept, never deleted** — password-protected sessions survive restore with an honest toast ("Previously this path DELETED the autosaved session (data loss)", `documentActions.ts:216-224`).
+5. `[FACT]` **Hard persistence failure is surfaced once** — one-time latch prevents toast spam: "Session autosave failed (storage full or file too large)" (`storeCore.ts:90-109`, M-05).
+6. `[FACT]` Rollback: no schema versions beyond persist v1 (`storeCore.ts:50-51`); shape changes rely on the normalizer being idempotent — verify with `scripts/e2e_session_restore.sh` + `e2e_stale_defaults.sh` after any change.

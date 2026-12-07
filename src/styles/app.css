@@ -990,11 +990,21 @@ button {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 22px;
-  padding: 40px 20px;
+  /* NOTE: no justify-content:center here — flex centering + overflow-y:auto
+     permanently clips the top of taller-than-viewport content (the h1 title
+     sat at -91px, unreachable by scrolling). .welcome-inner's margin:auto
+     centers when there is room and collapses to 0 on overflow instead. */
+  padding: 28px 20px;
   overflow-y: auto;
   background: var(--bg-deep);
+}
+.welcome-inner {
+  margin: auto 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 22px;
+  width: 100%;
 }
 .welcome-title {
   font-size: 30px;
@@ -1008,7 +1018,10 @@ button {
   font-size: 13.5px;
 }
 .welcome-dropzone {
-  width: min(560px, 92vw);
+  /* Container-relative cap, NOT vw — the welcome column sits inside the app
+     shell (ActivityRail + 20px padding), so 92vw overflows the container and
+     clips the dropzone's right edge below ~1100px viewports. */
+  width: min(640px, 100%);
   border: 2px dashed var(--border-strong);
   border-radius: 16px;
   padding: 36px 24px;
@@ -1076,7 +1089,9 @@ button {
 }
 /* ---------- quick tools grid (welcome screen) ---------- */
 .quick-tools-section {
-  width: min(760px, 94vw);
+  /* Container-relative cap — 94vw overflowed the rail+padding container and
+     clipped the last grid column on tablet/mobile (welcome-size defect). */
+  width: min(1060px, 100%);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1089,8 +1104,16 @@ button {
   color: var(--text-muted);
   text-align: center;
 }
+/* Fluid grid instead of fixed 158px flex cards — cards expand evenly to
+   fill the section on wide screens (6-up at 1060px) instead of leaving
+   large dead margins around a narrow 4-up strip. */
+.quick-tools {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  width: 100%;
+}
 .quick-tools .welcome-card {
-  width: 158px;
+  width: auto;
   padding: 14px 10px;
   gap: 6px;
   font-family: inherit;
@@ -1101,7 +1124,7 @@ button {
   height: 34px;
 }
 .recent-files {
-  width: min(560px, 92vw);
+  width: min(760px, 100%);
 }
 .recent-files h4 {
   margin: 0 0 8px;
@@ -1142,7 +1165,7 @@ button {
 /* Renders only when NEXT_PUBLIC_ADSENSE_CLIENT/SLOT are set at build time;
    collapses entirely when offline or blocked, per MONETIZATION_GUIDE §3. */
 .ads-banner {
-  width: min(560px, 92vw);
+  width: min(760px, 100%);
   display: flex;
   flex-direction: column;
   align-items: center;

@@ -58,30 +58,62 @@ const adConnectSrc = [
 ];
 
 export function proxy(request: NextRequest) {
-  const nonce = btoa(crypto.randomUUID());
   const isDev = process.env.NODE_ENV !== 'production';
+  // Nonce is only meaningful in production: in dev the preview gateway sits
+  // between the browser and this server and may cache the HTML document and
+  // its headers independently, or rewrite the document (dropping nonce
+  // attributes). A per-request nonce CSP survives none of that — one
+  // mispaired response silently blocks EVERY script and the app renders as
+  // dead SSR HTML: CSS paints, native route links work, and every React
+  // onClick is dead. That exact signature was reported by QA on the preview
+  // ("mouse click does not work"; only hover/focus CSS + route links lived).
+  // So dev ships a nonce-free policy: 'self' covers external chunks,
+  // 'unsafe-inline' covers Next's inline bootstrap/flight scripts even when
+  // a gateway strips attributes, 'unsafe-eval' keeps React Refresh working,
+  // and ws:/wss: keep the HMR socket alive. frame-ancestors is dropped in
+  // dev so the Preview Panel can embed the app however it needs to.
+  // PRODUCTION IS UNCHANGED: strict nonce + strict-dynamic, unframeable.
+  const nonce = isDev ? '' : btoa(crypto.randomUUID());
 
-  const csp = [
-    "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' 'wasm-unsafe-eval'${isDev ? " 'unsafe-eval'" : ''}`,
-    `worker-src 'self' blob:`,
-    `img-src 'self' data: blob:${ADS_ENABLED ? ' ' + adImgSrc.join(' ') : ''}`,
-    "style-src 'self' 'unsafe-inline'",
-    "font-src 'self'",
-    `connect-src 'self' https://cdn.jsdelivr.net${ADS_ENABLED ? ' ' + adConnectSrc.join(' ') : ''}${isDev ? ' ws: wss:' : ''}`,
-    // frame-src is omitted entirely when ads are disabled: the closed
-    // default-src 'self' keeps the app unframeable/unembeddable.
-    ...(ADS_ENABLED ? [`frame-src 'self' ${adFrameSrc.join(' ')}`] : []),
-    "object-src 'none'",
-    "base-uri 'self'",
-    "form-action 'none'",
-    "frame-ancestors 'none'",
-  ].join('; ');
+  const csp = isDev
+    ? [
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'",
+        `worker-src 'self' blob:`,
+        `img-src 'self' data: blob:${ADS_ENABLED ? ' ' + adImgSrc.join(' ') : ''}`,
+        "style-src 'self' 'unsafe-inline'",
+        "font-src 'self'",
+        `connect-src 'self' https://cdn.jsdelivr.net${ADS_ENABLED ? ' ' + adConnectSrc.join(' ') : ''} ws: wss:`,
+        ...(ADS_ENABLED ? [`frame-src 'self' ${adFrameSrc.join(' ')}`] : []),
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'none'",
+      ].join('; ')
+    : [
+        "default-src 'self'",
+        `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' 'wasm-unsafe-eval'`,
+        `worker-src 'self' blob:`,
+        `img-src 'self' data: blob:${ADS_ENABLED ? ' ' + adImgSrc.join(' ') : ''}`,
+        "style-src 'self' 'unsafe-inline'",
+        "font-src 'self'",
+        `connect-src 'self' https://cdn.jsdelivr.net${ADS_ENABLED ? ' ' + adConnectSrc.join(' ') : ''}`,
+        // frame-src is omitted entirely when ads are disabled: the closed
+        // default-src 'self' keeps the app unframeable/unembeddable.
+        ...(ADS_ENABLED ? [`frame-src 'self' ${adFrameSrc.join(' ')}`] : []),
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+      ].join('; ');
 
   const requestHeaders = new Headers(request.headers);
-  requestHeaders.set('x-nonce', nonce);
-  // Next.js extracts the nonce from this request header to stamp its scripts.
-  requestHeaders.set('Content-Security-Policy', csp);
+  if (!isDev) {
+    requestHeaders.set('x-nonce', nonce);
+    // Next.js extracts the nonce from this request header to stamp its
+    // bootstrap scripts. Dev sets no nonce: the dev policy below never
+    // requires one, and a missing nonce directive means nothing is stamped.
+    requestHeaders.set('Content-Security-Policy', csp);
+  }
 
   const response = NextResponse.next({ request: { headers: requestHeaders } });
   response.headers.set('Content-Security-Policy', csp);

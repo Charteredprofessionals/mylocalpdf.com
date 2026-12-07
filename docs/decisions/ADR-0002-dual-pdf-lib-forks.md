@@ -1,3 +1,8 @@
+---
+last-verified: 2026-12-05
+commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+source-of-truth: Code
+---
 # ADR-0002: Dual pdf-lib fork strategy (encryption isolation)
 
 **Status**: Accepted

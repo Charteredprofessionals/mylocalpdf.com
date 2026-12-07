@@ -1,3 +1,8 @@
+---
+last-verified: 2026-12-05
+commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+source-of-truth: Code
+---
 # Testing — PdfEditor
 
 FACT unless tagged. There is no unit-test runner; verification = tsc + eslint + shell-driven E2E against the real UI.
@@ -39,6 +44,8 @@ bash scripts/e2e_*.sh     # relevant suite(s) below
 | others (one-off) | — | earlier task suites retained as regression bank (see worklog per task) |
 
 `scripts/audit-verify-encrypted-export.mjs` — byte-level verification of encrypted exports (protect flow). `platform-tests/*.sh` are platform runtime-build scripts, NOT app tests (renamed from `tests/` 2026-10-27). One-shot gate: `bash scripts/verify.sh [--quick]`.
+
+**Regression battery**: `bash scripts/run_regression_battery.sh` — 19 suites, `timeout 420` each (`run_regression_battery.sh:6-33`). Status at v3.19.0 (2026-12-05): **19/19 OK**, incl. task65 streaming/office **22/22** (step-0 baseline ref recreated at v3.16.0 `0ff996e`). Known non-regression baselines: `e2e_flex_sidebar_convert.sh` (not in the battery) PASS=39/FAIL=3 byte-identical; ink suite flaky-on-wedged-daemon (green solo); back-to-back heavy suites can transiently add ~3 failures — re-run solo before treating as regression.
 
 **Audit ledger**: `docs/audits/bughunt-2026-12-05-v3.16.0.md` — the Task 67 five-layer bug-hunt findings (P0–P3, file:line, fix batches). Consult it before touching `redact.ts`, the export gate (`exportActions.ts` exported-state flows), `reachabilityGc.ts` call sites, or the deduplicated toolbar surfaces — each finding documents why the current shape exists.
 

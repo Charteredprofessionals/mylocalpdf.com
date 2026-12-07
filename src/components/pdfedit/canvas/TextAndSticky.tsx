@@ -33,6 +33,13 @@ export function textView(ann: TextAnnotation, ctx: AnnotationCtx): ReactNode {
       ref={(el) => {
         if (el && isEditing && !el.dataset.focused) {
           el.dataset.focused = '1';
+          // Seed the editable ONCE on entering edit mode. While editing the
+          // div is UNCONTROLLED (children: null below) — React must never
+          // render children into a live contentEditable, or every keystroke's
+          // store update patches the text node and the browser resets the
+          // caret to offset 0, so typed text comes out REVERSED (QA sweep
+          // 2026-12-07: "ABC-123" → "321-CBA" in the new-Text draft editor).
+          if (el.innerText !== ann.text) el.innerText = ann.text;
           el.focus();
           placeCaretEnd(el);
         }
@@ -56,7 +63,7 @@ export function textView(ann: TextAnnotation, ctx: AnnotationCtx): ReactNode {
         if (e.key === 'Escape') (e.currentTarget as HTMLDivElement).blur();
       }}
     >
-      {ann.text}
+      {isEditing ? null : ann.text}
     </div>
   );
 }

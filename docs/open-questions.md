@@ -1,16 +1,32 @@
+---
+last-verified: 2026-12-05
+commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+source-of-truth: Human
+---
+
 # Open Questions — PdfEditor
 
-Every UNKNOWN needing a human. Code can't answer these; answers should be folded back into the docs (ADR decisions / invariant notes).
+Consolidated `[UNKNOWN]` register across all docs (documentation program, 2026-12-05). Code can't answer these; answers should be folded back into the owning doc (noted per row). Struck-through items are resolved (kept for history).
 
-| # | Question | Why it matters | Best current guess (INFERRED) |
-|---|---|---|---|
-| 1 | Was the "R10 audit" run by an external reviewer? Where is the audit report referenced by comments (`next.config.ts:11`, `src/proxy.ts:4` — "v3 audit", "§9.1")? | Those citations are load-bearing rationale for CSP choices; the report itself is not in the repo | Audit doc was external/lost; ADR-0004 captures the surviving decisions |
-| 2 | Is `reactStrictMode: false` a considered choice or template default? | Re-enabling would double-run effects; canvas/worker lifecycles may not tolerate it | Considered-ish (canvas + worker lifecycle), but untested |
-| 3 | ~~Should `src/app/api/route.ts`, `prisma/`, `db/`, `mini-services/`, `examples/` be deleted?~~ **ANSWERED 2026-10-27** — deleted (tech-debt #3 resolved); grep-verified zero references first. | was: mislead readers into assuming a backend | done |
-| 4 | Target browsers/OS floor? PRD says "Windows / WebView2" (`docs/PRD.md §1`) but app ships web-first | Font fallbacks, `scrollend` support (nav guard uses it with fallback), WASM features | Modern evergreen Chromium-first; Safari/Firefox untested |
-| 5 | Non-English OCR (deu/fra/…) — product requirement or eng-only forever? | 46 MB `public/ocr/` grows ~10-15 MB per language; CSP/offline contract must hold per language | eng-only for now; architecture already supports more |
-| 6 | ~~`Garamond` — acceptable to ship Standard-14 Times fallback, or must we bundle a Garamond-like metric clone?~~ **RESOLVED (Task 28, 2026-10-28): Garamond REMOVED entirely** (user decision over metric-clone licensing work). Font tables cleaned; restored sessions migrate `garamond→times`; imported `/garamond/` embedded fonts still coerce to Times via `textEdit.familyFromName`. Properties no longer offers Garamond. | — | Closed by removal |
-| 7 | Multi-window / multi-tab behavior on the same document: autosave last-writer-wins — is a conflict UX needed? | IndexedDB `workingState` is single-slot | Last-writer-wins is fine for now (single-user tool) |
-| 8 | Any licensing constraints for shipped TTFs (Carlito/Liberation/Tinos/DejaVu) beyond their standard licenses (OFL/Apache)? | Redistribution compliance for the workspace zip | Standard OFL/GPL+exception licenses cover it; no legal review done (UNKNOWN) |
-| 9 | Is there a planned production deployment target (the Caddyfile suggests a platform preview gateway only)? | Prod-mode CSP smoke isn't exercised anywhere today | Preview-gateway only; no deploy pipeline |
-| 10 | ~~Should the `tests/` platform scripts stay in-repo, or move out of the app workspace?~~ **ANSWERED 2026-10-27** — renamed to `platform-tests/`, excluded from tsc. | was: masquerade as the app test suite | done |
+| # | Question | Why it matters | Owning doc | Best current guess (INFERRED) |
+|---|---|---|---|---|
+| 1 | Was the "R10 audit" run by an external reviewer? Where is the audit report referenced by comments (`next.config.ts:11`, `src/proxy.ts:4` — "v3 audit", "§9.1")? | Load-bearing rationale for CSP choices; the report is not in the repo | security.md | Audit doc was external/lost; ADR-0004 captures surviving decisions |
+| 2 | Is `reactStrictMode: false` a considered choice or template default? | Re-enabling double-runs effects; canvas/worker lifecycles may not tolerate it | architecture.md §2 | Considered-ish (canvas + worker lifecycles), but untested |
+| 3 | ~~Delete `src/app/api`, `prisma/`, `db/` vestiges?~~ **ANSWERED 2026-10-27** — deleted (tech-debt #3). | was: mislead readers about a backend | — | done |
+| 4 | Target browsers/OS floor? PRD said "Windows / WebView2" but app ships web-first; Safari/Firefox untested | Font fallbacks, `scrollend`, WASM features | srs.md NFR-010 | Modern evergreen Chromium-first |
+| 5 | Non-English OCR — bundle languages or opt-in download forever? | 46 MB `public/ocr/` grows ~10-15 MB/language; offline contract per language | roadmap.md | Opt-in (eng bundled); architecture supports more |
+| 6 | ~~Garamond metric clone?~~ **RESOLVED (Task 28)** — removed entirely; sessions migrate `garamond→times`. | — | — | Closed by removal |
+| 7 | Multi-tab same-document autosave: last-writer-wins acceptable? | IDB `pdfedito-session` is single-slot | charter.md Assumptions | Fine for a single-user tool |
+| 8 | Licensing constraints for shipped TTFs beyond OFL/Apache? | Redistribution compliance (workspace zip) | dependencies.md §3 | Standard licenses cover it; no legal review done |
+| 9 | Production deploy target & custom domain? Caddyfile suggests platform preview gateway; is `mylocalpdf.com` attached in the Cloudflare dashboard? | Prod CSP smoke, DNS/canonical URLs | deployment.md | Pages project `pdfeditor` exists; domain binding unknown |
+| 10 | ~~`tests/` platform scripts stay in-repo?~~ **ANSWERED 2026-10-27** — renamed `platform-tests/`, excluded from tsc. | — | — | done |
+| 11 | **Business goals, budget, success metrics, stakeholders?** No artifacts in repo; no analytics by design. | charter/success measurement | charter.md, prd.md | Privacy-first public tool; monetization dormant (env-gated ads) |
+| 12 | **Is i18n a requirement?** UI is English-only; no locale files. | srs NFR-009 status; effort estimate if yes | srs.md NFR-009 | English-only by choice `[INFERRED]` |
+| 13 | **Does `.github/workflows/ci.yml` actually run on the remote?** (defined in-repo; activates "when the full source tree lands on GitHub"); pin wrangler version? | CI is the only automated gate besides local battery | deployment.md, risk-register R13 | Runs or not — verify on remote |
+| 14 | **Who owns this project?** No CODEOWNERS, no maintainer identities; git blame unreliable (sandbox snapshot commits). | Review routing, escalation | ownership.md | [UNKNOWN] |
+| 15 | **Align `package.json` version (3.1.0) with CHANGELOG v3.19.0?** | Tooling/human confusion; release naming | release-process.md §1, tech-debt | Yes — trivial sync; CHANGELOG is authority |
+| 16 | **Dependency CVE policy?** No `npm audit` gate, Dependabot, or advisory channel in-repo. | Supply-chain risk R9 | dependencies.md §5, security.md §8 | Manual battery + ADR-0001 freeze is the current control |
+| 17 | **Vulnerability disclosure channel / security.txt?** None exists. | Coordinated disclosure | security.md §8 | Needed before public launch |
+| 18 | **Uptime/SLA expectations & monitoring?** No in-repo alerting; Pages metrics only. | runbook escalation, risk R8 | observability.md §3, runbook.md §9 | Best-effort hosting, no SLA recorded |
+| 19 | **Compliance claim sign-off** — GDPR-friendly wording is code-derived only; HIPAA/SOC2/PCI have no controls. | Do not overclaim publicly | data-privacy-and-compliance.md §4 | Human sign-off required before any claim |
+| 20 | **Real privacy contact** to replace `privacy@example.com` placeholder. | Legal/compliance surface | data-privacy-and-compliance.md §6 | Needed before public launch |
