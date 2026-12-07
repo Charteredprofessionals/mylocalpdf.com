@@ -2,6 +2,15 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.20.1] — 2026-12-07
+
+### Chore — Task 73: repo finalization — GitHub push hygiene + privacy cleanup
+
+- **Privacy**: removed `upload/**` (21 tracked files — real user test documents: healthcare audit report, address proof, ministry PDFs, pasted screenshots) from the GitHub tree. The never-track policy for delivery-clipboard artifacts (`upload/`, `download/` screenshots, `references/docs_extracted/`, `scripts/.msg_*`) was established in AGENTS.md but an early push had already tracked them; every push since used the curated temp-index + allowlist pattern, which kept NEW artifacts out but never purged the old ones. Repo is private, but the app's core promise is local-only privacy — the tree now matches the promise. (Note: `download/pdf-editor-workspace.zip` snapshots the worktree by design and still contains a work-in-progress `upload/` snapshot; excluding it from the zip layout is queued as an open question — changing the Task 17 zip structure was out of scope for this release.)
+- **Docs hygiene**: worklog retro-entry added for Task 72 (v3.20.0 shipped with its CHANGELOG entry but without the matching work-log entry); README version header updated 3.19.3 → 3.20.1 (stale since the Task 72 feature release; the CHANGELOG is the version authority — `package.json` stays at its historical 3.1.0 by convention).
+- **Ops scripts**: the one-shot curated-push scripts (`scripts/push_task{64,66,67,71,72}*.sh` + `scripts/push_final_v3201.sh`) are now committed. Token handling verified secret-free before commit: the PAT is only ever read from the `GH_PUSH_TOKEN` env var at run time, never stored or echoed. They document the exact delivery path that `.github/workflows/ci.yml`'s header comment references.
+- **No app-code changes** — gates re-run on the release tree anyway: `tsc --noEmit` 0 (strict), eslint clean, `verify.sh --quick` PASS (219/219 vendored assets, imageops/export worker drift OK), `npm run build:static` + CSP header verify PASS. GitHub CI was green on the pre-push tree (`3e0a010`, run #12).
+
 ## [3.20.0] — 2026-12-07
 
 ### Added — Task 72: online2pdf.com benchmark parity — custom compression controls + order-preserving page-spec engine
