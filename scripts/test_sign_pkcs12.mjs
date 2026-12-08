@@ -1,8 +1,8 @@
 // PKCS#12 + RSA verification harness (Task 74): parses the openssl-generated
 // .p12 files, cross-checks cert/key against openssl output, and validates the
 // raw-RSA signature by re-deriving the padded block.
-import { parsePkcs12 } from '/tmp/signtest/pkcs12.js';
-import { bytesToBigint, modPow, bigintToBytes, rsaSignPkcs1RawDigest } from '/tmp/signtest/rsa.js';
+import { parsePkcs12 } from '/tmp/signtest/pkcs12.mjs';
+import { bytesToBigint, modPow, bigintToBytes, rsaSignPkcs1RawDigest } from '/tmp/signtest/rsa.mjs';
 import fs from 'node:fs';
 import { execSync } from 'node:child_process';
 

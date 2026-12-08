@@ -2210,3 +2210,110 @@ kbd {
   gap: 6px;
   align-items: flex-start;
 }
+.dsc-field-row {
+  display: flex;
+  gap: 10px;
+}
+.dsc-field-row > .field {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Acrobat-style placement stage (Task 75) */
+.dsc-stage {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-deep);
+  user-select: none;
+  touch-action: none;
+}
+.dsc-stage-draw {
+  cursor: crosshair;
+}
+.dsc-stage canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.dsc-stage-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  opacity: 0.7;
+}
+.dsc-rect {
+  position: absolute;
+  border: 1.5px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  cursor: move;
+  box-sizing: border-box;
+}
+.dsc-rect-label {
+  position: absolute;
+  top: -17px;
+  left: 0;
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--accent);
+  background: var(--bg-deep);
+  padding: 0 4px;
+  border-radius: 3px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.dsc-resize {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 11px;
+  height: 11px;
+  background: var(--accent);
+  border-radius: 2px;
+  cursor: nwse-resize;
+}
+.dsc-fieldbox {
+  position: absolute;
+  border: 1.5px dashed var(--border);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.dsc-fieldbox.sel {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.dsc-fieldbox.done {
+  border-style: dotted;
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* signature panel summary (Task 75) */
+.dsc-summary {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--ok, #16a34a);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ok, #16a34a) 8%, transparent);
+}
+.dsc-sig-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-deep);
+}
+.dsc-sig-row {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  font-size: 12px;
+}
