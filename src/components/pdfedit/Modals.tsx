@@ -22,6 +22,7 @@ const TextExtractModal = dynamic(() => import('./modals/ProtectModals').then((m)
 const WatermarkModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.WatermarkModal })));
 const AdvancedOcrModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.AdvancedOcrModal })));
 const PreflightModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.PreflightModal })));
+const DscModal = dynamic(() => import('./modals/DscModal').then((m) => ({ default: m.DscModal })));
 const CompressModal = dynamic(() => import('./modals/AdvancedModals').then((m) => ({ default: m.CompressModal })));
 const ExtractImagesModal = dynamic(() => import('./modals/AdvancedModals').then((m) => ({ default: m.ExtractImagesModal })));
 const HeaderFooterModal = dynamic(() => import('./modals/AdvancedModals').then((m) => ({ default: m.HeaderFooterModal })));
@@ -82,6 +83,8 @@ export function Modals() {
       return <AdvancedOcrModal />;
     case 'preflight':
       return <PreflightModal />;
+    case 'dsc':
+      return <DscModal />;
     default: {
       // Exhaustiveness guard: a new ModalId without a case here is a
       // compile error (build runs with ignoreBuildErrors=false).

@@ -106,9 +106,15 @@ export function PdfEditorApp() {
     return () => clearTimeout(warm);
   }, []);
 
-  // global drag & drop (document loaded state)
+  // global drag & drop — ALWAYS active (Task 74). This handler used to be
+  // installed only when a document was loaded, so on the welcome stage a file
+  // dropped anywhere outside the .welcome-screen zone (activity rail, app
+  // header, status bar, page margins) was NOT preventDefault-ed and the
+  // browser did its native thing: the tab navigated to the PDF itself and the
+  // app vanished — reported as "drag and drop does not open PDF". The window
+  // is now a drop target in every stage; store.openFile routes PDFs natively
+  // and converts supported files exactly like the welcome dropzone does.
   useEffect(() => {
-    if (!docLoaded) return;
     const onDragOver = (e: DragEvent) => e.preventDefault();
     const onDragEnter = (e: DragEvent) => {
       e.preventDefault();
@@ -147,7 +153,7 @@ export function PdfEditorApp() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [docLoaded]);
+  }, []);
 
   // wheel zoom (Ctrl + wheel)
   useEffect(() => {

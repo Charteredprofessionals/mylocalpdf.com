@@ -54,7 +54,8 @@ export type ModalId =
   | 'scanned'
   | 'advancedocr'
   | 'preflight'
-  | 'sigwarning';
+  | 'sigwarning'
+  | 'dsc';
 
 export interface ToolDefaults {
   textColor: string;

@@ -2,7 +2,7 @@
 
 // Protect tab toolbar. Split verbatim from Toolbars.tsx (tech-debt #4).
 
-import { Droplets, Hash, LayoutPanelTop, Lock, ScanSearch, Signature, Stamp, Unlock } from 'lucide-react';
+import { Droplets, FileBadge, Hash, LayoutPanelTop, Lock, ScanSearch, Signature, Stamp, Unlock } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
 // Task 51: lazy — see ExportToolbar (exportActions links pdf-lib).
 const ex = (pick: (m: typeof import('../exportActions')) => unknown) =>
@@ -32,6 +32,13 @@ export function ProtectToolbar() {
       <div className="toolbar-group">
         <button className="tool-btn" onClick={() => store.openModal('signature')}>
           <Signature size={15} /> Sign
+        </button>
+        <button
+          className="tool-btn"
+          onClick={() => store.openModal('dsc')}
+          title="Attach a Digital Signature Certificate (.p12/.pfx) — cryptographic signature for MCA/ROC forms"
+        >
+          <FileBadge size={15} /> DSC
         </button>
         <button
           className={`tool-btn ${activeTool === 'redact' ? 'active' : ''}`}

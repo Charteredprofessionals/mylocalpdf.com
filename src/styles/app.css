@@ -2194,3 +2194,19 @@ kbd {
   padding: 0 3px;
 }
 .att-rail-btn { position: relative; }
+
+/* ---------- DSC (digital signature) modal — Task 74 ---------- */
+.dsc-identity {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-deep);
+}
+.dsc-note {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}

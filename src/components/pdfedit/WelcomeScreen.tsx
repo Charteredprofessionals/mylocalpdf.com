@@ -13,6 +13,7 @@ import {
   ArrowDownUp,
   ClipboardCheck,
   Combine,
+  FileBadge,
   FileDown,
   FileOutput,
   FilePlus2,
@@ -179,6 +180,11 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
             <span className="icon"><PenTool size={20} /></span>
             <b>Signature</b>
             <span>Draw, type or upload</span>
+          </button>
+          <button className="welcome-card" onClick={() => pickFor('dsc')}>
+            <span className="icon"><FileBadge size={20} /></span>
+            <b>Digital Signature</b>
+            <span>Attach DSC (.p12) to forms</span>
           </button>
           <button className="welcome-card" onClick={() => pickFor('protect')}>
             <span className="icon"><Lock size={20} /></span>
