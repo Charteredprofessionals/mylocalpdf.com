@@ -88,7 +88,7 @@ export function ExportToolbar() {
         </button>
       </div>
       <span className="hint" style={{ marginLeft: 6 }}>
-        Vector-preserving export via pdf-lib — ISO 32000-1 compliant.
+        Saved PDFs keep text and graphics at full quality.
       </span>
     </div>
   );

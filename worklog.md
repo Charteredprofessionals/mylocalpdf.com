@@ -1111,3 +1111,53 @@ Work Log:
 
 Stage Summary:
 - PdfEditor now signs like Adobe for the full MCA workflow: open the SRN form, the declaration field is picked up automatically, sign it with the DSC (cryptographically valid per NSS/Adobe's stack), download, pass the file to the second signer and sign again — every signature stays valid. Placement is drag-on-page or click-the-form-field, with Adobe's reason vocabulary. Remaining: Cloudflare publish still blocked on CLOUDFLARE_API_TOKEN; workspace-zip upload/ exclusion (open question #21) queued; PAdES-LT (TSA timestamping) noted as future work — it needs a network TSA and the app is offline-first by design.
+
+## Task 76 — engineering speak removed from user-facing copy (v3.22.1)
+
+Task: user — "I DO NOT THINK THESE KINDS OF STATEMENTS NEED TO BE MENTIONED IN APP", quoting the Organize-pages hint "Drag cards to reorder … Orig #N = immutable source position · Page N = current sequence (docs/ARCHITECTURE.md §8)".
+
+Work Log:
+- FULL SWEEP first, not just the quoted line: grepped `src/` for `docs/`, `ADR-`, `§`, `immutable`, `pdf-lib`, `pdf.js`, `src/engine`, `pdf-lib copyPages`, toasts and aria-labels — distinguished rendered JSX text from code comments (comments never render; the only rendered hits were the ones below). Kept `PKCS#7` in the DSC modal (interoperability promise: Adobe Reader/MCA validation) and `AES-256` in Protect — standards users actually need, unlike internal doc paths.
+- 5 FILES, 8 RENDERED STRINGS rewritten in plain language: DocumentModals (Organize hint — dropped `docs/ARCHITECTURE.md §8` + "immutable source position"/"current sequence" jargon; Append-merge + Quick-merge hints — dropped `pdf-lib copyPages`), ExportToolbar (always-visible hint "Vector-preserving export via pdf-lib — ISO 32000-1 compliant" → "Saved PDFs keep text and graphics at full quality"), FormatsModal (PDF rows dropped `pdf.js`/`pdf-lib` library names and the `/CropBox` dictionary key), SettingsModal (diagnostics hint dropped `(src/engine/audit.ts)` + "process-local").
+- GATES: tsc --noEmit 0; eslint clean; build:static + verify_csp_headers.mjs PASS. BUNDLE PROOF: negative grep of `out/_next/static/chunks/` for `docs/ARCHITECTURE`, `immutable`, `copyPages</code>`, `src/engine/audit.ts` — zero hits; positive grep confirms each new string ships in its chunk.
+- BROWSER CHECK (dev server 200, session-restored qa-dsc-form.pdf): Organize pages dialog renders the new hint + `Orig #1` badge; Export toolbar shows the new hint; Formats table shows both new notes and zero `pdf-lib`/`/CropBox` occurrences; console clean.
+- DOCS: CHANGELOG [3.22.1]; README header 3.22.0 → 3.22.1; this entry.
+
+Stage Summary:
+- The UI now talks like the product, not the codebase: no internal doc paths, no library names, no PDF dictionary keys, no developer jargon in any rendered string. Behavior unchanged (text-only patch). Not yet pushed to GitHub (available via the curated-push pattern on request); Cloudflare publish still blocked on CLOUDFLARE_API_TOKEN.
+
+Task 76 addendum — favicon 404 fix:
+- User-reported: `GET https://preview-chat-…/favicon.ico 404` — the app shipped no favicon at all (no file, no metadata icons, layout.tsx had none).
+- FIX (ADR-0001-clean, zero config change): generated `src/app/favicon.ico` (16/32/48 multi-size) + `src/app/icon.png` (192) via `scripts/make_favicon.py` (Pillow tooling only — artifacts committed, not the tool). Design drawn from `public/logo.svg` brand: #2D2D2D rounded square (rx = 4/30), white geometric Z (top bar + slanted band + bottom bar), drawn at 256px and LANCZOS-downsampled for crisp small sizes. App Router metadata-file convention auto-serves both paths and injects `<link rel="icon">` tags — no layout.tsx edit, no build-config change.
+- VERIFY: build:static emits `out/favicon.ico` + `out/icon.png`; verify_csp_headers.mjs PASS (hash set re-matched after the head change); dev `/favicon.ico` + `/icon.png` → 200 with correct content types; served HTML head shows both link tags; browser reload console clean (no 404).
+
+## Task 77 — production-serve method for the preview + Lighthouse triage (v3.22.2)
+
+Task: user pasted a Lighthouse run on the preview URL (LCP 5.1 s, SI 6.5 s) with run-warning "stored data … IndexedDB — audit in incognito", console `[HMR] connected` and pdf.worker TT warnings, asking for a "deploy method so such issues not occur".
+
+Work Log:
+- ROOT CAUSE from the paste itself: `[HMR] connected` + `[Fast Refresh]` lines mean the preview URL serves the DEV SERVER (`next dev` on :3000), not the production export — matching the earlier no-store/bfcache findings and the main-thread overhead. Every dev-mode artifact disappears the moment the preview serves `out/`.
+- DEPLOY METHOD: `scripts/serve_static.mjs` (zero-dep Node static server for `out/`: clean URLs `/about` → about.html, traversal guard, `/_next/static/*` immutable 1y, HTML no-cache, assets 1d) + `.zscripts/prod.sh` (self-healing supervisor, pid file prod.pid, log prod-supervise.log). HEADERS PARITY: the server parses `out/_headers` — `/*` globals + per-path CSP hash sets — so response headers are byte-identical to what Cloudflare Pages serves from the same file.
+- SWITCHED: dev supervisor killed (dev.pid) + `next dev` stopped; `bash .zscripts/prod.sh` bound :3000 to the production build. Rollback documented: `bash .zscripts/dev.sh` (and `npm run build:static` after code changes). LINT: eslint on serve_static.mjs clean.
+- VERIFIED: `preview …/` 200 with ZERO `development`/`__nextDevClientId` markers; fresh browser context console EMPTY (no HMR/Fast Refresh/errors — the Fast Refresh lines in the first check were stale buffer history from the old dev tab); `/about` `/help` `/favicon.ico` `/icon.png` 200; CSP for `/` matches the `_headers` entry exactly; static chunk shows `Cache-Control: public, max-age=31536000, immutable`; HTML `no-cache`.
+- TRIAGE (recorded, no app change): IndexedDB run-warning = audit-profile stored data → audit incognito (session restore is a designed app feature); pdf.worker `TT: undefined function: 21` / `invalid function: 136` = benign pdf.js TrueType hinting warnings from an embedded font in the audited document — vendored-library internals, not app code. Real publish path unchanged: `npx wrangler pages deploy out` — still blocked on CLOUDFLARE_API_TOKEN.
+- DOCS: CHANGELOG [3.22.2]; README header 3.22.1 → 3.22.2; this entry.
+
+Stage Summary:
+- The preview URL now serves the production static export with Cloudflare-parity headers: Lighthouse re-runs against it will no longer see HMR, no-store or dev chunks — remaining findings will be genuine production signals. One-time caveat: Lighthouse's IndexedDB warning persists until audited in incognito (stored session data), and pdf.worker TT warnings reappear whenever a doc with that font is open — both out of app scope.
+
+## Task 78 — continuous-mode page selection dead (sidecar / page bar / keyboard) (v3.22.3)
+
+Task: user report "selecting pages from pages sidecar does not work".
+
+Work Log:
+- REPRO first (production export on :3000, 12-page fixture `nav-test-12.pdf`): single-page mode selects fine (page swaps); CONTINUOUS mode — thumbnail click set the indicator ("Page 10 of 12") and highlighted the card while `scrollTop` stayed put: the document never moved. Also caught a wrong-landing variant (click page 9 → viewport scrolled to page 10's exact offsetTop 7963) before pinning the primary failure.
+- ROOT CAUSE (one defect, three faces, all in `ContinuousScroller`): (1) the jump effect's `inView` guard tested the page rect against the CONTAINER's box — the container is the full-height scroll content, so every page was always "in view" and `scrollIntoView` never ran; (2) the IntersectionObserver used `root: container` — a non-scrolling root is NOT clipped by the scrollable ancestor above it (IO spec), so every page reported isIntersecting at ratio ≈ 1 forever and "most visible page" was garbage (selection snapped to page 1 on mode switches; scroll tracking dead); (3) the `scrollend` listener sat on the inner non-scrolling div — scroll/scrollend fire on `main` and bubble UP, so the programmatic-scroll guard only ever expired via its 1500 ms timeout. The pre-existing "< > buttons appear dead on long documents" comment had documented the symptom; the earlier suppress-guard treated it without finding this cause.
+- FIX: `inView` clips the container box to the scrolling ancestor's visible band (`getScroller()` = `closest('.viewport-scroll-area')`); IO `root: null` (implicit viewport root applies all ancestor clipping); `scrollend` rides the scroller. IO callback now pre-advances `lastScrolled`: an index the observer wrote IS the user's scroll position — re-scrolling to it yanks the viewport mid-scroll (observed live: manual scrollTop 4000 → 3573 before this addition; 4000 stays 4000 after). Only external jumps (thumbnails, page bar, keyboard) move the document.
+- OPS GHOST during the repro (worth its own doc): after the first rebuild the app silently stopped opening files on :3000 with minified React #608 at page load — same HTML on :8099 (python http.server) worked. Root cause: `serve_static.mjs` parsed `out/_headers` ONCE at startup; the long-running process served the NEW HTML under the OLD in-memory CSP hash set → Chromium refused the inline flight script → hydration dead. `agent-browser errors` buffers persist across navigations (stale traces masquerade as fresh — always `errors --clear` first). FIXED: the server now re-reads `_headers` whenever its mtime changes; rebuilds no longer need a server restart. Sup verified live: fresh CSP hash (`sha256-rvLAY…`) served on :3000 after supervisor restart, doc opens again.
+- VERIFICATION (real-mouse E2E, production export): thumbnail click page 10 → scrollTop lands EXACTLY at page 10's offsetTop (7963 = 7963), holds ≥ 4 s (no bounce); chevron Next → exactly page 6's offset (4451 = 4451); manual scroll to 4000 → indicator follows to Page 5 with NO yank; single-page mode sidecar click unchanged (Page 3, 1 canvas); zero page errors, zero console errors/violations across the whole matrix.
+- GATES: tsc --noEmit 0; eslint clean (Viewport.tsx, serve_static.mjs); build:static + verify_csp_headers.mjs PASS.
+- DOCS: CHANGELOG [3.22.3]; README header 3.22.2 → 3.22.3; this entry.
+
+Stage Summary:
+- Continuous mode navigation (sidecar thumbnails, page-bar chevrons, PageUp/Down/arrows, scroll tracking) is fully functional and now lands the target page top-aligned with a correct live indicator; single-page mode untouched. The production static server self-heals its CSP across rebuilds. Not yet pushed to GitHub (curated-push on request).

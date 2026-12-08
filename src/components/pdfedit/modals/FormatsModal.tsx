@@ -24,7 +24,7 @@ interface Row {
 }
 
 const TO_PDF: Row[] = [
-  { ext: 'PDF', label: 'Portable Document Format', status: 'full', note: 'Opens natively — lossless pdf.js + pdf-lib pipeline' },
+  { ext: 'PDF', label: 'Portable Document Format', status: 'full', note: 'Opens natively — the file is read directly, no conversion needed' },
   { ext: 'JPG · PNG', label: 'Raster images', status: 'full', note: 'One page per image at native resolution — original bytes embedded unmodified' },
   { ext: 'GIF · BMP · WEBP · AVIF · SVG', label: 'Browser-decodable images', status: 'full', note: 'Decoded by the browser engine, rasterized onto the page (SVG at 2× intrinsic size)' },
   { ext: 'TIF · TIFF · HEIC · HEIF', label: 'Engine-restricted images', status: 'no', note: 'Chromium/Firefox cannot decode these — re-export as JPG/PNG first' },
@@ -41,7 +41,7 @@ const TO_PDF: Row[] = [
 ];
 
 const FROM_PDF: Row[] = [
-  { ext: 'PDF', label: 'Edited PDF (lossless)', status: 'full', note: 'pdf-lib export — vector text, annotations, rotations and /CropBox preserved' },
+  { ext: 'PDF', label: 'Edited PDF (lossless)', status: 'full', note: 'Full-fidelity export — selectable text, annotations, rotations and page size preserved' },
   { ext: 'PNG · JPG', label: 'Page images (zip)', status: 'full', note: '2× resolution render per page; JPG is white-flattened at quality 0.9' },
   { ext: 'TXT', label: 'Plain text', status: 'full', note: 'Per-page text-layer dump' },
   { ext: 'MD', label: 'Markdown', status: 'full', note: 'Document title + per-page headings with the text layer' },

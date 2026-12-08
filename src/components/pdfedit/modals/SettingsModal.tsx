@@ -271,7 +271,7 @@ export function SettingsModal({ initialTab = 'themes' }: { initialTab?: Tab }) {
               ))}
           </div>
           <p className="hint">
-            The log is process-local (src/engine/audit.ts) and never leaves your machine — Export JSON
+            The log lives only in this browser tab and never leaves your machine — Export JSON
             is the only way it moves, and only when you choose.
           </p>
         </>

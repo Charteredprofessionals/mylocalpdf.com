@@ -106,8 +106,8 @@ export function PageReorganizerModal() {
       }
     >
       <p className="hint">
-        Drag cards to reorder — or use the ↑/↓ buttons on each card. <b>Orig #N</b> = immutable
-        source position · <b>Page N</b> = current sequence (docs/ARCHITECTURE.md §8).
+        Drag cards to reorder — or use the ↑/↓ buttons on each card. <b>Orig #</b> is the page's
+        number in the original file · <b>Page</b> is its place in the new order.
       </p>
       <div className="reorg-grid pe-scroll">
         {order.map((p, i) => {
@@ -270,8 +270,7 @@ export function MergeModal() {
         </div>
       )}
       <p className="hint">
-        Merge is lossless — pages are copied byte-level via pdf-lib <code>copyPages</code>, no
-        re-rendering, no quality loss.
+        Merge is lossless — pages are copied exactly as they are, no re-rendering, no quality loss.
       </p>
     </Modal>
   );
@@ -373,9 +372,8 @@ export function QuickMergeModal() {
         </div>
       )}
       <p className="hint">
-        Pick 2+ PDFs, order them, merge — pages are copied byte-level via pdf-lib{' '}
-        <code>copyPages</code>, no re-rendering, no quality loss. The result opens in the
-        editor as <b>Merged.pdf</b>.
+        Pick 2+ PDFs, order them, merge — pages are copied exactly as they are, no re-rendering,
+        no quality loss. The result opens in the editor as <b>Merged.pdf</b>.
       </p>
     </Modal>
   );

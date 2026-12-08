@@ -2,6 +2,42 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.22.3] — 2026-12-08
+
+### Fixed — Task 78: continuous-mode page selection was dead (sidecar, page bar, keyboard)
+
+- **User report**: "selecting pages from pages sidecar does not work". Root cause was one shared defect with three faces, all in `ContinuousScroller` (Viewport.tsx) — every continuous-mode page jump went through it:
+  - **Jump never scrolled**: the "is the target already visible" guard compared the page rect against `container.getBoundingClientRect()` — but the container is the full-height scroll *content* (thousands of px tall), so every page was always "in view" and `scrollIntoView` never fired. Reproduced live: thumbnail click set the indicator to "Page 10 of 12" while `scrollTop` stayed at its old value. Thumbnails, the page-bar chevrons and PageUp/PageDown/arrow keys were all dead in continuous mode (the pre-existing "< > buttons appear dead on long documents" code comment documented the symptom, and the suppress-guard added then treated it without finding this cause).
+  - **Scroll tracking was garbage**: the IntersectionObserver used `root: container` — a non-scrolling element. Per the IO spec an element root is *not* clipped by scrollable ancestors above it, so every page sat inside the root box at ratio ≈ 1 forever: "most visible page" was meaningless and the indicator could snap to page 1 on mode switches.
+  - **Guard never released on settle**: the `scrollend` listener was attached to the inner (non-scrolling) container; scroll events fire on the actual scroller (`main`) and bubble *up*, never down — the programmatic-scroll suppression could only ever expire via its 1500 ms timeout.
+- **Fix**: `inView` now clips the container box to the scrolling ancestor's visible band; IO uses `root: null` (implicit viewport root applies all ancestor clipping correctly); `scrollend` rides the scroller element. Additionally the IO callback pre-advances the jump-effect cursor (`lastScrolled`) — an index the observer wrote *is* the user's scroll position, so the jump effect must not re-scroll to it (would yank the viewport mid-scroll; verified without it and corrected).
+- **Verification (real-mouse E2E on the production export, 12-page fixture)**: thumbnail click page 10 → `scrollTop` lands at exactly page 10's `offsetTop` (7963 = 7963) and holds ≥ 4 s; chevron next → lands exactly at page 6's offset (4451 = 4451); manual scroll to 4000 → indicator follows to Page 5 with **no** viewport yank (4000 stays 4000); single-page mode unchanged; zero page errors, zero console errors/violations. Gates: `tsc --noEmit` 0, eslint clean, `build:static` + CSP header verify PASS.
+- **Ops hardening found during the repro** (`scripts/serve_static.mjs`): the production server parsed `out/_headers` once at startup, so serving a freshly rebuilt export with the *old* in-memory CSP hash set made Chromium silently refuse the new HTML's inline flight script — hydration died (React #608) and every handler (including file open) never attached. The server now re-reads `_headers` when its mtime changes; a rebuild no longer requires a server restart. Diagnostic note: `agent-browser errors` buffers persist across navigations — stale stack traces can masquerade as fresh failures; always `errors --clear` before judging.
+
+## [3.22.2] — 2026-12-08
+
+### Chores — Task 77: production-serve method for the preview + Lighthouse triage
+
+- **Root cause of the dev-mode audit findings**: the preview URL was served by `next dev` — the pasted run proved it (`[HMR] connected`, `[Fast Refresh]`, dev chunks), which also explains the earlier `Cache-Control: no-store` findings and most of the main-thread/JS-exec overhead. The production export was never what the preview served.
+- **Deploy method added** (`scripts/serve_static.mjs` + `.zscripts/prod.sh`): a zero-dependency Node static server for `out/` — clean-URL resolution, traversal guard, immutable caching for `/_next/static/*`, `no-cache` for HTML, and security headers taken from `out/_headers` (the same file Cloudflare Pages serves, so the CSP hash sets are byte-identical to the real deploy). `.zscripts/prod.sh` supervises it on :3000; port 3000 switched from dev to production this release (dev is back with `bash .zscripts/dev.sh`; rebuild first with `npm run build:static`). The real publish path remains `npx wrangler pages deploy out` (still blocked on `CLOUDFLARE_API_TOKEN`).
+- **Verified**: preview URL now serves the production build — zero `development`/`__nextDevClientId` markers, fresh browser console completely clean (no HMR/Fast Refresh lines at all), `/`, `/about`, `/help`, `/favicon.ico`, `/icon.png` all 200, HTML `no-cache` + per-doc CSP + immutable static assets confirmed via response headers; eslint clean.
+- **Triage of the remaining pasted items (not app bugs)**: the IndexedDB run-warning is Lighthouse flagging stored audit-profile data — audit in an incognito window; the app restores your last session from IndexedDB by design. `pdf.worker.min.mjs "TT: undefined function: 21 / invalid function: 136"` are pdf.js TrueType hinting warnings from an embedded font in the loaded document — benign, inside the vendored library, not emitted by app code.
+
+## [3.22.1] — 2026-12-08
+
+### Fixed — Task 76: engineering speak removed from user-facing copy
+
+- The app displayed internal documentation references and implementation details to end users. All removed and rewritten in plain language (no behavior change — text only):
+  - **Organize pages** hint referenced `docs/ARCHITECTURE.md §8` and developer jargon ("Orig #N = immutable source position · Page N = current sequence") → now "Orig # is the page's number in the original file · Page is its place in the new order."
+  - **Merge / Quick-merge** hints cited the `pdf-lib copyPages` API → now "pages are copied exactly as they are".
+  - **Export toolbar** (always visible) said "Vector-preserving export via pdf-lib — ISO 32000-1 compliant" → now "Saved PDFs keep text and graphics at full quality."
+  - **Formats modal** rows named the `pdf.js`/`pdf-lib` libraries and the PDF-internal `/CropBox` key → now describe what the user gets ("read directly, no conversion needed"; "selectable text, annotations, rotations and page size preserved").
+  - **Settings → diagnostics** hint leaked the source path `(src/engine/audit.ts)` and the term "process-local" → now "lives only in this browser tab".
+- **Favicon added**: `/favicon.ico` (16/32/48) and `/icon.png` (192) shipped via the Next.js App Router metadata-file conventions (`src/app/`), matching the logo brand (dark rounded square, white geometric Z); regenerated by `scripts/make_favicon.py`. The preview URL's `GET /favicon.ico 404` is gone — HTML head now carries proper `<link rel="icon">` tags, both paths return 200, no config change.
+- Kept deliberately: `PKCS#7` in the DSC modal (interoperability promise — Adobe Reader/MCA validation) and `AES-256` in Protect (security-relevant).
+- Code comments citing `docs/*` and ADRs are untouched — they never render.
+- **Verification**: `tsc --noEmit` 0, eslint clean, `build:static` + CSP header verify PASS; built-bundle scan: zero occurrences of `docs/ARCHITECTURE`, `immutable`, `copyPages</code>`, `src/engine/audit.ts`; positive scan confirms the new strings ship; browser check — Organize dialog, Export toolbar and Formats table render the new copy, console clean.
+
 ## [3.22.0] — 2026-12-08
 
 ### Added — Task 75: DSC signing at Adobe-Acrobat parity — sequential multi-signer, form-field signing, drag-to-place

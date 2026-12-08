@@ -78,10 +78,30 @@ function ContinuousScroller() {
     suppressUntil.current = Date.now() + 1500;
   };
 
+  // The scrolling element is the .viewport-scroll-area ancestor (main), NOT
+  // this inner flex column — scroll/scrollend fire on the scroller and bubble
+  // UP, so listeners must live on main (attaching to the inner div meant the
+  // guard could only ever expire via its timeout, never on settle).
+  const getScroller = (): HTMLElement | null =>
+    containerRef.current?.closest('.viewport-scroll-area') as HTMLElement | null;
+
+  // Last index the jump-effect already handled. Declared here (not below) so
+  // the IntersectionObserver callback can advance it: an index the observer
+  // wrote IS the user's scroll position — re-scrolling to it would yank the
+  // viewport mid-scroll. Only EXTERNAL jumps (thumbnails, page bar, keyboard)
+  // must move the document.
+  const lastScrolled = useRef(-1);
+
   // track current page during scroll
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    // root: null (viewport) — the previous root was this inner div, which does
+    // not scroll. Per the IntersectionObserver spec an element root is NOT
+    // clipped by scrollable ancestors above it, so every page sat inside the
+    // root box at ratio ≈ 1 forever: "most visible page" was meaningless
+    // (selection snapped to page 1 on mode switches) and scroll tracking died.
+    // The implicit viewport root applies all ancestor clipping correctly.
     const io = new IntersectionObserver(
       (entries) => {
         if (Date.now() < suppressUntil.current) return;
@@ -90,32 +110,45 @@ function ContinuousScroller() {
           .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
         if (visible) {
           const idx = Number((visible.target as HTMLElement).dataset.page);
-          if (!Number.isNaN(idx)) store.setCurrentPage(idx);
+          if (!Number.isNaN(idx)) {
+            store.setCurrentPage(idx);
+            // pre-advance the jump-effect cursor: this write mirrors where the
+            // user already scrolled, so the effect below must NOT scroll again
+            lastScrolled.current = idx;
+          }
         }
       },
-      { root: container, threshold: [0.35] },
+      { root: null, threshold: [0.35] },
     );
     container.querySelectorAll('[data-page]').forEach((el) => io.observe(el));
     // belt-and-braces: clear the guard once scrolling fully settles
+    const scroller = getScroller();
     const onScrollEnd = () => { suppressUntil.current = 0; };
-    container.addEventListener('scrollend', onScrollEnd);
+    scroller?.addEventListener('scrollend', onScrollEnd);
     return () => {
       io.disconnect();
-      container.removeEventListener('scrollend', onScrollEnd);
+      scroller?.removeEventListener('scrollend', onScrollEnd);
     };
   }, [pages.length, pages.map((p) => `${p.originalIndex}:${p.isBlank ? 1 : 0}`).join('|')]);
 
   // scroll to current page when changed externally (page bar / thumbnails)
   const { currentPageIndex } = useAppStore();
-  const lastScrolled = useRef(-1);
   useEffect(() => {
     const container = containerRef.current;
     if (!container || currentPageIndex === lastScrolled.current) return;
     const el = container.querySelector<HTMLElement>(`[data-page="${currentPageIndex}"]`);
     if (el) {
       const rect = el.getBoundingClientRect();
+      // The container spans the WHOLE scroll content (it is thousands of px
+      // tall on real documents), so testing the page rect against its box
+      // made every page "in view" — the jump then silently did nothing and
+      // thumbnail/page-bar/keyboard navigation appeared dead in continuous
+      // mode. Clip the container box to the scrolling ancestor's visible band.
+      const srect = getScroller()?.getBoundingClientRect();
       const crect = container.getBoundingClientRect();
-      const inView = rect.top >= crect.top && rect.bottom <= crect.bottom;
+      const visTop = srect ? Math.max(crect.top, srect.top) : crect.top;
+      const visBottom = srect ? Math.min(crect.bottom, srect.bottom) : crect.bottom;
+      const inView = rect.top >= visTop && rect.bottom <= visBottom;
       if (!inView) {
         suppressDuringProgrammaticScroll();
         // U-11 — honor prefers-reduced-motion: 'smooth' scrolling is motion
