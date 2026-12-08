@@ -47,12 +47,13 @@ first_locate_center() {
 }
 count_locates() { evj "document.querySelectorAll('.page-wrap[data-page=\"0\"] .edittext-block-box').length"; }
 
-# ---------- A1: user's real file (vitae.pdf — verified zero text layer, all
-# 11 pages raster) — scanned notice MUST open at load; Got it closes it ----
-open_pdf '/vitae.pdf'
+# ---------- A1: synthetic-scan.pdf (image-only fixture, Task 73b — replaces
+# the real vitae.pdf document, purged for privacy; zero text layer, 2 raster
+# pages) — scanned notice MUST open at load; Got it closes it ----
+open_pdf '/synthetic-scan.pdf'
 S=$(modal_state)
-[ "$(j "$S" ".get('modal')")" = "scanned" ] && ok "A1 vitae.pdf (real scan): notice opens at load" || bad "A1 no notice: $S"
-echo "  vitae.pdf pages: $(evj 'window.__pdfedit.store.getSnapshot().pages.length')"
+[ "$(j "$S" ".get('modal')")" = "scanned" ] && ok "A1 synthetic-scan.pdf (image-only scan): notice opens at load" || bad "A1 no notice: $S"
+echo "  synthetic-scan.pdf pages: $(evj 'window.__pdfedit.store.getSnapshot().pages.length')"
 $AB find text "Got it" click >/dev/null; sleep 0.4
 [ "$(j "$(modal_state)" ".get('modal')")" = "None" ] && ok "A1b Got it closes notice" || bad "A1b still open"
 
@@ -127,7 +128,7 @@ sleep 0.4
 # ---------- A7: Edit Text on scanned fixture opens notice with EXACT copy ----------
 open_pdf '/degraded-scan.pdf'
 ev "window.__pdfedit.store.setTool('select')" >/dev/null; sleep 0.5
-# vitae's notice was already shown this session; per-doc keying must re-show
+# A1's notice was already shown this session; per-doc keying must re-show
 # for a DIFFERENT scanned document (degraded-scan.pdf)
 S=$(modal_state)
 [ "$(j "$S" ".get('modal')")" = "scanned" ] && ok "A7 scanned PDF: notice opens at load (per-doc re-show)" || bad "A7 modal: $S"

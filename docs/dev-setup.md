@@ -43,7 +43,7 @@ npm run dev                               # http://localhost:3000 (port fixed; d
 |---|---|
 | `public/test-doc.pdf`, `public/nav-test-12.pdf` | general editing/navigation suites |
 | `public/degraded-scan.pdf` | OCR/scanned flows (`e2e_task12_scanned.sh`) |
-| `public/vitae.pdf` | conversion suites |
+| `public/synthetic-scan.pdf` | scanned-document notice path, A1 of `e2e_task12_scanned.sh` (replaces the real `vitae.pdf` document, purged for privacy — Task 73b) |
 | `public/att-fixture.pdf`, `public/sig-fixture.pdf` | attachments + digital-signature gate (`e2e_task56/57`) |
 | `public/fixtures/deskew-scan.pdf` | deskew positional arbiter (`e2e_task63_deskew.sh`) |
 | generated: `bun scripts/make_stream_fixture.mjs 60` (105 MB), `make-large-fixture.mjs` (150-page), `make_image_heavy_fixture.mjs` | perf gates (gitignored, regenerable) |

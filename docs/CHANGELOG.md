@@ -2,6 +2,14 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.20.2] — 2026-12-08
+
+### Fixed — Task 73b: real user document purged from tracked fixtures + delivery zips made transferable
+
+- **Privacy (follow-up to 3.20.1)**: `public/vitae.pdf` — byte-identical (MD5 `45b359bf…`) to the real "Vitae Healthcare Audit Report AY 26-27.pdf" user upload — was still tracked as an e2e fixture (deliberately retained by Task 62's purge as "load-bearing"; the 3.20.1 `upload/` purge missed it because it sat in `public/`). Replaced by a generated `public/synthetic-scan.pdf` (Pillow, 2 letter pages, speckle + per-line rotation scan look, **zero text layer** — `pdftotext` returns 0 chars; 298 KB vs 3.8 MB) via the committed generator `scripts/make_synthetic_scan_fixture.py`; `e2e_task12_scanned.sh` A1 repointed to it; fixture tables updated (`docs/dev-setup.md`, `docs/config-and-env.md`). Suite re-run on a clean state: **PASS=20 FAIL=0**, 0 page/console errors (the two `✗` log lines are known harness noise: the `networkidle` cold-server flake and an intentional invalid-PDF probe ahead of the A12 honest-toast assertion).
+- **Delivery**: chat transfer of `download/pdf-editor-workspace.zip` (39 MB) failed on the size path (both files verified intact on disk — `unzip -t` clean — so the failure is the chat limit, not the archives). Produced `download/pdf-editor-source-slim.zip` (~3 MB, delivery clipboard only, never tracked): the exact GitHub tree minus the restore-able vendored dirs (`public/ocr` 45.9 MB, `public/pdfjs` 3.1 MB) and the recursive tracked zips (`download/`), plus a `RESTORE.txt` with the one-command asset-restore flow. The full zips remain available on GitHub (`download/` on `main`) for direct repo download.
+- No app-code changes; the suite evidence above is the gate for this release.
+
 ## [3.20.1] — 2026-12-07
 
 ### Chore — Task 73: repo finalization — GitHub push hygiene + privacy cleanup
