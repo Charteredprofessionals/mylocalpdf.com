@@ -1160,4 +1160,22 @@ Work Log:
 - DOCS: CHANGELOG [3.22.3]; README header 3.22.2 → 3.22.3; this entry.
 
 Stage Summary:
-- Continuous mode navigation (sidecar thumbnails, page-bar chevrons, PageUp/Down/arrows, scroll tracking) is fully functional and now lands the target page top-aligned with a correct live indicator; single-page mode untouched. The production static server self-heals its CSP across rebuilds. Not yet pushed to GitHub (curated-push on request).
+- Continuous mode navigation (sidecar thumbnails, page-bar chevrons, PageUp/Down/arrows, scroll tracking) is fully functional and now lands the target page top-aligned with a correct live indicator; single-page mode untouched. The production static server self-heals its CSP across rebuilds. Pushed via curated push d9a0f8e..3a471cd (15-entry delta; see Task 79).
+
+## Task 79 — remote-tree privacy purge round 3: delivery zips carried user documents back into the repo (v3.22.4)
+
+Task: push Tasks 76–78 on request, then post-push private-path audit of the remote tree.
+
+Work Log:
+- PUSH (Tasks 76–78): curated push d9a0f8e..3a471cd — exact 15-entry delta (9 M + 6 A: the copy-sweep modals/toolbar, favicon.ico/icon.png, make_favicon.py, serve_static.mjs, the two one-shot push scripts, docs), fast-forward, PAT via GH_PUSH_TOKEN env only with masked output; verified by ls-remote SHA match + fresh-fetch tree equality; CI green on 3a471cd.
+- AUDIT FIND #1: remote tree (predating the curated-push era — environment-mirror pushes) carried download/pdf-editor-source.zip + download/pdf-editor-workspace.zip + .zscripts/*.sh (8) + references/engine_extracted + parked-*/archive. The workspace zip (773 entries) embeds the 40 upload/ files — the real user documents v3.20.1 purged from the tree; the pre-purge zip blob survived as a carrier. This was the KNOWN open question #21 (v3.20.1 deferred it: "changing the Task 17 zip structure was out of scope").
+- AUDIT FIND #2 (MD5 sweep of the zip globs): public/qa-mca1.pdf ≡ upload/Ministry Of Corporate Affairs - MCA Services (1).pdf (a5acf81172ba…) and public/qa-pmj.pdf ≡ upload/PMJ GEMS_MCA-Master Data-UPDATED 24 Aug, 2026.pdf (7f86066cfb2f…) — real user documents riding the public/*.pdf glob inside BOTH delivery zips (remote source zip re-listed: qa-dsc-form/qa-mca1/qa-pmj present). qa-shot.png ≡ a pasted upload (not zip-globbed). The v3.20.2 audit cleared only tracked public/*.pdf — untracked public/qa-* was outside its scope. Third vitae-pattern leak.
+- DECISION (#21, clean-staging rebuild — the option the question itself listed): rebuild-zips.sh workspace branch drops upload/ and BOTH branches get -x "public/qa-*"; privacy guards added (build FAILS if upload/ or public/qa-* entries appear in either zip); both sanitized zips rebuilt and pushed — GitHub delivery path (v3.7.4) preserved. public/qa-* fixture FILES stay on local disk for the QA harnesses (never-tracked class; qa-dsc-form/qa-dsc-*.p12 synthetic, qa-mca1/qa-pmj are local-only copies of the upload/ originals).
+- PURGE: .zscripts/*.sh (8) removed from the remote tree — never-push policy, environment-local infra; secret scan on the remote blobs first: clean; no references from ci.yml/package.json (platform-tests keeps its own build-script copies).
+- KEPT deliberately: references/engine_extracted + references/parked-2026-11-04 / parked-2026-11-19 / archive + README — reference material, zero user content, consciously retained by the Task 62 purge (only docs_extracted was purged there).
+- LOCAL hygiene commit: public/vitae.pdf untracked + deleted from the worktree (recycle-rollback resurrection; e2e_task12 A1 repointed to synthetic-scan.pdf in v3.20.2; byte-copy remains in upload/ delivery clipboard).
+- VERIFY: both zips re-listed from the push — 0 upload/ and 0 public/qa-* entries (source: −2 user docs vs previous blob; workspace: −40 upload/ −2 qa-); fresh-fetch tree equality + ls-remote SHA match; CI green on the release commit.
+- DOCS: CHANGELOG [3.22.4]; open-questions #21 → RESOLVED; README header 3.22.3 → 3.22.4; this entry.
+
+Stage Summary:
+- The remote now matches the standing policy end-to-end: no upload/, no .zscripts/ paths, and both delivery-zip carriers are sanitized at the SOURCE (rebuild script + shipped blobs), keeping the v3.7.4 GitHub recovery path intact. Three vitae-pattern leaks total are now closed (public/vitae.pdf v3.20.2; zip upload/ carrier + public/qa-mca1/qa-pmj v3.22.4). The MD5-vs-upload/ sweep should run whenever a new public/ fixture is added — candidate for a verify.sh check.

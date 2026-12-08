@@ -2,6 +2,18 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.22.4] — 2026-12-08
+
+### Fixed — Task 79: the delivery zips carried user documents back into the repo — clean-staging rebuild (open question #21 resolved) + `.zscripts` purge
+
+- **Post-push audit** (after landing Tasks 76–78 as `3a471cd`) found the remote tree still carrying pre-curated-era policy paths. The significant one: `download/pdf-editor-workspace.zip` **embeds the 40 `upload/` files — the real user documents the v3.20.1 purge had removed from the tree** (the purge cleaned the tree but the pre-purge zip blob survived as a carrier — flagged as open question #21 in 3.20.1, deferred until now).
+- **Deeper hash audit of the zip globs found two more vitae-pattern leaks**: `public/qa-mca1.pdf` and `public/qa-pmj.pdf` are **byte-identical to real user uploads** (MD5 match: `Ministry Of Corporate Affairs - MCA Services (1).pdf`, `PMJ GEMS_MCA-Master Data-UPDATED 24 Aug, 2026.pdf`) and the `public/*.pdf` glob shipped them inside **both** delivery zips (`qa-shot.png` matches a pasted upload but is not zip-globbed; the `.p12` test keystores are synthetic and not zip-globbed). The v3.20.2 audit cleared only *tracked* `public/*.pdf` — the untracked `public/qa-*` class was outside its scope.
+- **Resolved #21 the constructive way (clean-staging rebuild — the option the open question itself listed)**: `scripts/rebuild-zips.sh` no longer includes `upload/` (workspace) or `public/qa-*` (both zips), and **both sanitized zips are pushed** — the GitHub delivery/recovery path (v3.7.4) is preserved, now with zero user documents inside. Privacy guards in the script fail the build if `upload/` or `public/qa-*` entries ever reappear.
+- `.zscripts/*` (8 supervisor scripts) removed from the remote tree — environment-local infrastructure under the standing never-push policy (secret-scanned clean first; no references from `ci.yml` or `package.json`; `platform-tests/` keeps its own copies).
+- **Kept deliberately** on remote: `references/engine_extracted/`, `references/parked-*/`, `references/archive/` — reference material with zero user content, consciously retained by the Task 62 purge (only `references/docs_extracted/` was purged there). `public/qa-*` fixture files stay on local disk for the QA harnesses (never-tracked class).
+- **Local hygiene**: stale `public/vitae.pdf` — the recycle-rollback resurrection of the real document already replaced by `public/synthetic-scan.pdf` in v3.20.2 — untracked and deleted from the worktree again.
+- No app-code changes; PAT only via `GH_PUSH_TOKEN`.
+
 ## [3.22.3] — 2026-12-08
 
 ### Fixed — Task 78: continuous-mode page selection was dead (sidecar, page bar, keyboard)
