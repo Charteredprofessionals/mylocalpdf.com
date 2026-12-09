@@ -1,6 +1,6 @@
 #!/bin/bash
 # Task 66 E2E — Quick Tools expansion + NO-REPEATS policy (v3.18.0):
-#   A. Grid structure: exactly 12 cards in .quick-tools, all labels unique.
+#   A. Grid structure: exactly 13 cards in .quick-tools (DSC card added v3.21.0), all labels unique.
 #   B. Hero/grid dedup: "Image → PDF" and "Create Blank" appear in the hero
 #      buttons but NEVER as grid cards; "Open" likewise hero-only.
 #   C. Headless path: clicking "Merge PDFs" opens the quickmerge modal.
@@ -50,9 +50,9 @@ $AB wait --load networkidle >/dev/null
 $AB wait --fn "!!window.__pdfedit" >/dev/null
 $AB errors --clear >/dev/null 2>&1
 
-# ---- A: grid structure — 12 cards, unique labels ----
+# ---- A: grid structure — 13 cards (DSC card added v3.21.0), unique labels ----
 N=$(ev "document.querySelectorAll('.quick-tools .welcome-card').length" | tail -1)
-[ "$N" = "12" ] && ok "A1 grid has exactly 12 cards (got $N)" || bad "A1 grid card count = $N, want 12"
+[ "$N" = "13" ] && ok "A1 grid has exactly 13 cards (got $N)" || bad "A1 grid card count = $N, want 13"
 
 LABELS=$(ev "JSON.stringify(Array.from(document.querySelectorAll('.quick-tools .welcome-card b')).map(e => e.textContent))")
 A2=$(python3 - "$LABELS" <<'PYEOF'
@@ -62,12 +62,12 @@ try:
 except Exception:
     labels = []
 expected = {"Merge PDFs","Split PDF","Organize Pages","Compress","Extract Text","PDF → Images",
-            "Header & Footer","Bates Numbers","Watermark","Signature","Protect PDF","Check PDF/A"}
-ok = len(labels) == 12 and len(set(labels)) == 12 and not (expected - set(labels))
+            "Header & Footer","Bates Numbers","Watermark","Signature","Digital Signature","Protect PDF","Check PDF/A"}
+ok = len(labels) == 13 and len(set(labels)) == 13 and not (expected - set(labels))
 print("OK" if ok else f"BAD uniq={len(set(labels))}/{len(labels)} missing={expected - set(labels)}")
 PYEOF
 )
-[ "$A2" = "OK" ] && ok "A2 labels unique + all 12 expected tools present" || bad "A2 labels check: $A2"
+[ "$A2" = "OK" ] && ok "A2 labels unique + all 13 expected tools present" || bad "A2 labels check: $A2"
 
 # ---- B: hero/grid dedup ----
 DUP=$(ev "

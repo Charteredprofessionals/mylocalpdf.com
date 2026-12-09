@@ -2,6 +2,21 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.23.2] — 2026-12-09
+
+### Added — Task 85: docs Phase 3 adversarial verification (third pass, post-v3.22.6 modules) + hygiene closeout
+
+- **Third adversarial spot-simulation pass** (`docs/reports/DOC_PROGRAM_PHASE3_2026-12-09.md`): the Phase-3 method applied to every module shipped after the Phase-2 refresh — `redact.ts` (v3.22.7+v3.23.1 hardening), `textSearch.ts`/`SearchBar.tsx` (new), `serve_static.mjs` recompression, `PageJumpInput`, `protect.ts`. Each simulated "helpful mistake" + outage report was checked against the doc program; two verdicts COVERED (page-jump mechanism, structurally guarded), three GAPs found and closed in the same pass:
+  - **Invariant #22** — true redaction is fail-closed at every layer (TJ closer window, `RedactionAbortError` form limits, XFA strip FIRST, fontless ops counted/warned) — never restore a silent skip.
+  - **Invariant #23** — the search engine is ReDoS-immune BY CONSTRUCTION: the user query is NEVER compiled to a RegExp; soft caps fail soft; caches keyed by doc epoch + FULL page signature. A regex/word-boundary mode is explicitly forbidden.
+  - **Invariant #24** — transport recompression obeys the never-increase rule (serve a compressed variant only when strictly smaller; brotli > gzip; per-(file, mtime, size) lazy cache; originals byte-untouched).
+  - `docs/change-impact.md`: serve_static row carries the recompression contract; redaction-chain row hardened (v3.22.7/v3.23.1 items + 11-suite/49-check citation); protect row states the `isPdfEncrypted` propagation contract + rasterized-only rebuild; NEW search-engine row (engine, find bar, store slice, highlight slices, verification).
+  - `docs/testing.md`: suite rows for `test_redact_harness.ts` (49), `test_text_search.ts` (21), `tool_matrix_engine.ts` (18).
+  - `docs/SECURITY_AUDIT.md`: dispositions **SEC-D1…SEC-D7** — the desktop-triage P0 batch + Task 84 findings, all FIXED with version + regression pointers.
+  - `docs/troubleshooting.md`: 4 new diagnostic rows ("form limits exhausted" = intentional refusal, `fontless:N`, search cap statuses, rotated-doc 0-matches).
+- **Hygiene closeout (Phase-2 known-limitation #1)**: `e2e_task66_quicktools.sh` asserted 12 quick-tool cards while the grid has 13 since the DSC card (v3.21.0). Assertion re-anchored to 13 (A1 + A2 label set incl. "Digital Signature") and **proven live: PASS=14 FAIL=0** on the dev build with zero page errors; browser session closed per invariant #10.
+- **Citation gate extended**: 10 new assertions for the pass's load-bearing citations (TJ window, form limits, XFA strip, fontless count, `isPdfEncrypted`, recompression rule, literal matching, search generation guard, task66 assertion, quick-tools grid) — **235/235 PASS**. `verify_doc_program.py` ALL CHECKS PASS.
+
 ## [3.23.1] — 2026-12-09
 
 ### Fixed — Task 84: remaining triage P1/P2 audits (desktop-plan execution-order item 5 + queued HIGH verifications)

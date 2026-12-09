@@ -252,6 +252,17 @@ CHECKS = [
     ("src/engine/sign/pkcs12.ts", 1, 12, r"PKCS#12|p12", "pkcs12 header"),
     ("src/components/pdfedit/modals/DscModal.tsx", 1, 10, r"signature|DSC|p12", "dsc modal header"),
     ("src/components/pdfedit/toolbar/ProtectToolbar.tsx", 36, 40, r"dsc", "dsc button"),
+    # --- task 85 (Phase 3 adversarial pass) new citations ---
+    ("src/engine/redact.ts", 918, 926, r"closingArr|arrayDepth > 0", "P0-1 TJ closer window (SEC-D1, invariant #22a)"),
+    ("src/engine/redact.ts", 1225, 1235, r"form limits exhausted|failing closed", "P0-2 fail-closed form limits (SEC-D2, invariant #22b)"),
+    ("src/engine/redact.ts", 1444, 1455, r"XFA|acro\.delete", "XFA strip under redaction (SEC-D6, invariant #22c)"),
+    ("src/engine/redact.ts", 1085, 1094, r"fontlessShowOps", "fontless show-op count (SEC-D7, invariant #22d)"),
+    ("src/engine/protect.ts", 86, 92, r"isPdfEncrypted|ignoreEncryption", "isPdfEncrypted propagation (SEC-D3)"),
+    ("scripts/serve_static.mjs", 78, 83, r"never larger than raw|strictly smaller", "never-increase recompression (invariant #24)"),
+    ("src/engine/textSearch.ts", 303, 310, r"indexOf", "literal-only matching (invariant #23)"),
+    ("src/components/pdfedit/SearchBar.tsx", 44, 68, r"genRef|generation guard", "search generation guard"),
+    ("scripts/e2e_task66_quicktools.sh", 53, 56, r"13 cards|want 13", "task66 13-card assertion (Phase 3 closeout)"),
+    ("src/components/pdfedit/WelcomeScreen.tsx", 131, 134, r"quick-tools", "quick-tools grid (13 cards)"),
 ]
 
 fails = []
