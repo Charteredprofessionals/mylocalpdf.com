@@ -61,6 +61,14 @@ const eslintConfig = [...nextCoreWebVitals, ...nextTypescript, {
   files: ["src/components/pdfedit/PdfEditorApp.tsx"],
   rules: { "no-restricted-imports": "off" },
 }, {
+  // CommonJS harness scripts under scripts/ (debug_des.cjs, test_sign_ciphers.cjs,
+  // test_sign_pkcs12.cjs — DSC signing era) run under plain node and legitimately
+  // use require(); no ESM conversion (ADR-0001: no build-config changes).
+  files: ["**/*.cjs"],
+  rules: {
+    "@typescript-eslint/no-require-imports": "off",
+  },
+}, {
   ignores: ["node_modules/**", ".next/**", "out/**", "build/**", "next-env.d.ts", "examples/**", "skills", "public/**", "tests/**", "mini-services/**", "scripts/.ocrbuild/**", "references/**", "upload/**", "download/**", "tool-results/**"]
 }];
 
