@@ -1,6 +1,6 @@
 ---
-last-verified: 2026-12-07
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code, Config
 ---
 
@@ -20,6 +20,7 @@ source-of-truth: Code, Config
 | `CLOUDFLARE_API_TOKEN` | deploy shell | `deploy_cloudflare.sh:20-24` | for deploy | none | deploy aborts: "ERROR: set CLOUDFLARE_API_TOKEN". Scope needed: Account → Cloudflare Pages → Edit |
 | `CLOUDFLARE_ACCOUNT_ID` | deploy shell | `deploy_cloudflare.sh:18` | no | `507f7708…` pre-wired | deploys to wrong account if overridden |
 | `PROJECT_NAME` | deploy shell | `deploy_cloudflare.sh:17` | no | `pdfeditor` | deploys as different Pages project |
+| `GH_PUSH_TOKEN` | push shell (repo ops) | curated-push scripts (`scripts/push_*.sh`, `.zscripts/curated_push_*.sh`) — read via `: "${GH_PUSH_TOKEN:?…}"`, never stored in files, never echoed | for GitHub pushes | none | push aborts; a rejected token ("Invalid username or token") means the PAT was rotated — request a fresh one (happened 2026-12-09) |
 
 `[FACT]` No `process.env` usage exists in `src/engine/**` (grep 2026-12-05). `[FACT]` `.env` may exist locally for the sandbox; it is not referenced by app logic beyond the vars above.
 

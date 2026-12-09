@@ -1,12 +1,12 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code, Config
 ---
 
 # Dependencies — PdfEditor
 
-`[FACT]` All versions from `package.json:13-39`. ADR-0001 forbids adding new third-party dependencies without an explicit decision; this table is the approved list.
+`[FACT]` All versions from `package.json:13-39`. ADR-0001 forbids adding new third-party dependencies without an explicit decision; this table is the approved list. The v3.21.0–v3.22.0 DSC signing feature deliberately added ZERO packages: the PKCS#12/CMS/RSA stack is hand-rolled pure TS in `src/engine/sign/` (ADR-0011) — do not "simplify" it into a signing library without revising both ADRs.
 
 ## 1. Runtime dependencies
 
@@ -48,7 +48,7 @@ source-of-truth: Code, Config
 
 ## 5. Policies
 
-- `[FACT]` Zero-TODO codebase: grep TODO/FIXME/HACK in `src/` → 0 matches (2026-12-05); debt is tracked as `tech-debt #N` markers (`docs/tech-debt.md`).
+- `[FACT]` Zero-TODO codebase: grep TODO/FIXME/HACK in `src/` → 0 matches (re-confirmed 2026-12-09); debt is tracked as `tech-debt #N` markers (`docs/tech-debt.md`).
 - `[UNKNOWN]` No CVE-scanning policy, `npm audit` gate, or Dependabot config exists in the repo. ADR-0001 (no new deps) is the current supply-chain control. Logged in `docs/open-questions.md`.
 - `[FACT]` Must NOT bump without running the full battery (`docs/testing.md`): `pdfjs-dist`, `tesseract.js`, `pdf-lib`, `@cantoo/pdf-lib`, `perfect-freehand`, `zustand`.
 - `[FACT]` Lockfiles: BOTH `bun.lock` and `package-lock.json` are present; `bun.lock` workspace name (`"nextjs_tailwind_shadcn_ts"`, `bun.lock:5`) mismatches `package.json` name `"pdfeditor"` — cosmetic but confusing; tracked in `docs/tech-debt.md`.

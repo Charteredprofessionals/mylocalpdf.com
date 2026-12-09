@@ -1,6 +1,6 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code, Config
 ---
 
@@ -55,7 +55,24 @@ After a DELIBERATE dependency bump: additionally regenerate the manifest — `bu
 bash scripts/rebuild-zips.sh               # download/pdf-editor-{source,workspace}.zip
 ```
 
-Delivery artifacts live in `download/` and are never pushed to the repo.
+Delivery artifacts live in `download/` and are never pushed to the repo. Since v3.22.4 the script EXCLUDES `upload/` (workspace) and `public/qa-*` (both zips) and its privacy guards FAIL the build if those classes appear in either zip (`rebuild-zips.sh:28-33`) — the guard output is the proof of a clean rebuild. Standing rule: MD5-sweep any new `public/` fixture against `upload/` before it ships (three vitae-pattern leaks closed: v3.20.2, v3.22.4).
+
+## 6b. Serve the production build locally
+
+```bash
+npm run build:static && node scripts/serve_static.mjs   # :3000, Cloudflare-parity headers
+```
+
+The server self-heals its CSP across rebuilds (`_headers` mtime re-read, `serve_static.mjs:64-71`); no restart needed after `npm run build:static`. Symptom of the pre-v3.22.3 one-shot parse was silent hydration death (React #608) — troubleshooting row exists.
+
+## 6c. Push to GitHub (curated push)
+
+```bash
+export GH_PUSH_TOKEN=<pat>                 # never stored in files, never echoed
+bash scripts/push_<task>.sh                # temp-index allowlist → exact-delta check → fast-forward
+```
+
+Allowlists are explicit per push; `upload/`, `download/` screenshots, `references/docs_extracted/`, `scripts/.msg_*`, `.zscripts/`, `public/qa-*` are never-push classes. Verify with a fresh fetch: local curated commit SHA == `ls-remote` main SHA. A rejected PAT ("Invalid username or token") means a fresh token is needed from the owner — this happened 2026-12-09.
 
 ## 7. Run the verification battery (pre-release / incident triage)
 
@@ -82,5 +99,6 @@ Back-to-back heavy runs can transiently add ~3 failures — re-run the failing s
 | Loss | Recovery |
 |---|---|
 | Working tree lost | Remote repo holds source; vendored assets regenerate via `restore-vendored-assets.sh`; fixtures regenerate via `scripts/make-*.mjs`/`gen_*.py` |
+| GitHub remote unreachable / PAT rejected | Rotated/expired token — request a fresh PAT, re-run the curated push with `GH_PUSH_TOKEN` in the env (pattern: 2026-12-09); the local tree is the source of truth for the next push |
 | User session lost (browser) | Not recoverable by operators — data is browser-local by design (ADR-0008); communicate honestly |
 | Cloudflare project deleted | `deploy_cloudflare.sh --init` recreates it; custom-domain binding is dashboard-side `[UNKNOWN]` whether a domain is attached |

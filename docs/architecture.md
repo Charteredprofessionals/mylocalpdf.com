@@ -1,6 +1,6 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code, Config
 ---
 
@@ -10,7 +10,7 @@ High-level narrative and topology. Optimize for: "If I change X, what else break
 
 ## 1. One-paragraph summary
 
-`[FACT]` PdfEditor is a 100% client-side PDF editor: "Offline-first client-side PDF editor" (`package.json:5`). One route (`/`) mounts `src/components/pdfedit/PdfEditorApp.tsx` (`src/app/page.tsx:1-5`); static SEO routes `/about`, `/help`, `/privacy` + `sitemap.ts`/`robots.ts` (`src/app/*`). Rendering uses pdf.js (`pdfjs-dist` ^6.4.299, assets self-hosted `public/pdfjs/`, `src/engine/pdfRenderer.ts:19,52-54`); export mutates bytes with `pdf-lib` (`src/engine/pdfExporter.ts:12-22`); AES-256 encryption uses the `@cantoo/pdf-lib` fork exclusively (`src/engine/protect.ts:13,34`; ADR-0002); OCR is self-hosted `tesseract.js` 7 (`src/engine/ocrRecognize.ts:96-98`); office conversions are hand-rolled TS in `src/engine/office/` (ADR-0006). `[FACT]` "No backend, no DB, no network calls at runtime" for document data — zero `XMLHttpRequest`/`FormData`/`WebSocket`/`sendBeacon` hits in `src/` (grep, 2026-12-05); the only outbound `fetch` calls load same-origin fonts/OCR assets (`src/engine/ocrLayer.ts:122`, `src/engine/pdfExporter.ts:72`) plus optional jsDelivr OCR language packs (`src/engine/ocrLangs.ts:44-47`).
+`[FACT]` PdfEditor is a 100% client-side PDF editor: "Offline-first client-side PDF editor" (`package.json:5`). One route (`/`) mounts `src/components/pdfedit/PdfEditorApp.tsx` (`src/app/page.tsx:1-5`); static SEO routes `/about`, `/help`, `/privacy` + `sitemap.ts`/`robots.ts` (`src/app/*`). Rendering uses pdf.js (`pdfjs-dist` ^6.4.299, assets self-hosted `public/pdfjs/`, `src/engine/pdfRenderer.ts:19,52-54`); export mutates bytes with `pdf-lib` (`src/engine/pdfExporter.ts:12-22`); AES-256 encryption uses the `@cantoo/pdf-lib` fork exclusively (`src/engine/protect.ts:13,34`; ADR-0002); DSC digital signing is a hand-rolled pure-TS crypto stack in `src/engine/sign/` (PKCS#12/CMS/RSA — zero new dependencies per ADR-0011); OCR is self-hosted `tesseract.js` 7 (`src/engine/ocrRecognize.ts:96-98,176,180`); office conversions are hand-rolled TS in `src/engine/office/` (ADR-0006). `[FACT]` "No backend, no DB, no network calls at runtime" for document data — zero `XMLHttpRequest`/`FormData`/`WebSocket`/`sendBeacon` hits in `src/` (grep, 2026-12-09); the only outbound `fetch` calls load same-origin fonts/OCR assets (`src/engine/ocrLayer.ts:122`, `src/engine/pdfExporter.ts:72`) plus optional jsDelivr OCR language packs (`src/engine/ocrLangs.ts:44-47`).
 
 ## 2. Tech stack (exact versions)
 
@@ -29,13 +29,14 @@ High-level narrative and topology. Optimize for: "If I change X, what else break
 | PDF export | pdf-lib | ^1.17.1 | `src/engine/pdfExporter.ts:12-22` |
 | PDF encrypt | @cantoo/pdf-lib (fork, AES-256) | ^2.11.1 | `src/engine/protect.ts:13,34` |
 | Font embed | @pdf-lib/fontkit | 1.1.0 | `src/engine/pdfExporter.ts:23` |
-| OCR | tesseract.js (self-hosted worker/cores/lang) | ^7.0.0 | `src/engine/ocrRecognize.ts:96-98,176` |
+| OCR | tesseract.js (self-hosted worker/cores/lang) | ^7.0.0 | `src/engine/ocrRecognize.ts:96-98,176,180` |
+| DSC signing | hand-rolled pure TS in `src/engine/sign/` (8 files, ~2.4k lines: PKCS#12, PBE ciphers, X.509, CMS SignedData, RSA PKCS#1 v1.5, incremental revisions, ByteRange embedding on pdf-lib) | no package — ZERO new dependencies (ADR-0001/ADR-0011) | `src/engine/sign/*`; `DscModal.tsx` |
 | DOCX writer | docx | 9.5.1 | `src/engine/office/pdfToDocx.ts:8` |
 | Zip | jszip | ^3.10.2 | `src/components/pdfedit/exportActions.ts:96` |
 | Ink strokes | perfect-freehand | ^1.2.3 | `src/engine/ink.ts:20` |
 | Runtime | bun (lockfile, `start` script) | bun-types ^1.3.4 | `bun.lock`; `package.json:8` |
 
-`[FACT]` tsconfig strictness: `strict: true`, `noImplicitAny: true`; `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes` are ABSENT (`tsconfig.json` — keys not present). `[FACT]` `reactStrictMode: false` (`next.config.ts:46`); `ignoreBuildErrors: false` (`next.config.ts:43-45`). `[INFERRED]` Strict-mode-off is deliberate: double-invoked effects complicate canvas/worker lifecycles (see `docs/open-questions.md` Q2).
+`[FACT]` tsconfig strictness: `strict: true`, `noImplicitAny: true`; `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes` are ABSENT (`tsconfig.json` — keys not present). `[FACT]` `reactStrictMode: false` (`next.config.ts:56`); `ignoreBuildErrors: false` (`next.config.ts:54`). `[INFERRED]` Strict-mode-off is deliberate: double-invoked effects complicate canvas/worker lifecycles (see `docs/open-questions.md` Q2).
 
 ## 3. Dual build modes
 
@@ -53,7 +54,7 @@ flowchart LR
 
 ## 4. Component topology (browser tab)
 
-`[FACT]` Mount chain (`src/components/pdfedit/PdfEditorApp.tsx:402-499`): hidden file inputs (`accept={OPEN_ACCEPT}`, `:405`) → `ActivityRail` (`:425`) → `RecoveryBanner` (`:428`) → `WelcomeScreen` when no doc / home section (`:429-430`) → skip-link + header (`:435`) → per-section `SectionToolbar` switch View/Edit/Annotate/Protect/Organize/Export (`:40-58,467`) + `InkToolbar` (`:470`) → `ThumbnailSidebar` inside `ErrorBoundary area="Pages sidebar"` (`:472-474`) → `Viewport` inside `ErrorBoundary area="Viewport"` (`:475-477`) → dynamically-imported `PropertiesPanel` (`:29,478-480` — "engine chain loads only when the properties drawer is first shown", `:27-28`) → `StatusBar` (`:484`) → `Modals` (`:489`) → `Toast` (`:490`) → `AttachmentsDrawer` (`:493`) → drag overlay (`:495-499`).
+`[FACT]` Mount chain (`src/components/pdfedit/PdfEditorApp.tsx`): hidden file inputs (`accept={OPEN_ACCEPT}`, `:411`) → `ActivityRail` (`:431`) → `RecoveryBanner` (`:434`) → `WelcomeScreen` when no doc / home section (`:436`) → skip-link + header (`:441`) → per-section `SectionToolbar` switch View/Edit/Annotate/Protect/Organize/Export (`:40,473`) + `InkToolbar` (`:476`) → `ThumbnailSidebar` inside `ErrorBoundary area="Pages sidebar"` (`:479`) → `Viewport` inside `ErrorBoundary area="Viewport"` (`:482`) → dynamically-imported `PropertiesPanel` (`:29,485` — "engine chain loads only when the properties drawer is first shown", `:27-28`) → `StatusBar` (`:490`) → `Modals` (`:495`) → `Toast` (`:496`) → `AttachmentsDrawer` (`:499`) → drag overlay (`:500-505`).
 
 `[FACT]` First-load isolation: the pdf-lib engine chain is lazy — "exportActions links the pdf-lib engine chain… must not sit in the first-load graph" (`PdfEditorApp.tsx:60-66`); every modal is a `next/dynamic` import (`Modals.tsx:4-6` — "modal tree statically linked the pdf-lib engine chain" is avoided).
 
@@ -92,14 +93,16 @@ flowchart TD
 | Caching | pdf.js LRU raster cache (96 MP cap) + doc-epoch invalidation (`pdfRenderer.ts:130-137`); image-analysis cache invalidated on document swap (`documentActions.ts:171-173`) | — |
 | Configuration | ~5 build-time env vars, ~3 deploy-time; no runtime config surface (`docs/config-and-env.md`) | — |
 | CSP | Dual strategy: nonce+strict-dynamic (server) vs per-route sha256 hashes (static `_headers`) | `src/proxy.ts:25-26,61-66`; `gen_cloudflare_headers.mjs` |
-| Undo/redo | Deep-cloned snapshot stacks; 100 entries / 64 MB budget; adaptive clone (`src/engine/historyManager.ts:80,261,14-34`) | — |
+| Undo/redo | Deep-cloned snapshot stacks; 100 entries / 64 MB budget; adaptive clone (`src/engine/historyManager.ts:80,9-15`) | — |
 
 ## 7. Deployment topology
 
-- `[FACT]` Production: Cloudflare Pages, project `pdfeditor`, production branch `main`, account pre-wired `507f770885e324cd62643917724bc069` (`scripts/deploy_cloudflare.sh:17-18,36,45`); artifact = `out/` static export; URL `https://pdfeditor.pages.dev`.
+- `[FACT]` Production: Cloudflare Pages, project `pdfeditor`, production branch `main`, account pre-wired `507f770885e324cd62643917724bc069` (`scripts/deploy_cloudflare.sh:17-18,36,45`); artifact = `out/` static export; URL `https://pdfeditor.pages.dev`. Real publish still blocked on `CLOUDFLARE_API_TOKEN` in the working environment (v3.22.2).
 - `[FACT]` Pre-deploy gate: CSP self-check runs before wrangler deploy (`deploy_cloudflare.sh:26-27`); `scripts/verify_csp_headers.mjs` cross-checks every inline script hash both directions (`verify_csp_headers.mjs:71-83`).
-- `[FACT]` Dev: `next dev -p 3000` behind the platform preview gateway (`Caddyfile`; `allowedDevOrigins: ["**.space-z.ai"]`, `next.config.ts:32`).
-- `[UNKNOWN]` Whether any external CI/CD (GitHub Actions etc.) builds or gates releases — no workflow files are tracked in this workspace; deploys are script-driven from a dev machine. Logged in `docs/open-questions.md`.
+- `[FACT]` Local production-serve (v3.22.2): `node scripts/serve_static.mjs` serves `out/` with Cloudflare-parity headers parsed from `out/_headers` (same file wrangler serves) — immutable `/_next/static/*`, HTML `no-cache`, traversal guard — and re-reads `_headers` whenever its mtime changes (`serve_static.mjs:64-71`) so rebuilds never serve a stale CSP set.
+- `[FACT]` CI: `.github/workflows/ci.yml` is live on the remote — npm ci → vendored-asset restore (219/219 sha256) → tsc → eslint → worker drift → `build:static` → CSP verify; green on the release commits (12× success through `3e0a010`, further green on the curated-push releases; open-questions #13 RESOLVED 2026-12-07, Task 73). Browser E2E stays local-only (agent-browser needs a display).
+- `[FACT]` Dev: `next dev -p 3000` behind the platform preview gateway (`Caddyfile`; `allowedDevOrigins: ["**.space-z.ai"]`, `next.config.ts:32`). Since v3.22.2 the working preview serves the PRODUCTION export on :3000 (dev is restored with `next dev`).
+- `[FACT]` GitHub delivery: curated pushes to the private remote (`Charteredprofessionals/mylocalpdf.com`) via temp-index + exact-delta allowlists; PAT only via `GH_PUSH_TOKEN`; delivery-clipboard paths (`upload/`, `download/` screenshots, `references/docs_extracted/`, `scripts/.msg_*`, `.zscripts/`, `public/qa-*`) are never-push classes (release-process §3).
 
 ## 8. What does NOT exist (guard against hallucinated features)
 
@@ -107,4 +110,4 @@ flowchart TD
 
 ## 9. Architectural decision summary
 
-`[FACT]` Ten code-derived ADRs live in `docs/decisions/ADR-0001…0010` (client-side-only, dual pdf-lib forks, self-hosted OCR, nonce/CSP proxy, metric-clone fonts, hand-rolled office engines, debug-hook contract, browser-local persistence, ads allowlist, workerization). Each ends with a "Do Not Change Unless" constraint. Read the specific ADR before reversing any of these.
+`[FACT]` Eleven code-derived ADRs live in `docs/decisions/ADR-0001…0011` (client-side-only, dual pdf-lib forks, self-hosted OCR, nonce/CSP proxy, metric-clone fonts, hand-rolled office engines, debug-hook contract, browser-local persistence, ads allowlist, workerization, hand-rolled DSC crypto). Each ends with a "Do Not Change Unless" constraint. Read the specific ADR before reversing any of these.

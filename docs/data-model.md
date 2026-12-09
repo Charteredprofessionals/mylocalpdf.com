@@ -1,6 +1,6 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code
 ---
 
@@ -22,7 +22,9 @@ erDiagram
     WORKING_STATE ||--o{ RECENT_FILE : "localStorage LRU cap 10"
 ```
 
-`[FACT]` Store split (Task 30, tech-debt #4): `appState.ts` (shape) → `normalize.ts` (migration) → `storeCore.ts` (vanilla store + persist) → `actions/*` (behavior groups) → `store.ts` (facade) — composition `store.ts:350-359`.
+`[FACT]` Store split (Task 30, tech-debt #4): `appState.ts` (shape) → `normalize.ts` (migration) → `storeCore.ts` (vanilla store + persist) → `actions/*` (behavior groups) → `store.ts` (facade) — composition via the injected ctx (`store.ts:325-337`) + the `Object.assign` facade.
+
+`[FACT]` Nothing about the DSC signing feature is persisted: signature dictionaries, incremental revisions and ByteRange patches exist only inside the produced PDF bytes (`src/engine/sign/`); the .p12 identity, its password and the signing choices are modal-local state (`docs/data-privacy-and-compliance.md` §1).
 
 ### State slices (`appState.ts:89-173`)
 
@@ -52,7 +54,7 @@ erDiagram
 
 **Invariant**: never conflate `pageIndex` (current) with `originalIndex` (source). Undo/redo clamps `currentPageIndex` into range (`pageActions.ts:220-256`, M-03).
 
-## 3. Annotations (`types.ts:43-140`)
+## 3. Annotations (`types.ts:81-305`)
 
 `[FACT]` `AnnotationBase`: `id`, `pageIndex` (current sequence), `x,y,width,height` — **display space: top-left origin, y-down, 72 dpi**. Optional `origin?: 'textedit'` — provenance tag written by the Edit Text commit on BOTH the whiteout cover and replacement text; pages carrying any tagged annotation are rasterized ("burned") on export (Task 37). Never set it from other tools — the tag silently rasterizes the page.
 
@@ -68,14 +70,14 @@ erDiagram
 | `link` | `LinkAnnotation` — target URL (allowlist-validated) | `/Annots` Link |
 | `formfield` | `FormFieldAnnotation` — text\|checkbox\|dropdown | AcroForm field |
 | `sticky` | `StickyAnnotation` | Note-style rendering |
-| (transient) | `TextEditAnnotation` (`types.ts:162`) — editor payload; NOT persisted as annotation | n/a |
+| (transient) | `TextEditAnnotation` (`types.ts:288`) — editor payload; NOT persisted as annotation | n/a |
 
 `[FACT]` Restore boundary: every annotation passes `normalizeAnnotations` (`normalize.ts:88-210`) — non-array → `[]` ("tampered payload", `:89`), non-finite numerics repaired (`num` `:27-29`), draw style enum re-validated (SEC-A5 `:138-144`), link URL re-validated "SEC-B5: re-validate at the trust boundary" (`:190-194`).
 
 ## 4. Font system
 
 - `[FACT]` `FontFamilyKey` named fonts: `calibri, arial, helvetica, verdana, times, georgia` + legacy keys; Garamond REMOVED entirely (Task 28; restored sessions migrate `garamond→times`).
-- `[FACT]` Tables: `FONT_FAMILY_LABELS`, `FONT_GROUPS`, `FONT_FAMILY_TTF` (embed map), `FONT_FAMILY_PDF` (fallback map) (`types.ts:24-40`).
+- `[FACT]` Tables: `FONT_FAMILY_LABELS`, `FONT_GROUPS`, `FONT_FAMILY_TTF` (embed map), `FONT_FAMILY_PDF` (fallback map) (`types.ts:387,401,413,445`).
 - `[FACT]` Physical files: `public/fonts/*.ttf` — 18 metric clones (Carlito→Calibri, Liberation Sans→Arial/Helvetica, Tinos→Times, DejaVu Sans→Verdana, DejaVu Serif→Georgia); fetched at export (`pdfExporter.ts:72`) and OCR layer (`ocrLayer.ts:122`).
 
 ## 5. Persistence stores (the "database")
@@ -87,7 +89,7 @@ erDiagram
 | IndexedDB `pdfedito-session` (zustand persist v1) | single persist entry | full working state incl. `fileBytes` ("structured-cloned into IDB — no base64, no JSON", `storeCore.ts:27`), pages, annotations, defaults, prefs, protect configs, attachments | persist middleware, 350 ms debounce + pagehide flush | `storeCore.ts:50-51,85,126-134` |
 | IndexedDB `pdfedito` / store `workingState` / key `session` | legacy crash-recovery blob | `WorkingSession` (superseded layer, kept for recovery) | `saveSession`/`loadSession` | `storage.ts:2,9-11,38,65` |
 | IndexedDB `pdfedit-ocr-langs` (idb-keyval) | per-language keys | downloaded `.traineddata` OCR packs | OCR download flow | `ocrLangs.ts:34,126` |
-| localStorage | `pdfedito_recent_files` (LRU cap 10), `pdfedito_theme`, `pdfedito_prefs` (schema-validated), `pdfedit.scanNotice.dismissed` | names/sizes/timestamps; theme string; prefs (`burnDpi` 96..400, `burnJpegQuality` 0.5..1, `filenamePattern`); `'1'` | `storage.ts:12-14,203-235`; `ScannedNotice.tsx:15` |
+| localStorage | `pdfedito_recent_files` (LRU cap 10), `pdfedito_theme`, `pdfedito_prefs` (schema-validated), `pdfedit.scanNotice.dismissed` | names/sizes/timestamps; theme string; prefs (`burnDpi` 96..400, `burnJpegQuality` 0.5..1, `filenamePattern`); `'1'` | `storage.ts:12-14,226-235`; `ScannedNotice.tsx:15` |
 
 ## 6. Migration rules (how to change persisted shape safely)
 

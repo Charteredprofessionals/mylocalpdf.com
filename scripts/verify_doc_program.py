@@ -69,12 +69,12 @@ if agents_lines >= 150:
     fail.append(f"AGENTS.md too long: {agents_lines}")
 
 print(f"== 3. deliverable inventory ==")
-print(f"  main deliverables present: {len([d for d in DELIVERABLES if d.exists()])}/30 + ADRs {len(ADRS)}/10 (AGENTS.md + docs/README.md counted separately)")
+print(f"  main deliverables present: {len([d for d in DELIVERABLES if d.exists()])}/30 + ADRs {len(ADRS)}/11 (AGENTS.md + docs/README.md counted separately)")
 for d in DELIVERABLES:
     if not d.exists():
         fail.append(f"MISSING: {d}")
-if len(ADRS) != 10:
-    fail.append(f"ADR count {len(ADRS)} != 10")
+if len(ADRS) != 11:
+    fail.append(f"ADR count {len(ADRS)} != 11")
 
 print(f"== 4. SRS <-> Traceability orphan check ==")
 srs = (ROOT / "docs/product/srs.md").read_text()

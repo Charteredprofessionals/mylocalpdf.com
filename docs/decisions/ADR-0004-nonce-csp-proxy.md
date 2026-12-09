@@ -1,6 +1,6 @@
 ---
-last-verified: 2026-12-07
-commit-sha: 387aff2e4ff5d366a2d6c22d4507e7478321a8f1 (dev CSP amendment pushed after; see worklog Task 69)
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code
 ---
 # ADR-0004: Nonce-based CSP via Next 16 proxy (middleware)

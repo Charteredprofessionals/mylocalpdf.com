@@ -1,6 +1,6 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code, Config
 ---
 
@@ -31,13 +31,14 @@ source-of-truth: Code, Config
 | Text-route conversions | 20 MB cap (`MAX_TEXT_ROUTE_BYTES`) | `convert.ts:226,639-643` |
 | Canvas/memory | 8192 px side / 32 MP canvas, 96 MP raster cache, 64 MB history mass budget | `pdfRenderer.ts:116-132`; `historyManager.ts:80` |
 | Restored session numerics | `normalize.ts` clamps/repairs non-finite values; annotations re-normalized at every restore boundary (M-10: "migrate is a trust boundary, not a cast", `storeCore.ts:240-247`) | `normalize.ts:27-73,88-210` |
+| DSC identity files (.p12/.pfx) | Parsed fully in-memory; export password never persisted (modal state only), key bytes never logged or written; signing appends an incremental revision whose ByteRange never covers earlier signatures | `sign/pkcs12.ts`; audit rows `dsc-identity-loaded`/`dsc-sign`/`dsc-sign-failed` (`DscModal.tsx:188,350,355`); invariants #20 |
 | Source-document active content | `sanitizePageActiveContent` strips `/AA`, hostile `/A` (JavaScript/Launch/SubmitForm), media subtypes (RichMedia/Movie/Screen/Sound/FileAttachment), keeps only safe `/URI`, strips `/Next` — fail-closed by construction; orphan GC then removes the payloads entirely | `exportSanitize.ts:14-23,29,55-108`; `reachabilityGc.ts` |
 | Merge catalog | `scrubMergedBaseCatalog` deletes `/OpenAction`, `/AA`, `/Names/JavaScript`, non-URI outline `/A` from merged bases | `reachabilityGc.ts:231-287` |
 | Zip handling | `assertZipTotal` over declared central-directory sizes | `limits.ts:80-91` |
 
 ## 4. Secrets handling
 
-`[FACT]` No secrets in code (grep `process.env`: only build-time inlined `NEXT_PUBLIC_*` + `BUILD_TARGET`; deploy token read from env only, `deploy_cloudflare.sh:20-24`). PDF passwords: never persisted — they live in modal state only (`AdvancedModals.tsx:353-360`); the fork's in-memory `encryptionKey` is used for string encryption during protect and not stored (`protect.ts:94-96`). `[UNKNOWN]` any external secret manager (none in repo).
+`[FACT]` No secrets in code (grep `process.env`: only build-time inlined `NEXT_PUBLIC_*` + `BUILD_TARGET`; deploy token read from env only, `deploy_cloudflare.sh:20-24`; GitHub push token read from `GH_PUSH_TOKEN` env only, never stored in repo files — the one-shot curated-push scripts abort without it). PDF passwords: never persisted — they live in modal state only (`AdvancedModals.tsx:353-360`); the fork's in-memory `encryptionKey` is used for string encryption during protect and not stored (`protect.ts:94-96`); DSC `.p12` export passwords and derived key bytes live in modal state only and are parsed in-memory (`sign/pkcs12.ts`). `[UNKNOWN]` any external secret manager (none in repo).
 
 ## 5. Session management
 
@@ -45,7 +46,9 @@ source-of-truth: Code, Config
 
 ## 6. Encryption (product feature)
 
-`[FACT]` AES-256 via the `@cantoo/pdf-lib` fork, ISO 32000-2 recommended settings, single import site `protect.ts:13,34`; optional distinct owner password (min 8) gates permissions (S-04, `AdvancedModals.tsx:352-370`); accessibility permission stays enabled by default (`protect.ts:44-56`); fork-gap fix `encryptDocumentStrings` must stay (Task 57: stream-only encryption garbles reader-visible strings otherwise). Byte-level verification harness: `scripts/audit-verify-encrypted-export.mjs`.
+`[FACT]` AES-256 via the `@cantoo/pdf-lib` fork, ISO 32000-2 recommended settings, single import site `protect.ts:13,34`; optional distinct owner password (min 8) gates permissions (S-04, `AdvancedModals.tsx:462-477`); accessibility permission stays enabled by default (`protect.ts:44-56`); fork-gap fix `encryptDocumentStrings` must stay (Task 57: stream-only encryption garbles reader-visible strings otherwise). Byte-level verification harness: `scripts/audit-verify-encrypted-export.mjs`.
+
+`[FACT]` DSC digital signing (v3.21.0–v3.22.0) is a separate, dependency-free crypto stack (`src/engine/sign/` per ADR-0011): PKCS#12 identities are verified by MAC before use, CMS SignedData is `adbe.pkcs7.detached` SHA-256 with signedAttrs, and incremental multi-signer revisions keep every earlier signature cryptographically valid (ByteRange never covers appended bytes). Verification is NSS-grade: `openssl cms -verify` and pdfsig (the same crypto stack Adobe Reader uses) both confirm validity (`scripts/test_sign_pdf.mjs`, 21 checks).
 
 ## 7. Known attack surfaces (honest register)
 
@@ -56,6 +59,8 @@ source-of-truth: Code, Config
 | Encrypted-source carve-outs | Two documented exceptions to the export gate (Unlock rebuild `exportActions.ts:278-288`; encrypted-source compress rasterize `AdvancedModals.tsx:253-269`) — residual risk documented in-code | — |
 | XSS via annotations | No `dangerouslySetInnerHTML` for annotation content; React escaping; link allowlist | `invariants-and-gotchas` §44; `sanitize.ts` |
 | Supply chain | Zero-TODO codebase; sha256 manifest over 219 vendored files + npm-source byte comparison; no CVE-scanning policy `[UNKNOWN]`/absent | `check_vendored_assets.ts:4-9`; `docs/dependencies.md` §5 |
+| Repo delivery chain (supply chain, repo-level) | Documents never enter the git tree: `upload/**` purged (v3.20.1), delivery zips rebuilt WITHOUT `upload/` + `public/qa-*` with build-failing privacy guards (v3.22.4, open question #21 resolved), `.zscripts/*` never pushed; pushes use a curated temp-index + exact-delta check with allowlists | `rebuild-zips.sh:28-33`; curated-push scripts (`scripts/push_*.sh`); `data-privacy-and-compliance.md` §6 |
+| PKCS#12 key material | In-memory only — never persisted, never logged; identity list shows CN/issuer/validity only | `DscModal.tsx`; `sign/pkcs12.ts`; invariants #20 |
 
 ## 8. Vulnerability management policy
 

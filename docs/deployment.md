@@ -1,22 +1,23 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code, Config
 ---
 
 # Deployment — PdfEditor
 
-`[FACT]` Deployment is a script-driven Cloudflare Pages deploy of a static export. There is no observed external CI runner executing deploys in this workspace (`.github/workflows/ci.yml` exists as a defined workflow — tech-debt #8 "resolved" claims it activates "when the full source tree (incl. lockfile) lands on GitHub", `docs/tech-debt.md:9`); `[UNKNOWN]` whether it runs on the remote repository. Logged in `open-questions.md`.
+`[FACT]` Deployment is a script-driven Cloudflare Pages deploy of a static export. CI (`.github/workflows/ci.yml`) is live on the remote and green (open-questions #13 RESOLVED 2026-12-07, Task 73) but does NOT deploy. The real publish remains blocked on `CLOUDFLARE_API_TOKEN` in the working environment; the interim production path is the local production-serve method (v3.22.2).
 
 ## 1. Environments
 
 | Environment | Target | Build mode | CSP delivery |
 |---|---|---|---|
-| Local dev | `localhost:3000` (+ platform preview gateway via `Caddyfile`) | `next dev` (standalone path) | nonce per-request, dev relaxations (`proxy.ts:61-66`) |
+| Local dev | `localhost:3000` (+ platform preview gateway via `Caddyfile`) | `next dev` (standalone path) | nonce-free relaxations (`proxy.ts:78-91` — Task 69 amendment; no per-request pairing to break) |
+| Local production-serve (v3.22.2) | `localhost:3000` served from `out/` | `npm run build:static` → `out/` + `node scripts/serve_static.mjs` | hash-based `out/_headers`, parsed with mtime re-read (`serve_static.mjs:64-71`) — byte-identical headers to what Cloudflare Pages serves from the same file |
 | Production | `https://pdfeditor.pages.dev` (Cloudflare Pages, project `pdfeditor`, production branch `main`; `deploy_cloudflare.sh:17-18,45`) | `BUILD_TARGET=static next build` → `out/` | hash-based `out/_headers` (`gen_cloudflare_headers.mjs`) |
 | Prod-mode local smoke | `npm run start` (bun standalone server) | `next build` (standalone) | nonce (same as dev policy minus relaxations) |
 
-Promotion rules: none formal — single production environment; "promote" = run the deploy script. `[INFERRED]` from the absence of staging config.
+Promotion rules: none formal — single production environment; "promote" = run the deploy script. `[INFERRED]` from the absence of staging config. Since v3.22.2 the working preview URL serves the production export on :3000 (the pre-3.22.2 Lighthouse findings about HMR/no-store were dev-server artifacts — audit the production serve, in incognito, for genuine signals).
 
 ## 2. Build pipeline (static)
 
@@ -28,6 +29,19 @@ Promotion rules: none formal — single production environment; "promote" = run 
 4. Verify: `node scripts/verify_csp_headers.mjs` cross-checks every inline script ↔ hash both directions (`verify_csp_headers.mjs:71-83`); the deploy script re-runs it as a pre-deploy gate (`deploy_cloudflare.sh:26-27`).
 
 `[FACT]` IaC: none. The only infrastructure declaration is `out/_headers` (edge headers) — everything else is Pages defaults.
+
+## 2b. Local production-serve (the deploy-method stand-in)
+
+```bash
+npm run build:static                 # out/ + out/_headers (CSP generated + self-checked)
+node scripts/serve_static.mjs        # serves out/ on :3000 — Cloudflare-parity headers
+```
+
+`[FACT]` (`serve_static.mjs`, 186 lines): clean-URL resolution, traversal guard (`:125`), immutable `/_next/static/*` (`:120`), HTML `no-cache` (`:121`), security headers from `out/_headers` — the SAME file wrangler serves, so CSP hash sets are byte-identical to the real deploy. It re-reads `_headers` whenever its mtime changes (`:64-71`): a rebuild never requires a server restart, and serving new HTML under a stale hash set (silent React #608 hydration death) cannot recur. The environment wraps it in a supervisor (`.zscripts/prod.sh` — environment-local, never pushed).
+
+## 2c. GitHub delivery (source recovery path)
+
+`[FACT]` The remote (`Charteredprofessionals/mylocalpdf.com`, private) receives curated pushes only: a temp `GIT_INDEX_FILE` seeded from the fetched remote tree, an explicit ADD/REMOVE allowlist, an exact-delta check, then `git commit-tree` + fast-forward push. The PAT is read ONLY from `GH_PUSH_TOKEN` (never stored in files, never echoed). Delivery-clipboard and environment-local paths are never-push classes (`release-process.md` §3). Delivery zips on the remote are the sanitized rebuild (v3.22.4).
 
 ## 3. Deploy procedure
 

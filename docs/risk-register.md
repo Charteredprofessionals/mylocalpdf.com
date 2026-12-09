@@ -1,6 +1,6 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code
 ---
 
@@ -21,10 +21,11 @@ System risk table. Likelihood/impact are engineering judgments derived from code
 | R9 | Dependency CVE in one of 13 runtime packages | Medium | Medium | no audit/scan tooling in repo (`docs/dependencies.md` §5 `[UNKNOWN]`) | ADR-0001 freeze (no new deps); must-not-bump list; manual upgrade battery | [UNKNOWN] |
 | R10 | Dual pdf-lib forks diverge in behavior | Low | Medium | ADR-0002; two crypto/rewrite paths | fork isolation invariant (single import site); byte-level verify harness `audit-verify-encrypted-export.mjs` | [UNKNOWN] |
 | R11 | Git history instability (workspace snapshot rewrites) | Medium (sandbox-specific) | Low | local history carries UUID snapshot commits; remote pushes via curated tree | curated push pattern with exact-delta sanity check; baseline refs for E2E comparisons | [UNKNOWN] |
-| R12 | `package.json` version drift (3.1.0 vs v3.19.0) confuses tooling/humans | High | Low | `package.json:3` vs `docs/CHANGELOG.md:5` | CHANGELOG/README are declared authority; fix is trivial | [UNKNOWN] |
+| R12 | `package.json` version drift (3.1.0 vs v3.22.4) confuses tooling/humans | High | Low | `package.json:3` vs `docs/CHANGELOG.md:5` | CHANGELOG/README are declared authority; fix is trivial | [UNKNOWN] |
 | R13 | No automated browser-E2E in CI (agent-browser needs a display) | Medium | Medium | `.github/workflows/ci.yml` covers tsc/lint/assets/CSP/build only (`docs/tech-debt.md:9`) | local battery discipline (19/19 before release); coverage gaps listed in `testing.md` | [UNKNOWN] |
 | R14 | Vendor lock-in: Cloudflare `_headers` + wrangler deploy conventions | Low | Low | `gen_cloudflare_headers.mjs` output format; `deploy_cloudflare.sh` | headers generator is plain JS (portable); no IaC lock-in beyond `_headers` | [UNKNOWN] |
 | R15 | Sandbox/environment recycles clear `out/` + running processes | High (environmental) | Low | build artifact regenerable | documented rebuild-before-deploy discipline | [UNKNOWN] |
+| R16 | Delivery-clipboard artifacts (user documents) re-enter the tree or the delivery zips | Medium (pattern recurred 3×) | High (privacy) | three vitae-pattern leaks closed: `public/vitae.pdf` (v3.20.2), zip `upload/` carrier + `public/qa-mca1/qa-pmj` (v3.22.4) | never-track policy (AGENTS.md) + `rebuild-zips.sh` exclusion + build-FAILING privacy guards (`rebuild-zips.sh:28-33`) + curated-push allowlists + standing MD5-sweep rule for new `public/` fixtures | [UNKNOWN] |
 
 ## Single points of failure (SPOF)
 

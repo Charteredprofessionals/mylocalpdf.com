@@ -1,6 +1,6 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code, Human
 ---
 
@@ -14,13 +14,13 @@ source-of-truth: Code, Human
 |---|---|---|
 | Performance | Sequential per-page OCR remains the unbenchmarked scaling limit (tech-debt #15 remainder) | `testing.md:49-50`; `tech-debt.md` |
 | Performance | True byte-streaming export output requires replacing pdf-lib's writer (documented limitation) | `invariants-and-gotchas` Task 65 note #74 |
-| Test coverage | Automate: protect/password flow, merge/split modals, signature modal, form fields, links, image stamping, themes, recents, prod-mode CSP smoke | `testing.md:47` |
+| Test coverage | Automate: protect/password flow, merge/split modals, form fields, links, image stamping, themes, recents, prod-mode CSP smoke. (DSC signing got node+browser coverage in v3.21.0–v3.22.0; draw/type/upload SignatureModal remains manual) | `testing.md` §Coverage gaps |
 | Accessibility | Full screen-reader walkthrough (NVDA/VoiceOver) over the canvas editing flow | `testing.md:48` |
 | Platform | Safari/Firefox validation; browser floor decision (open-questions #4) | `open-questions.md` |
 | Product | Non-English OCR bundled vs opt-in policy at scale (open-questions #5) | `open-questions.md` |
-| Hygiene | `package.json` version sync to CHANGELOG authority (3.1.0 → v3.19.0); lockfile workspace-name mismatch | `tech-debt.md`; `release-process.md` §1 |
+| Hygiene | `package.json` version sync to CHANGELOG authority (3.1.0 → v3.22.4); lockfile workspace-name mismatch | `tech-debt.md`; `release-process.md` §1 |
 | Privacy | Replace placeholder privacy contact (`privacy@example.com`) | `privacy/page.tsx:109-110` |
-| Release hygiene | Confirm `.github/workflows/ci.yml` actually runs on the remote; wrangler version pin | `tech-debt.md:9`; `deployment.md` `[UNKNOWN]` |
+| Hygiene | e2e_task66_quicktools expects a 12-card grid; the DSC card made it 13 (v3.21.0) — update the suite's count assertion before the next battery run | `testing.md` FR-018 note; `WelcomeScreen.tsx:132-199` |
 
 ## Parked / superseded (do NOT treat as planned)
 

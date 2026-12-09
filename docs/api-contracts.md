@@ -1,6 +1,6 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code
 ---
 
@@ -20,7 +20,8 @@ source-of-truth: Code
 | `/_next/static/*` | immutable cache (`gen_cloudflare_headers.mjs:174-175`) | app runtime |
 | `/pdfjs/*`, `/ocr/*`, `/fonts/*` | vendored runtime assets (sha256 manifest `docs/asset-integrity.json`) | pdf.js, Tesseract, font embedding |
 | `/workers/*.worker.js` | generated worker artifacts | `exportOpsClient.ts:24`, `imageOpsClient.ts` |
-| `out/_headers` | CSP + security headers per route | Cloudflare Pages edge |
+| `/favicon.ico`, `/icon.png` | app icons via the App Router metadata-file convention (`src/app/`) — auto-injected `<link rel="icon">` tags (v3.22.1) | browsers |
+| `out/_headers` | CSP + security headers per route | Cloudflare Pages edge; also parsed (with mtime re-read) by `scripts/serve_static.mjs` for the local production-serve path |
 
 Error format: n/a server-side. `[FACT]` Engine errors carry codes from `ERROR_CODES` (`src/engine/errors.ts:4-17`): `PDF_LOAD_FAILED … STORAGE_FAILED, MERGE_FAILED, SPLIT_FAILED, INVALID_RANGE, UNKNOWN` + `DECOMPRESSION_LIMIT_EXCEEDED` (`limits.ts:31-40`) + `ExportWorkerTimeoutError` (`exportOpsClient.ts:72-79`).
 
@@ -72,3 +73,4 @@ Error format: n/a server-side. `[FACT]` Engine errors carry codes from `ERROR_CO
 | `exportWorker.ts` → artifact | source of truth is the TS file; artifact regenerated via `bun scripts/gen_export_worker.ts`; drift check fails verify | `gen_export_worker.ts:22-33`; `verify.sh:48-50` |
 | `getExportedStateBytes` gate | every derived-format export MUST start from exported bytes; fail-closed, no raw/live fallback | `exportActions.ts:313-370` |
 | `commit()` | one commit = one undo step; never mutate `annotations`/`pages` outside it | `storeCore.ts:300-315` |
+| `src/engine/sign/*` | pure-TS DSC crypto seam (ADR-0011): `pkcs12/ciphers/cert/asn1/cms/rsa/incremental` are pdf-lib-free; only `pdfsign.ts` touches pdf-lib (ByteRange + widget embedding); no DOM/network — signing runs synchronously on the main thread, NOT via the export worker | `src/engine/sign/*`; consumed by `DscModal.tsx` |

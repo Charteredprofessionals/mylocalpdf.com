@@ -1,6 +1,6 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code
 ---
 
@@ -16,7 +16,7 @@ source-of-truth: Code
 | Console | browser devtools | React errors, uncaught exceptions, worker `onerror` | manual |
 | `dev.log` | repo root (dev only) | `next dev` stdout/stderr (tee'd, `package.json:7`) | manual |
 
-`[FACT]` Load-bearing audit row names (grep targets, not prose): `export-pipeline` (streaming stats), `export-worker-failed` (honest sync-fallback marker), `persist-failed`, `sanitize-catalog`, `textedit-excise` / `textedit-excise-failed`, `encrypt`, `ocr-prefetch … engine warmed`, `crash`. Worker ops drain their rows into success/error frames with a monotonic sequence window (E-02, `exportWorker.ts:105-127`).
+`[FACT]` Load-bearing audit row names (grep targets, not prose): `export-pipeline` (streaming stats), `export-worker-failed` (honest sync-fallback marker), `persist-failed`, `sanitize-catalog`, `textedit-excise` / `textedit-excise-failed`, `encrypt`, `dsc-identity-loaded` / `dsc-sign` / `dsc-sign-failed` (DSC signing, `DscModal.tsx:188,350,355`), `ocr-prefetch … engine warmed`, `crash`. Worker ops drain their rows into success/error frames with a monotonic sequence window (E-02, `exportWorker.ts:105-127`).
 
 ## 2. Metrics / tracing / dashboards
 

@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Fact-check [FACT] citations in the doc-program docs against the current tree.
+Each entry: (relpath, line_start, line_end, regex, description).
+A citation PASSES if ANY line in [start, end] matches the regex.
+"""
+from pathlib import Path
+import re, sys
+
+ROOT = Path("/home/z/my-project")
+cache = {}
+
+def lines(rel):
+    if rel not in cache:
+        cache[rel] = (ROOT / rel).read_text(errors="replace").splitlines()
+    return cache[rel]
+
+CHECKS = [
+    # --- redact.ts (invariants 17, troubleshooting, change-impact) ---
+    ("src/engine/redact.ts", 1027, 1040, r"st\.tlm = mul|T\*", "R-01 T* advance"),
+    ("src/engine/redact.ts", 1143, 1153, r"mul\(", "R-02 form CTM compose"),
+    ("src/engine/redact.ts", 1238, 1260, r"replaceStream|Length", "replaceStream dict preservation"),
+    ("src/engine/redact.ts", 1475, 1486, r"pendingWrites|await", "awaited pendingWrites"),
+    ("src/engine/redact.ts", 837, 845, r"Tw|Tc|aw", "quote op order"),
+    ("src/engine/redact.ts", 1350, 1356, r"applyTrueRedaction", "applyTrueRedaction"),
+    # --- export gate ---
+    ("src/components/pdfedit/exportActions.ts", 313, 324, r"getExportedStateBytes|NEVER fall back", "gate"),
+    ("src/components/pdfedit/exportActions.ts", 355, 371, r"getExportedStateBytes", "gate end"),
+    # --- state core ---
+    ("src/state/storeCore.ts", 48, 52, r"pdfedito-session|PERSIST_NAME", "persist name"),
+    ("src/state/storeCore.ts", 90, 110, r"persist-failed|one-time|latch", "persist latch"),
+    ("src/state/storeCore.ts", 300, 316, r"commit|history", "commit()"),
+    ("src/state/storeCore.ts", 240, 248, r"migrate|trust boundary", "migrate boundary"),
+    ("src/state/storeCore.ts", 27, 28, r"structured|clone", "structured clone"),
+    ("src/state/storeCore.ts", 207, 226, r"hydrateMerge|NaN|zoom", "hydrateMerge"),
+    ("src/state/storeCore.ts", 53, 78, r"partialize", "partializeState"),
+    # --- renderer ---
+    ("src/engine/pdfRenderer.ts", 34, 38, r"MAX_PAGES|2000", "MAX_PAGES 2000"),
+    ("src/engine/pdfRenderer.ts", 19, 19, r"pdf\.worker", "worker path"),
+    ("src/engine/pdfRenderer.ts", 128, 139, r"docEpoch|zoom|dpr|rotation", "raster cache key"),
+    # --- limits / protect ---
+    ("src/engine/limits.ts", 21, 25, r"512|UNCOMPRESSED", "512 MB ceiling"),
+    ("src/engine/limits.ts", 95, 100, r"bomb|never", "bomb is a bomb"),
+    ("src/engine/protect.ts", 12, 14, r"@cantoo", "fork import"),
+    ("src/engine/protect.ts", 78, 82, r"isPdfEncrypted", "isPdfEncrypted"),
+    # --- ocr ---
+    ("src/engine/ocrLangs.ts", 29, 33, r"BUNDLED_OCR_LANGS|eng", "bundled langs"),
+    ("src/engine/ocrLangs.ts", 44, 48, r"cdn\.jsdelivr|jsdelivr", "jsDelivr opt-in"),
+    ("src/engine/ocrRecognize.ts", 95, 99, r"workerPath|corePath|langPath", "ocr asset paths"),
+    ("src/engine/ocrRecognize.ts", 174, 182, r"tesseract|createWorker", "tesseract import"),
+    ("src/engine/ocrRecognize.ts", 240, 244, r"watchdog|120|300", "boot watchdog"),
+    ("src/engine/ocrRecognize.ts", 251, 268, r"60|deadline|race", "60s deadline"),
+    ("src/engine/ocrPrefetch.ts", 10, 26, r"nothing implicit|never|bundled", "prefetch consent"),
+    ("src/engine/ocrLayer.ts", 120, 124, r"fetch|fonts|DejaVu", "ocrLayer font fetch"),
+    # --- history / gc / worker ---
+    ("src/engine/historyManager.ts", 78, 82, r"MAX_MASS|64", "64 MB history"),
+    ("src/engine/reachabilityGc.ts", 96, 99, r"[Ee]ncrypted|trustworthy", "encrypted GC skip"),
+    ("src/engine/reachabilityGc.ts", 193, 210, r"audit|refus|degrad", "GC degrade"),
+    ("src/engine/reachabilityGc.ts", 231, 289, r"scrubMergedBaseCatalog|OpenAction|/AA", "merge scrub"),
+    ("src/engine/exportOpsClient.ts", 146, 163, r"latch|disabled|synchronous fallback", "worker latch"),
+    ("src/engine/exportOpsClient.ts", 100, 117, r"audit|drains|replay", "audit sequence frames"),
+    ("src/engine/exportWorker.ts", 103, 129, r"sequence|audit|frame", "worker audit frames"),
+    ("src/engine/exportOps.ts", 2, 10, r"IDENTICAL|sync", "identical sync fallback"),
+    ("src/engine/exportOps.ts", 164, 170, r"structured clone|DOUBLE|transfer", "transfer not clone"),
+    ("src/engine/exportOps.ts", 54, 146, r"pendingBurn|finishExportWithBurn|attachment", "burn finisher"),
+    # --- state misc ---
+    ("src/state/store.ts", 315, 321, r"pendingModal", "pendingModal consumption"),
+    ("src/state/store.ts", 329, 333, r"commit|history", "store.ts commit cite (ctx)"),
+    ("src/state/store.ts", 188, 192, r"setTool", "setTool"),
+    ("src/state/store.ts", 248, 253, r"select\(id", "select"),
+    ("src/state/appState.ts", 109, 116, r"deliberately NOT persisted|pendingModal", "pendingModal not persisted"),
+    ("src/state/appState.ts", 242, 246, r"flattenAnnotations|true", "flatten default"),
+    ("src/state/appState.ts", 162, 166, r"passwordGate", "passwordGate"),
+    ("src/state/types.ts", 6, 12, r"display|top-left|72", "display space"),
+    ("src/state/types.ts", 12, 19, r"pageIndex|originalIndex|rotation", "page fields"),
+    ("src/state/types.ts", 27, 31, r"ToolType", "ToolType union"),
+    # --- proxy / config ---
+    ("src/proxy.ts", 76, 93, r"unsafe-inline|unsafe-eval|nonce", "dev CSP branch"),
+    ("src/proxy.ts", 30, 34, r"connect-src|'self'", "connect-src self"),
+    ("next.config.ts", 30, 34, r"allowedDevOrigins|space-z\.ai", "dev origins"),
+    ("next.config.ts", 52, 56, r"ignoreBuildErrors", "ignoreBuildErrors"),
+    ("next.config.ts", 54, 58, r"reactStrictMode", "strict mode"),
+    ("next.config.ts", 8, 25, r"BUILD_TARGET|isStaticExport|output", "output mode"),
+    # --- audit / errorboundary ---
+    ("src/engine/audit.ts", 1, 7, r"Local-only|never transmitted|MAX_ENTRIES|250", "audit ring"),
+    ("src/engine/audit.ts", 21, 25, r"logAction", "logAction"),
+    ("src/engine/audit.ts", 33, 39, r"logCrash", "logCrash"),
+    ("src/engine/audit.ts", 76, 82, r"exportLogsJson", "exportLogsJson"),
+    ("src/components/pdfedit/ErrorBoundary.tsx", 25, 33, r"logCrash|render-boundary", "boundary crash"),
+    ("src/components/pdfedit/ErrorBoundary.tsx", 36, 95, r"Try again|reload", "boundary fallback"),
+    # --- scripts ---
+    ("scripts/verify_csp_headers.mjs", 69, 85, r"sha256|hash", "csp verify"),
+    ("scripts/gen_cloudflare_headers.mjs", 53, 61, r"script-src is closed|external", "closed script-src"),
+    ("scripts/gen_cloudflare_headers.mjs", 64, 70, r"sha256", "hash gen"),
+    ("scripts/gen_cloudflare_headers.mjs", 113, 132, r"script-src|default-src|connect-src", "directives"),
+    ("scripts/gen_cloudflare_headers.mjs", 139, 147, r"nosniff|X-Frame|Permissions", "global headers"),
+    ("scripts/gen_cloudflare_headers.mjs", 172, 177, r"immutable|31536000", "immutable static"),
+    ("scripts/deploy_cloudflare.sh", 15, 27, r"CLOUDFLARE_API_TOKEN|507f7708", "deploy token gate"),
+    ("scripts/rebuild-zips.sh", 1, 40, r"qa-\*|upload|privacy|guard", "zip privacy guards"),
+    ("scripts/e2e_flatten_save.sh", 1, 5, r"link|interactive|flatten", "flatten contract"),
+    ("scripts/e2e_task65_stream_office.sh", 48, 65, r"/tmp/task65-baseline|worktree", "worktree rule"),
+    ("scripts/build-cloudflare.sh", 40, 47, r"BUILD_TARGET=static|next build|gen_cloudflare", "static build steps"),
+    ("package.json", 5, 7, r"Offline-first|offline", "offline-first tagline"),
+    ("package.json", 18, 22, r"16\.5\.0|\"next\"", "next version"),
+    ("src/engine/pdfExporter.ts", 878, 895, r"copyPages|batch|sourceParses", "streaming batched copies"),
+    ("src/engine/pdfExporter.ts", 1200, 1265, r"reachability|gc|sanitize", "GC call sites"),
+    ("src/engine/pdfExporter.ts", 1219, 1275, r"mergePdfBytes|extractPagesBytes", "merge/extract sites"),
+    ("src/engine/pdfExporter.ts", 70, 74, r"fetch|fonts|ttf", "font fetch"),
+    ("src/engine/pdfExporter.ts", 790, 816, r"burn|textedit", "burn path"),
+    ("src/components/pdfedit/WelcomeScreen.tsx", 97, 118, r"onPickFile|hero|Open", "hero buttons"),
+    ("src/components/pdfedit/WelcomeScreen.tsx", 118, 194, r"card|quick|pickFor", "quick tools"),
+    ("src/components/pdfedit/debugHook.ts", 17, 21, r"NODE_ENV|dev", "debug hook dev gate"),
+    ("src/components/pdfedit/exportActions.ts", 276, 308, r"rebuildDecrypted|encrypted", "unlock rebuild"),
+    ("src/state/normalize.ts", 188, 196, r"isSafeLinkUrl|SEC-B5", "link revalidate"),
+    ("src/engine/sanitize.ts", 28, 49, r"image/png|25|MB", "image caps"),
+    ("src/engine/convert.ts", 224, 228, r"MAX_TEXT_ROUTE|20", "text route cap"),
+    ("src/engine/attachments.ts", 71, 77, r"100|cap|MB", "attachment cap"),
+    ("src/engine/attachments.ts", 399, 403, r"hasDigitalSignatures", "sig detect"),
+    ("src/engine/convert.ts", 610, 615, r"convertFileToPdfBytes", "convert entry"),
+    ("src/components/pdfedit/Modals.tsx", 4, 7, r"dynamic", "modal dynamic import"),
+    ("src/components/pdfedit/PdfEditorApp.tsx", 58, 68, r"lazy|first-load|engine chain", "first-load isolation"),
+    ("src/components/pdfedit/PdfEditorApp.tsx", 93, 97, r"NODE_ENV", "app dev gate"),
+    ("src/state/actions/pageActions.ts", 218, 258, r"clamp|currentPageIndex|undo", "page clamp"),
+    ("src/state/actions/documentActions.ts", 66, 75, r"passwordGate", "enc gate"),
+    ("src/state/actions/documentActions.ts", 214, 230, r"kept|toast|clear", "encrypted session kept"),
+    # --- second sweep: remaining cites in docs being refreshed ---
+    ("src/engine/pdfRenderer.ts", 50, 56, r"cMapUrl|standardFontDataUrl|getDocument", "pdfjs doc options"),
+    ("src/engine/pdfRenderer.ts", 39, 43, r"loadDocument|getDocument", "loadDocument"),
+    ("src/engine/pdfRenderer.ts", 114, 134, r"8192|32|96", "canvas/memory caps"),
+    ("src/state/store.ts", 200, 206, r"clamp|zoom|Math", "zoom clamp"),
+    ("src/state/store.ts", 265, 322, r"loadDocument|openBytes", "loadDocument/openBytes"),
+    ("src/state/store.ts", 348, 362, r"Object\.assign", "facade composition"),
+    ("src/state/store.ts", 43, 45, r"commit", "commit destructure"),
+    ("src/state/store.ts", 111, 116, r"import\(|storage", "lazy storage import"),
+    ("src/state/store.ts", 302, 306, r"import\(|storage", "lazy storage import 2"),
+    ("src/state/appState.ts", 31, 59, r"ModalId", "ModalId union"),
+    ("src/state/appState.ts", 89, 100, r"fileName|fileBytes|pages", "document slice"),
+    ("src/state/appState.ts", 100, 120, r"activeSection|modal|toast", "workflow slice"),
+    ("src/state/appState.ts", 120, 145, r"annotationsByPage|defaults|watermark|flatten", "slices"),
+    ("src/state/appState.ts", 150, 174, r"attachments|recents|recovery|passwordGate", "slices 2"),
+    ("src/engine/historyManager.ts", 314, 340, r"undo|redo", "undo/redo"),
+    ("src/engine/historyManager.ts", 7, 16, r"adaptive|structuredClone", "adaptive clone"),
+    ("src/state/actions/pageActions.ts", 54, 70, r"rotate|delete|insert", "page ops"),
+    ("src/state/actions/pageActions.ts", 310, 315, r"crop", "crop action"),
+    ("src/state/actions/pageActions.ts", 418, 424, r"clearRecent|recents", "clearRecent"),
+    ("src/state/actions/documentActions.ts", 38, 60, r"openFile|convert", "open path"),
+    ("src/state/actions/documentActions.ts", 86, 93, r"openFileThen|pendingModal", "openFileThen"),
+    ("src/state/actions/documentActions.ts", 167, 195, r"restoreSession|normalize", "restore path"),
+    ("src/state/actions/documentActions.ts", 224, 228, r"clear", "hard failure clear"),
+    ("src/state/actions/documentActions.ts", 169, 175, r"image.*cache|invalidate", "image cache invalidation"),
+    ("src/state/actions/documentActions.ts", 230, 238, r"collapse|autosave", "autosave collapse"),
+    ("src/state/actions/documentActions.ts", 115, 119, r"createBlank", "createBlank"),
+    ("src/state/normalize.ts", 25, 31, r"num|finite", "num repair"),
+    ("src/state/normalize.ts", 136, 146, r"draw|style|registry", "draw enum"),
+    ("src/state/normalize.ts", 86, 92, r"non-array|\[\]", "annotations normalize"),
+    ("src/engine/errors.ts", 2, 18, r"ERROR_CODES|PdfEditError", "error codes"),
+    ("src/engine/errors.ts", 31, 39, r"wrapError", "wrapError"),
+    ("src/components/pdfedit/Modals.tsx", 27, 32, r"switch|modal", "modal switch"),
+    ("src/components/pdfedit/Modals.tsx", 83, 92, r"exhaustive|never|assert", "exhaustiveness"),
+    ("src/components/pdfedit/PdfEditorApp.tsx", 400, 500, r"ActivityRail|Viewport|StatusBar|Modals", "mount chain"),
+    ("src/components/pdfedit/PdfEditorApp.tsx", 25, 31, r"PropertiesPanel|dynamic", "props panel lazy"),
+    ("src/components/pdfedit/PdfEditorApp.tsx", 163, 182, r"keydown|Escape|shortcut", "shortcuts"),
+    ("src/components/pdfedit/PdfEditorApp.tsx", 283, 290, r"reduced-motion|matchMedia|keydown", "a11y"),
+    ("src/components/pdfedit/PdfEditorApp.tsx", 285, 295, r"autosave|setInterval|1500", "autosave effect"),
+    ("src/components/pdfedit/PdfEditorApp.tsx", 518, 528, r"RecoveryBanner|restore", "recovery banner"),
+    ("src/components/pdfedit/WelcomeScreen.tsx", 3, 12, r"NO-REPEAT|repeats", "no-repeats comment"),
+    ("src/components/pdfedit/WelcomeScreen.tsx", 241, 245, r"cannot reopen|path", "recents names only"),
+    ("src/components/pdfedit/WelcomeScreen.tsx", 54, 61, r"pickFor", "pickFor"),
+    ("src/components/pdfedit/WelcomeScreen.tsx", 213, 217, r"openFileThen", "openFileThen wiring"),
+    ("src/components/pdfedit/WelcomeScreen.tsx", 256, 260, r"AdsBanner", "ads surface"),
+    ("src/components/pdfedit/ScannedNotice.tsx", 13, 17, r"dismissed|localStorage", "dismiss key"),
+    ("src/components/pdfedit/ScannedNotice.tsx", 74, 81, r"Advanced OCR|handoff", "ocr handoff"),
+    ("src/components/pdfedit/modals/AdvancedModals.tsx", 46, 52, r"ranges|split", "split modes"),
+    ("src/components/pdfedit/modals/AdvancedModals.tsx", 224, 243, r"extreme|balanced|quality|preset", "compress presets"),
+    ("src/components/pdfedit/modals/AdvancedModals.tsx", 300, 315, r"encrypted|carve", "enc compress carve"),
+    ("src/components/pdfedit/modals/AdvancedModals.tsx", 460, 477, r"owner|permission|password", "protect perms"),
+    ("src/components/pdfedit/modals/AdvancedModals.tsx", 505, 530, r"encryptPdfBytes|protect", "protect submit"),
+    ("src/components/pdfedit/modals/ProtectModals.tsx", 94, 98, r"bates", "bates config"),
+    ("src/components/pdfedit/modals/ProtectModals.tsx", 556, 567, r"searchable|download", "searchable download"),
+    ("src/components/pdfedit/toolbar/ExportToolbar.tsx", 29, 38, r"flattenForms|flattenAnnotations", "flatten toggles"),
+    ("src/app/privacy/page.tsx", 17, 26, r"never uploaded|no server", "privacy claim"),
+    ("src/app/privacy/page.tsx", 48, 75, r"landing|welcome|help", "ads surface"),
+    ("src/app/privacy/page.tsx", 78, 82, r"analytics|telemetry", "no analytics"),
+    ("src/app/privacy/page.tsx", 107, 112, r"privacy@|example", "contact placeholder"),
+    ("src/app/layout.tsx", 8, 16, r"BUILD_TARGET|SITE_URL|metadata", "layout env"),
+    ("src/app/sitemap.ts", 6, 21, r"SITE_URL|force-static|url", "sitemap"),
+    ("next.config.ts", 10, 22, r"nosniff|X-Frame|Permissions", "server headers"),
+    ("next.config.ts", 43, 48, r"lucide|optimizePackageImports", "icon tree-shake"),
+    ("next.config.ts", 59, 74, r"headers\(\)|async headers", "headers spread"),
+    ("src/components/pdfedit/debugHook.ts", 60, 70, r"btoa|base64", "debug b64"),
+    ("src/engine/ocrRecognize.ts", 199, 210, r"errorHandler|UPSTREAM|workaround", "upstream workaround 1"),
+    ("src/engine/ocrRecognize.ts", 244, 252, r"UPSTREAM|workaround|cachePath", "upstream workaround 2"),
+    ("src/engine/ocrRecognize.ts", 165, 170, r"getOcrWorker|singleton", "ocr singleton"),
+    ("src/engine/ocrRecognize.ts", 211, 220, r"unhandled|catch", "cached promise"),
+    ("src/engine/ocrRecognize.ts", 283, 301, r"terminate|busy|defer", "terminate deferral"),
+    ("src/engine/ocrRecognize.ts", 354, 358, r"performPageOcr|export", "performPageOcr"),
+    ("src/engine/ocrLayer.ts", 1, 8, r"render mode 3|invisible|3", "ocr layer mode"),
+    ("src/engine/ocrLayer.ts", 63, 67, r"buildSearchableOcrPdf", "searchable builder"),
+    ("src/engine/ocrPrefetch.ts", 39, 50, r"noteOcrWorkerTerminated|warmed", "warm set"),
+    ("src/engine/ocrPrefetch.ts", 75, 80, r"scheduleOcrPrefetch|idle", "prefetch schedule"),
+    ("src/engine/ocrPrefetch.ts", 113, 121, r"logAction", "prefetch audit"),
+    ("src/engine/imageOpsClient.ts", 48, 55, r"latch|disabled", "imageops latch"),
+    ("src/engine/imageOpsClient.ts", 69, 79, r"reject|error", "imageops reject"),
+    ("src/engine/imageOpsClient.ts", 127, 149, r"timeout|30000|20000", "imageops timeouts"),
+    ("src/engine/imageOpsClient.ts", 78, 97, r"disable|fatal", "imageops disable"),
+    ("src/engine/exportOpsClient.ts", 47, 61, r"ExportOpName|export\|merge", "op name union"),
+    ("src/engine/exportOpsClient.ts", 70, 81, r"ExportWorkerTimeoutError", "timeout error"),
+    ("src/engine/exportOpsClient.ts", 174, 195, r"serialized|settle", "serialized chain"),
+    ("src/engine/exportOps.ts", 99, 104, r"import\('pdf-lib'\)|lazy", "lazy pdf-lib"),
+    ("src/engine/exportOps.ts", 155, 160, r"exportModifiedPdf|worker", "export op entry"),
+    ("src/engine/rasterize.ts", 100, 106, r"rasterize|preset|dpi", "rasterize presets"),
+    ("src/engine/rasterize.ts", 206, 210, r"finishExportWithBurn", "burn finisher"),
+    ("src/engine/rasterize.ts", 253, 257, r"reachability|gc", "rasterize gc"),
+    ("src/engine/protect.ts", 42, 58, r"accessibility|permissions|extract", "protect defaults"),
+    ("src/engine/protect.ts", 56, 72, r"encryptDocumentStrings", "string encryption"),
+    ("src/engine/protect.ts", 92, 98, r"encryptionKey", "in-memory key"),
+    ("src/engine/redact.ts", 1, 8, r"REMOVES|glyph", "redact header"),
+    ("src/engine/redact.ts", 652, 687, r"kill|mul|box", "kill boxes"),
+    ("src/engine/pdfExporter.ts", 11, 24, r"pdf-lib|fontkit", "exporter imports"),
+    ("src/engine/pdfExporter.ts", 869, 876, r"exportModifiedPdfCore", "core entry"),
+    ("src/engine/pdfExporter.ts", 73, 77, r"\.set\(", "Map set site (ttf cache)"),
+    ("src/engine/attachments.ts", 554, 558, r"applyAttachmentsToDoc", "attachment apply"),
+    ("src/engine/convert.ts", 430, 436, r"JSZip|jszip", "convert zip"),
+    ("src/components/pdfedit/exportActions.ts", 94, 98, r"JSZip|jszip", "exportActions zip"),
+    ("src/components/pdfedit/exportActions.ts", 150, 250, r"docx|epub|images|extract", "export action surface"),
+    ("src/components/pdfedit/exportActions.ts", 578, 603, r"preflight|PdfA", "preflight action"),
+    ("src/engine/office/preflight.ts", 19, 23, r"runPdfAPreflight", "preflight entry"),
+    ("src/engine/office/pdfToDocx.ts", 254, 258, r"export|function", "pdfToDocx entry"),
+    ("src/engine/office/pdfToEpub.ts", 226, 230, r"export|function", "pdfToEpub entry"),
+    ("src/engine/office/docxToPdf.ts", 1, 8, r"layout|OOXML", "docxToPdf header"),
+    ("src/engine/convert.ts", 10, 15, r"never faked|tif|heic", "no fake formats"),
+    ("src/engine/convert.ts", 76, 80, r"Safari|mobile", "safari comment"),
+    ("src/engine/ink.ts", 18, 22, r"perfect-freehand|perfectFreehand", "ink import"),
+    ("src/engine/storage.ts", 7, 15, r"pdfedito|workingState", "legacy stores"),
+    ("src/engine/storage.ts", 36, 40, r"saveSession|loadSession", "session fns"),
+    ("src/engine/storage.ts", 63, 67, r"loadSession|clear", "clearSession area"),
+    ("src/engine/storage.ts", 81, 85, r"clearSession", "clearSession"),
+    ("src/engine/storage.ts", 226, 235, r"filenamePattern|isValidFilenamePattern", "filename pattern"),
+    ("src/engine/storage.ts", 201, 237, r"prefs|validate|burnDpi", "prefs validation"),
+    ("src/engine/storage.ts", 10, 16, r"pdfedito_recent|pdfedito_theme|pdfedito_prefs", "ls keys"),
+    ("src/state/types.ts", 40, 142, r"interface.*Annotation|AnnotationBase", "annotation types"),
+    ("src/state/types.ts", 70, 80, r"WorkflowSection", "workflow section"),
+    ("src/state/types.ts", 286, 290, r"TextEditAnnotation", "textedit annotation"),
+    ("src/state/types.ts", 373, 447, r"FONT_FAMILY|FONT_GROUPS", "font tables"),
+    ("src/engine/imageReplace.ts", 257, 262, r"replace|export", "imageReplace entry"),
+    ("src/engine/imageReplace.ts", 412, 416, r"replace|export", "imageReplace entry2"),
+    ("src/engine/imageReplaceShared.ts", 1, 24, r"pdf-lib|seam", "shared seam"),
+    ("src/engine/exportSanitize.ts", 12, 25, r"/AA|/A|URI", "sanitize actions"),
+    ("src/engine/exportSanitize.ts", 53, 110, r"RichMedia|subtype|strip", "media subtypes"),
+    ("src/engine/flatten.ts", 181, 186, r"flattenSourceAnnotations", "flatten entry"),
+    ("src/engine/sign/pdfsign.ts", 1, 12, r"ByteRange|sign", "sign header"),
+    ("src/engine/sign/incremental.ts", 1, 12, r"incremental|/Prev", "incremental header"),
+    ("src/engine/sign/pkcs12.ts", 1, 12, r"PKCS#12|p12", "pkcs12 header"),
+    ("src/components/pdfedit/modals/DscModal.tsx", 1, 10, r"signature|DSC|p12", "dsc modal header"),
+    ("src/components/pdfedit/toolbar/ProtectToolbar.tsx", 36, 40, r"dsc", "dsc button"),
+]
+
+fails = []
+total = 0
+for rel, a, b, pattern, desc in CHECKS:
+    total += 1
+    ls = lines(rel)
+    lo, hi = max(1, a), min(b, len(ls))
+    seg = ls[lo-1:hi]
+    ok = any(re.search(pattern, ln) for ln in seg)
+    if not ok:
+        # find the nearest line that does match, to suggest the drift
+        near = [i+1 for i, ln in enumerate(ls) if re.search(pattern, ln)]
+        near_s = ",".join(map(str, near[:6])) or "no match anywhere"
+        fails.append(f"DRIFT {rel}:{a}-{b} [{desc}] — expected /{pattern}/; matches at: {near_s}")
+        print(f"  FAIL {rel}:{a}-{b} {desc}  -> near: {near_s}")
+    else:
+        print(f"  ok   {rel}:{a}-{b} {desc}")
+
+print(f"\n{total - len(fails)}/{total} PASS")
+if fails:
+    print("DRIFTED CITATIONS:")
+    for f in fails:
+        print("  -", f)
+    sys.exit(1)
+print("ALL CITATIONS VERIFIED")

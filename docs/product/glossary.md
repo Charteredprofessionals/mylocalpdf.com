@@ -1,6 +1,6 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code
 ---
 
@@ -11,7 +11,7 @@ Ubiquitous language → exact code identifiers. `[FACT]` unless tagged.
 | Term | Meaning | Code identifier |
 |---|---|---|
 | Hero | The Welcome-screen dropzone action group (Open / Create Blank / Image → PDF); owns those actions exclusively (no-repeats policy) | `.welcome-dropzone` buttons, `WelcomeScreen.tsx:94-118`; policy comment `:5-8` |
-| Quick Tools | The 12-card welcome grid; every card is a real button mapping to a distinct modal | `.welcome-cards.quick-tools`, `WelcomeScreen.tsx:120-192` |
+| Quick Tools | The 13-card welcome grid (12 + the DSC card, Task 74); every card is a real button mapping to a distinct modal | `.welcome-cards.quick-tools`, `WelcomeScreen.tsx:132-199` |
 | Document-bound quick tool | A card that opens a picker, loads the file, then auto-opens its modal | `openFileThen` (`documentActions.ts:88-91`) + `pendingModal` (`appState.ts:111-114`) |
 | Editor section | One of View / Edit / Annotate / Protect / Organize / Export toolbar contexts | `WorkflowSection` union (`types.ts:71-78`); `ActivityRail.tsx:11-19` |
 | Burn (Edit Text burn) | Rasterizing pages that carry Edit-Text edits so original glyphs become pixels | `origin: 'textedit'` tag → `burnTextEditedPages`; `rasterize.finishExportWithBurn` (`rasterize.ts:208`) |
@@ -35,4 +35,8 @@ Ubiquitous language → exact code identifiers. `[FACT]` unless tagged.
 | Metric-clone fonts | 18 bundled TTFs matching commercial font metrics | `public/fonts/`; ADR-0005 |
 | Vendored assets | Self-hosted pdfjs/ocr/fonts runtime assets (sha256-manifested) | `public/{pdfjs,ocr,fonts}`; `docs/asset-integrity.json` |
 | Worker latch | Permanent per-session disable of a worker after fatal/timeout | `exportOpsClient.ts:148-161` |
-| No-repeats policy | Exactly one visible entry point per action across hero/grid/toolbars | `WelcomeScreen.tsx:5-8`; Task 66 dedup |
+| No-repeats policy | Exactly one visible entry point per action across hero/grid/toolbars | `WelcomeScreen.tsx:5-9`; Task 66 dedup |
+| DSC signing | Client-side digital signing with a Digital Signature Certificate (.p12/.pfx): PKCS#12 identity → CMS `adbe.pkcs7.detached` SHA-256 → ByteRange embedding; rewrite mode or true incremental revisions (Acrobat parity) | `src/engine/sign/pdfsign.ts`; `DscModal.tsx`; ADR-0011; audit rows `dsc-sign`/`dsc-sign-failed` |
+| Incremental revision | Signing appends new objects + a partial xref + trailer `/Prev`-chained to the previous xref — original bytes untouched, earlier signatures stay valid | `sign/incremental.ts`; invariants #20 |
+| ByteRange | The `/ByteRange` array in a signature dictionary delimiting the signed byte spans; the gap holds the zero-filled hex `/Contents` patched in place after save | `sign/pdfsign.ts`; `test_sign_pdf.mjs` (pdfsig-verified) |
+| Page spec | The typed page-selection syntax (order-preserving): `a-b`, open-ended `3-`, reversed `5-1`, last `#`, arithmetic step `1,3...`, `0` = blank page | `parsePageSpec` (`pageSpec.ts:75`); `applyPageSelection` (`:162`); Task 72 (online2pdf parity) |

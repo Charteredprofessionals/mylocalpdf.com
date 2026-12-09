@@ -1,6 +1,6 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code
 ---
 
@@ -47,7 +47,7 @@ flowchart LR
 | Path | Responsibility | Depends on | Depended on by |
 |---|---|---|---|
 | `src/state/types.ts` | All data types: `ToolType`, annotation interfaces, `PageInfo`, font tables, themes | — | store, engine, components |
-| `src/state/appState.ts` | State shape + `initialState` + `ModalId` union (21 ids, `appState.ts:33-57`) + defaults | types | storeCore |
+| `src/state/appState.ts` | State shape + `initialState` + `ModalId` union (22 ids incl. `dsc`, `appState.ts:33-58`) + defaults | types | storeCore |
 | `src/state/normalize.ts` | Trust-boundary migration/repair of restored numerics + annotations | types | storeCore, documentActions |
 | `src/state/storeCore.ts` | zustand vanilla store + persist middleware (IDB `pdfedito-session`, 350 ms debounce, pagehide flush) + `commit()` history push | appState, normalize, historyManager, idb-keyval | actions/*, store |
 | `src/state/actions/documentActions.ts` | open/convert/unlock/blank/restoreSession/autosave/`openFileThen` (pendingModal) | storeCore, convert, pdfRenderer, storage | store facade |
@@ -61,17 +61,17 @@ flowchart LR
 | Path | Responsibility | Depends on | Depended on by |
 |---|---|---|---|
 | `PdfEditorApp.tsx` | Shell: sections, file inputs, autosave wiring, shortcuts, debug-hook install, RecoveryBanner | store, Viewport, ThumbnailSidebar, PropertiesPanel (dynamic), StatusBar, Modals, ActivityRail | `src/app/page.tsx` |
-| `Viewport.tsx` + `canvas/*` | Scroll/zoom container; per-page `PageCanvas` composite; tool hooks (`useTextTools`, `useShapeTools`, `useInkTools`, `useManipulate`, `useCropTool`, `usePageRender`) | store, geometry, textEdit, pdfRenderer | PdfEditorApp |
+| `Viewport.tsx` + `canvas/*` | Scroll/zoom container; per-page `PageCanvas` composite; `ContinuousScroller` (sidecar/chevron/keyboard page selection in continuous mode — jump guard + IO root + scrollend, CHANGELOG 3.22.3); tool hooks (`useTextTools`, `useShapeTools`, `useInkTools`, `useManipulate`, `useCropTool`, `usePageRender`) | store, geometry, textEdit, pdfRenderer | PdfEditorApp |
 | `toolbar/*.tsx` | View/Edit/Organize/Annotate/Protect/Export toolbars (split per section, tech-debt #4) + `InkToolbar.tsx` floating | store, exportActions | PdfEditorApp |
 | `ThumbnailSidebar.tsx` | Page cards, drag-reorder, per-page ops | store, pdfRenderer | PdfEditorApp |
 | `PropertiesPanel.tsx` + `properties/*` | Selected-annotation properties (lazy: "engine chain loads only when the properties drawer is first shown", `PdfEditorApp.tsx:27-28`) | store, types | PdfEditorApp |
-| `Modals.tsx` + `modals/*` | 21-id modal switch; every modal is `next/dynamic`; exhaustiveness guard is a compile error (`Modals.tsx:85-90`) | store, engine modules, exportActions | PdfEditorApp |
+| `Modals.tsx` + `modals/*` | 22-id modal switch; every modal is `next/dynamic`; exhaustiveness guard is a compile error (`Modals.tsx:85-90`) | store, engine modules, exportActions | PdfEditorApp |
 | `exportActions.ts` | All export/conversion actions; **owns the fail-closed `getExportedStateBytes` gate** (`exportActions.ts:324-357`) | exportOps, pdfExporter, office/*, ocrLayer, convert | toolbars, modals, debugHook |
 | `debugHook.ts` | `window.__pdfedit` contract (18-member, verify.sh-pinned); dev-only install (`debugHook.ts:19`) | store, exportActions | E2E scripts ONLY |
 | `ErrorBoundary.tsx` | Per-area React boundaries; app-level "reload only" fallback | audit | PdfEditorApp wrappers |
 | `AdsBanner.tsx` | Single env-gated ad surface (Welcome only) | env vars | WelcomeScreen |
 | `ScannedNotice.tsx` | Scanned-doc notice + Advanced OCR handoff | store, localStorage `pdfedit.scanNotice.dismissed` | PdfEditorApp, AdvancedModals |
-| `WelcomeScreen.tsx` | Hero (Open/Create Blank/Image→PDF) + 12 Quick Tools cards with no-repeats policy (`WelcomeScreen.tsx:5-8,120-192`) | store, AdsBanner | PdfEditorApp |
+| `WelcomeScreen.tsx` | Hero (Open/Create Blank/Image→PDF) + 13 Quick Tools cards (incl. the DSC card, Task 74) with no-repeats policy (`WelcomeScreen.tsx:5-9,132-199`) | store, AdsBanner | PdfEditorApp |
 
 ### Engine layer (`src/engine/`)
 
@@ -98,6 +98,8 @@ flowchart LR
 | `convert.ts` / `convertRoute.ts` | Open-time conversion to PDF (images/text/office routing); 20 MB text gate (`:226`) | jszip, docx model, limits | documentActions |
 | `attachments.ts` | Embedded files (100 MB cap) + digital-signature detection (`hasDigitalSignatures` `:401`) | pdf-lib | attachmentActions, pdfExporter |
 | `protect.ts` | AES-256 via `@cantoo/pdf-lib`, single import site (`:13,34`) | @cantoo/pdf-lib | AdvancedModals |
+| `sign/*` (8 files) | DSC digital signing, ZERO new dependencies (ADR-0011): `pkcs12.ts` (RFC 7292 parse, PBE ciphers, MAC), `ciphers.ts` (DES/3DES/RC2/RC4, PBES2), `cert.ts` (X.509 minimal reader), `asn1.ts` (DER), `cms.ts` (RFC 5652 SignedData), `rsa.ts` (BigInt PKCS#1 v1.5 + CRT), `incremental.ts` (revision append + `/Prev` xref chain), `pdfsign.ts` (ByteRange embedding + widget/stamp on pdf-lib) | pdf-lib (pdfsign only) | DscModal, ProtectToolbar, welcome DSC card |
+| `pageSpec.ts` | Order-preserving page-selection parser (`parsePageSpec :75`: ranges, open-ended, reversed, `#`, arithmetic steps, `0` = blank) + `applyPageSelection` (`:162`, blank materialization) — online2pdf parity (Task 72) | — | AdvancedModals (compress/split/extract), pdfExporter |
 | `audit.ts` | 250-entry in-memory ring logger + drain (`drainLogsSince` `:63`) | — | everywhere, worker, debugHook |
 | `errors.ts` | `PdfEditError` + 12 `ERROR_CODES` + `wrapError` | — | engine modules |
 | `ocrEngine.ts` / `ocrRecognize.ts` / `ocrLayer.ts` / `ocrPrefetch.ts` / `ocrLangs.ts` | OCR stack: preprocess, Tesseract singleton w/ watchdog (`ocrRecognize.ts:227-246`), invisible text layer, idle warm-up, language registry | tesseract.js, imageOpsCore, idb-keyval | modals, ScannedNotice, PdfEditorApp |

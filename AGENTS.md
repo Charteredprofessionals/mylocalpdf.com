@@ -1,14 +1,14 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code, Config
 ---
 
 # AGENTS.md — PdfEditor
 
-> Last verified: 2026-12-05 · Commit: `acb5a36d41a1cf2a11de4afb13db61a6f10455a6` · Source of Truth: Code + Config. Full doc index: [docs/README.md](docs/README.md).
+> Last verified: 2026-12-09 · Commit: `e0abbb1bef4e485ba194a56ab9380cf9b69c1f57` · Source of Truth: Code + Config. Full doc index: [docs/README.md](docs/README.md).
 
-**App**: 100% client-side PDF editor v3.19.0 (Next.js 16.5.0 App Router, React 19, TypeScript). One page (`src/app/page.tsx`) renders one component (`src/components/pdfedit/PdfEditorApp.tsx`); static content routes `/help`, `/about`, `/privacy` (SeoShell) + `sitemap.ts`/`robots.ts` serve SEO/AdSense review. Rendering: pdf.js 6 (npm `pdfjs-dist`, assets self-hosted under `public/pdfjs/`). Export: `pdf-lib` rewrites bytes; `@cantoo/pdf-lib` fork only for AES encryption (`src/engine/protect.ts`); `@pdf-lib/fontkit` embeds subset TTFs. OCR: `tesseract.js` 7, fully self-hosted (`public/ocr/`, offline). Conversions (PDF↔DOCX/EPUB, PDF/A preflight): pure TS in `src/engine/office/`. Export ops run worker-first with an identical synchronous fallback (`src/engine/exportOps.ts`). **No backend, no DB, no network calls with document data at runtime.**
+**App**: 100% client-side PDF editor v3.22.4 (Next.js 16.5.0 App Router, React 19, TypeScript). One page (`src/app/page.tsx`) renders one component (`src/components/pdfedit/PdfEditorApp.tsx`); static content routes `/help`, `/about`, `/privacy` (SeoShell) + `sitemap.ts`/`robots.ts` serve SEO/AdSense review. Rendering: pdf.js 6 (npm `pdfjs-dist`, assets self-hosted under `public/pdfjs/`). Export: `pdf-lib` rewrites bytes; `@cantoo/pdf-lib` fork only for AES encryption (`src/engine/protect.ts`); `@pdf-lib/fontkit` embeds subset TTFs. DSC digital signing: hand-rolled pure TS in `src/engine/sign/` (PKCS#12/CMS/RSA — zero new dependencies, ADR-0011). OCR: `tesseract.js` 7, fully self-hosted (`public/ocr/`, offline). Conversions (PDF↔DOCX/EPUB, PDF/A preflight): pure TS in `src/engine/office/`. Export ops run worker-first with an identical synchronous fallback (`src/engine/exportOps.ts`). **No backend, no DB, no network calls with document data at runtime.**
 
 ## Top docs — read this when…
 
@@ -38,11 +38,14 @@ Full categorized index (Architecture, Ops, Security, Product): **[docs/README.md
 9. **Self-hosted assets are contractual** (219 sha256-manifested files): `/pdfjs/`, `/ocr/`, `/fonts/`, plus generated `/workers/` artifacts — NEVER hand-edit the worker artifacts (drift-checked by verify.sh); restore missing assets with `scripts/restore-vendored-assets.sh`. CDN fallbacks must never be re-enabled (CSP has no external hosts).
 10. **Derived-format exports must start from the EXPORTED state** — any new export surface (office/OCR/text/images/compress) goes through `getExportedStateBytes` (`exportActions.ts:313-370`), fail-closed, never raw/live bytes. Every final save runs reachability GC (`reachabilityGc.ts`).
 11. **Run E2E before declaring done** (`docs/testing.md`); agent-browser sessions must be `close`d — leaked browser processes have crashed the sandbox (spawn EAGAIN).
+12. **No new dependencies — including crypto/signing libraries** (ADR-0001, ADR-0011): DSC signing is the in-house pure-TS stack in `src/engine/sign/`; "simplifying" it into an npm signing package requires revising BOTH ADRs and re-running the pdfsig/NSS harnesses.
+13. **Never push delivery-clipboard or environment-local paths** (`upload/`, `download/` screenshots, `references/docs_extracted/`, `scripts/.msg_*`, `.zscripts/`, `public/qa-*`): curated-push allowlists only; PAT exclusively via the `GH_PUSH_TOKEN` env var; delivery zips must come from `rebuild-zips.sh` whose privacy guards fail on `upload/`/`public/qa-*` content (three vitae-pattern leaks closed — see risk-register R16).
 
 ## Commands
 
 ```bash
 npm run dev            # or: bun run dev → http://localhost:3000 (port fixed in package.json)
+node scripts/serve_static.mjs   # serve the PRODUCTION out/ on :3000 (Cloudflare-parity headers; build first)
 npx tsc --noEmit       # type gate (0 errors required)
 npm run lint           # eslint (must be clean)
 npm run build          # next build (standalone) — run before release
@@ -50,7 +53,7 @@ npm run build:static   # Cloudflare Pages export → out/ (+ generated _headers 
 node scripts/verify_csp_headers.mjs   # inline-script hash cross-check (also runs pre-deploy)
 bash scripts/verify.sh --quick         # one-shot gate: tsc+eslint+debug-hook+assets+worker drift
 bash scripts/run_regression_battery.sh # 19-suite regression battery (expect 19/19)
-bash scripts/rebuild-zips.sh           # regenerate download/pdf-editor-{source,workspace}.zip
+bash scripts/rebuild-zips.sh           # regenerate download/pdf-editor-{source,workspace}.zip (privacy-guarded)
 ```
 
 There is no migrate/test-runner: no DB, tests are shell-driven E2E (`docs/testing.md`). `platform-tests/` holds platform runtime scripts, **not** app tests. Deploy: `docs/deployment.md` (Cloudflare Pages, token via env).

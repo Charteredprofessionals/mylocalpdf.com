@@ -1,6 +1,6 @@
 ---
-last-verified: 2026-12-05
-commit-sha: acb5a36d41a1cf2a11de4afb13db61a6f10455a6
+last-verified: 2026-12-09
+commit-sha: e0abbb1bef4e485ba194a56ab9380cf9b69c1f57
 source-of-truth: Code, Config
 ---
 
@@ -31,6 +31,9 @@ bash scripts/verify.sh --quick            # tsc + eslint + debug-hook contract +
 
 # 4. Run the app
 npm run dev                               # http://localhost:3000 (port fixed; dev.log tee'd)
+
+# 4b. Or serve the PRODUCTION build (matches what Cloudflare will serve)
+npm run build:static && node scripts/serve_static.mjs   # :3000, _headers parity, mtime self-heal
 ```
 
 `[FACT]` `npm run dev` = `next dev -p 3000 2>&1 | tee dev.log` (`package.json:7`). If port 3000 is busy, stop the stale server — do not drift ports (`docs/config-and-env.md`).
@@ -46,6 +49,7 @@ npm run dev                               # http://localhost:3000 (port fixed; d
 | `public/synthetic-scan.pdf` | scanned-document notice path, A1 of `e2e_task12_scanned.sh` (replaces the real `vitae.pdf` document, purged for privacy — Task 73b) |
 | `public/att-fixture.pdf`, `public/sig-fixture.pdf` | attachments + digital-signature gate (`e2e_task56/57`) |
 | `public/fixtures/deskew-scan.pdf` | deskew positional arbiter (`e2e_task63_deskew.sh`) |
+| `public/qa-*` (qa-dsc-form.pdf, *.p12 keystores, etc.) | LOCAL-ONLY QA fixtures — NEVER-tracked class (the v3.22.4 audit found two of them byte-identical to real uploads; zips now exclude the class). Synthetic fixtures (`qa-dsc-*`) are safe; anything derived from `upload/` must be swept (MD5) before shipping |
 | generated: `bun scripts/make_stream_fixture.mjs 60` (105 MB), `make-large-fixture.mjs` (150-page), `make_image_heavy_fixture.mjs` | perf gates (gitignored, regenerable) |
 | `upload/*.pdf` | NOT fixtures — user uploads, never referenced by suites |
 
@@ -61,3 +65,4 @@ Session seeding: E2E prefs MUST go through `store.setPrefs` — raw `localStorag
 | Worker ops fall back to sync in E2E | `public/workers/*.js` missing (not restored) or drifted | Regenerate via `bun scripts/gen_export_worker.ts` / `gen_imageops_worker.ts` |
 | OCR suites fail on language fetch | Offline sandbox + non-bundled language requested | Suites use bundled `eng` for core paths; keep the nothing-implicit boundary (`ocrPrefetch.ts:11-24`) |
 | `bun build` missing | Bun not installed | Install bun or run npm equivalents where supported (worker generation requires bun) |
+| Serving a fresh `out/` kills hydration (React #608) | Only on a server older than v3.22.3 that parsed `_headers` once | `serve_static.mjs` re-reads `_headers` on mtime change (`:64-71`); restart the stale server |
