@@ -31,5 +31,5 @@ The 2026-12-05 program verified 41 docs against v3.19.0. Tasks 69–79 (v3.19.1�
 
 1. `e2e_task66_quicktools.sh` still asserts a 12-card grid — the DSC card (v3.21.0) made it 13; the suite needs its count assertion updated before the next battery run (logged as a roadmap hygiene item; docs-only change here, no suite touched).
 2. `docs/testing.md` `testing.md:47/48` self-cites were renumbered implicitly by edits; the coverage-gap rows now self-reference by section, not stale line numbers.
-3. The GitHub push of this docs delta is **blocked on a fresh PAT** (stored token rejected 2026-12-09, same failure class as the Task 69 note). The curated-push script `.zscripts/curated_push_v3_22_5.sh` is staged; nothing was pushed.
+3. The GitHub push of this docs delta LANDED same-session as `91cec998f60b3883c8f1096f6324accbc521e0a3` (first attempt hit a transient PAT rejection, the immediate retry succeeded; verified by ls-remote SHA match + fresh-fetch tree equality). Correction notes (CHANGELOG/worklog/report push-status wording) ride a small follow-up curated push.
 4. Business/product `[UNKNOWN]`s remain as registered in `open-questions.md` (per the standing instruction to log rather than invent).
