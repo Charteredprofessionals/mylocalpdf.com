@@ -29,6 +29,7 @@ import { ErrorBoundary } from './ErrorBoundary';
 const PropertiesPanel = dynamic(() => import('./PropertiesPanel').then((m) => ({ default: m.PropertiesPanel })));
 import { StatusBar, Toast } from './StatusBar';
 import { Modals } from './Modals';
+import { SearchBar } from './SearchBar';
 import { logAction } from '@/engine/audit';
 import { getPdfJs } from '@/engine/pdfRenderer';
 import { isDocumentScanned } from '@/engine/textEdit';
@@ -179,6 +180,12 @@ export function PdfEditorApp() {
 
       if (e.key === 'Escape') {
         if (modal) return; // modal handles its own ESC
+        // task 83: an open find bar owns Escape first — close it without the
+        // deselect/blur side effects
+        if (store.getSnapshot().searchOpen) {
+          store.closeSearch();
+          return;
+        }
         // Bug-Hunt B9 — blur first: properties-panel textareas commit history
         // on blur; deselecting without blurring skipped the commit and the
         // typed text silently became non-undoable.
@@ -201,6 +208,16 @@ export function PdfEditorApp() {
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault();
         savePdf();
+        return;
+      }
+      // task 83 — Ctrl+F: open (or refocus) the find bar. Sits above the
+      // typing guard like Ctrl+O/S: the browser's native find must never
+      // fire (its highlights would desync from the editor's own), and find
+      // works while the user is in a text field.
+      if (mod && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        store.openSearch();
+        document.querySelector<HTMLInputElement>('.search-input')?.focus();
         return;
       }
       // Bug-Hunt B2 — the typing guard MUST sit above the destructive mod
@@ -488,6 +505,7 @@ export function PdfEditorApp() {
             </div>
 
             <StatusBar />
+            <SearchBar />
           </>
         )}
       </div>

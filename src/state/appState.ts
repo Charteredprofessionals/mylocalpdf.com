@@ -8,6 +8,7 @@ import type { PdfDocumentProxy } from '@/engine/pdfRenderer';
 import { loadPrefs, type EditorPrefs } from '@/engine/storage';
 import type { ImageReplacement } from '@/engine/imageReplace';
 import type { AttachmentRecord } from '@/engine/attachments';
+import type { SearchMatch, SearchRect, SearchStatus } from '@/engine/textSearch';
 import type {
   AnyAnnotation,
   BackgroundTask,
@@ -171,7 +172,24 @@ export interface AppState {
   // recents & recovery
   recentFiles: RecentFile[];
   recovery: { fileName: string; pageCount: number; updatedAt: number } | null;
+
+  // Ctrl+F search (task 83) — transient UI state, never persisted. Matches
+  // carry their own highlight rects (display space @scale 1, page rotation
+  // applied); searchRectsByPage is the per-page identity-stable slice so a
+  // keystroke re-renders only pages whose highlight set actually changed.
+  searchOpen: boolean;
+  searchQuery: string;
+  searchCaseSensitive: boolean;
+  searchStatus: SearchStatus;
+  searchMatches: SearchMatch[];
+  searchRectsByPage: Map<number, SearchRect[]>;
+  /** Global match index of the active (navigated-to) match; −1 when none. */
+  searchActiveMatch: number;
 }
+
+/** Identity-stable empties for the search slices (store reset paths). */
+export const EMPTY_SEARCH_MATCHES: SearchMatch[] = [];
+export const EMPTY_SEARCH_RECTS: Map<number, SearchRect[]> = new Map();
 
 export const initialState: AppState = {
   fileName: '',
@@ -256,6 +274,14 @@ export const initialState: AppState = {
   passwordGate: null,
 
   cropMarginsPreview: null,
+
+  searchOpen: false,
+  searchQuery: '',
+  searchCaseSensitive: false,
+  searchStatus: 'idle',
+  searchMatches: EMPTY_SEARCH_MATCHES,
+  searchRectsByPage: EMPTY_SEARCH_RECTS,
+  searchActiveMatch: -1,
 
   recentFiles: [],
   recovery: null,

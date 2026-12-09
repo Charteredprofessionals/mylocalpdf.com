@@ -55,6 +55,14 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
   const defaults = useAppSelector((s) => s.defaults);
   const propertiesOpen = useAppSelector((s) => s.propertiesOpen);
   const cropMarginsPreview = useAppSelector((s) => s.cropMarginsPreview);
+  // task 83: Ctrl+F highlights — per-page rect slice (identity-stable) + the
+  // active match's rects when it lives on THIS page. Both are display-space
+  // rects at scale 1 with the page rotation baked in; scaled by zoom here.
+  const searchRects = useAppSelector((s) => s.searchRectsByPage.get(sequenceIndex));
+  const searchActiveRects = useAppSelector((s) => {
+    const m = s.searchMatches[s.searchActiveMatch];
+    return m && m.seqIndex === sequenceIndex ? m.rects : null;
+  });
   // Task 26: embedded-image placements (hit-test target for Select) + replacements
   const fileBytes = useAppSelector((s) => s.fileBytes);
   const imageReplacements = useAppSelector((s) => s.imageReplacements);
@@ -383,6 +391,24 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
         {preview && preview.type !== 'draw' && preview.type !== 'eraser' && rectPreview(preview, zoom, defaults)}
       </div>
       {cropConfirm && cropConfirmBar(cropConfirm, sequenceIndex, () => crop.setCropConfirm(null))}
+      {searchRects && searchRects.length > 0 && (
+        <div className="search-layer" aria-hidden="true">
+          {searchRects.map((r, i) => (
+            <div
+              key={`sr-${i}`}
+              className="search-highlight"
+              style={{ left: r.x * zoom, top: r.y * zoom, width: r.w * zoom, height: r.h * zoom }}
+            />
+          ))}
+          {searchActiveRects?.map((r, i) => (
+            <div
+              key={`sa-${i}`}
+              className="search-highlight active"
+              style={{ left: r.x * zoom, top: r.y * zoom, width: r.w * zoom, height: r.h * zoom }}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 });

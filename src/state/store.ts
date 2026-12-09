@@ -27,6 +27,7 @@ import {
 } from '@/engine/storage';
 import { invalidateImageAnalysis } from '@/engine/imageReplaceShared';
 import { destroyPdfDoc, loadDocument, type PdfDocumentProxy } from '@/engine/pdfRenderer';
+import type { SearchMatch, SearchRect, SearchStatus } from '@/engine/textSearch';
 import type {
   ThemeName,
   ToolType,
@@ -35,7 +36,7 @@ import type {
   AnyAnnotation,
 } from './types';
 
-import { initialState, type AppState, type ModalId, type NewAnnotation, type ToolDefaults } from './appState';
+import { initialState, EMPTY_SEARCH_MATCHES, type AppState, type ModalId, type NewAnnotation, type ToolDefaults } from './appState';
 import { normalizeAnnotations } from './normalize';
 import {
   PERSIST_NAME,
@@ -109,6 +110,11 @@ async function rehydrateDocument(): Promise<void> {
       canUndo: false,
       canRedo: false,
       selectedAnnotationId: null,
+      searchOpen: false,
+      searchStatus: 'idle' as SearchStatus,
+      searchMatches: EMPTY_SEARCH_MATCHES,
+      searchRectsByPage: new Map<number, SearchRect[]>(),
+      searchActiveMatch: -1,
     });
     void import('@/engine/storage').then(({ clearSession }) => clearSession()); // legacy copy superseded
     toastNow('Previous session restored');
@@ -226,6 +232,47 @@ const base = {
     set({ currentPageIndex: Math.max(0, Math.min(getState().pages.length - 1, currentPageIndex)) });
   },
 
+  // ---- Ctrl+F search (task 83; transient UI state — never persisted) ----
+
+  openSearch() {
+    set({ searchOpen: true });
+  },
+
+  /** Closes the bar and clears matches/highlights; the query text is kept
+   *  (Chrome find-bar behavior — reopening restores the last needle). */
+  closeSearch() {
+    set({
+      searchOpen: false,
+      searchStatus: 'idle' as SearchStatus,
+      searchMatches: EMPTY_SEARCH_MATCHES,
+      searchRectsByPage: new Map<number, SearchRect[]>(),
+      searchActiveMatch: -1,
+    });
+  },
+
+  setSearchQuery(searchQuery: string) {
+    set({ searchQuery });
+  },
+
+  setSearchCase(searchCaseSensitive: boolean) {
+    set({ searchCaseSensitive });
+  },
+
+  /** Publishes a finished (or started) search pass and activates match 0. */
+  setSearchResults(matches: SearchMatch[], rectsByPage: Map<number, SearchRect[]>, status: SearchStatus) {
+    set({
+      searchMatches: matches,
+      searchRectsByPage: rectsByPage,
+      searchStatus: status,
+      searchActiveMatch: matches.length ? 0 : -1,
+    });
+  },
+
+  setActiveMatch(searchActiveMatch: number) {
+    set({ searchActiveMatch });
+  },
+
+
   toggleSidebar() {
     set({ sidebarOpen: !getState().sidebarOpen });
   },
@@ -301,6 +348,15 @@ const base = {
       signatureGateAck: false,
       recovery: null,
       passwordGate: null,
+      // task 83: search highlights belong to the previous document — the bar
+      // closes and the needle is dropped with it (no stale match navigation
+      // pointing into doc B's pages)
+      searchOpen: false,
+      searchQuery: '',
+      searchStatus: 'idle' as SearchStatus,
+      searchMatches: EMPTY_SEARCH_MATCHES,
+      searchRectsByPage: new Map<number, SearchRect[]>(),
+      searchActiveMatch: -1,
       recentFiles: (await import('@/engine/storage')).addRecentFile(fileName, size),
     });
     // Task 56: hydrate source attachments + signature scan off the open path

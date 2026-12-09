@@ -215,6 +215,133 @@ async function testQuoteAndKernOps() {
   check('kern: killed middle gone', !joined.includes('Sec') && !joined.includes('ret') && !joined.includes('ne '), joined);
 }
 
+// P0-1 regression (task 82): a TJ array with MORE than 11 inner tokens used
+// to bypass the rewrite entirely — the closing `]` decremented arrayDepth
+// before the buffer-eviction guard, so the splice kept only the last 12
+// operand tokens and evicted the opening `[`; the TJ handler then found no
+// `[` (openIdx = -1) and silently skipped the rewrite, shipping every glyph
+// under the opaque cover. Post-fix the closer stays inside the protected
+// window and the whole array participates in the kill.
+async function testLongKernedTjArray() {
+  console.log('\n== P0-1: long kerned TJ array (30 inner tokens) ==');
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([400, 300]);
+  page.drawText('x', { x: 10, y: 10, size: 8, font }); // creates Resources with the uniquified key
+  const bytes0 = await doc.save();
+  const { PDFArray, PDFRawStream, decodePDFRawStream } = await import('pdf-lib');
+  const loaded = await PDFDocument.load(bytes0);
+  const node = loaded.getPage(0).node;
+  const contents = node.Contents() as PDFArray;
+  const stream = loaded.context.lookup(contents.get(0)) as PDFRawStream;
+  const dec = decodePDFRawStream(stream).decode();
+  const original = new TextDecoder('latin1').decode(dec);
+  const keyMatch = original.match(/\/([A-Za-z0-9_.-]+)\s+\d+(?:\.\d+)?\s+Tf/);
+  const fontKey = keyMatch ? keyMatch[1] : font.name;
+  // 15 strings + 15 numbers = 30 inner tokens — well past the old 12-token
+  // eviction window; the secret sits EARLY in the array so the pre-fix window
+  // could not reach it even partially
+  const content = `BT /${fontKey} 14 Tf 1 0 0 1 40 200 Td [(T) 20 (O) 20 (P) 20 ( ) 20 (S) 20 (E) 20 (C) 20 (R) 20 (E) 20 (T) 20 ( ) 20 (D) 20 (A) 20 (T) 20 (A)] TJ 0 -30 Td (Last) Tj ET`;
+  const replaced = original.replace(/BT[\s\S]*?ET/, content);
+  const mutable = stream as unknown as { dict: unknown; contents: Uint8Array };
+  mutable.dict = loaded.context.obj({ Length: replaced.length });
+  mutable.contents = new Uint8Array([...replaced].map((c) => c.charCodeAt(0)));
+  const bytes = await loaded.save();
+  // baseline: the secret MUST be extractable before redaction (proves the
+  // spliced array is real and the rect below has something to kill)
+  const baseItems = await extractText(bytes);
+  const baseline = text(baseItems);
+  check('baseline contains SECRET (array present)', baseline.includes('SECRET'), baseline);
+  const doc2 = await PDFDocument.load(bytes);
+  // band covers the TJ line (baseline y=200, ascender ≈ 210, descender ≈ 196)
+  const rects: RedactRect[] = [{ x: 30, y: 192, w: 360, h: 26 }];
+  const stats = await applyTrueRedaction(doc2, new Map([[0, rects]]));
+  const out = await doc2.save({ useObjectStreams: false });
+  const items = await extractText(out);
+  const joined = text(items);
+  check('long TJ: SECRET gone (no bypass)', !joined.includes('SECRET'), joined);
+  check('long TJ: TOP gone', !joined.includes('TOP'), joined);
+  check('long TJ: DATA gone', !joined.includes('DATA'), joined);
+  check('long TJ: Last (after array) survives', joined.includes('Last'), joined);
+  check('long TJ: glyphsKilled >= 14', stats.glyphsKilled >= 14, String(stats.glyphsKilled));
+  check('long TJ: op fully killed exactly once', stats.opsFullyKilled === 1, String(stats.opsFullyKilled));
+}
+
+// P0-2 regression (task 82): form-execution limits used to be enforced with a
+// SILENT skip — once depth 8 / 256 executions were hit, further Form XObjects
+// were dropped without any of their glyphs being tested against the kill
+// boxes (fail-open while redaction rects are active). Post-fix a skipped
+// /Form with active rects raises RedactionAbortError, which survives the
+// nested Do-catch, lands in the page-level catch and aborts the export. A
+// rect-less run keeps the historical silent skip (nothing to leak).
+async function testFormLimitFailClosed() {
+  console.log('\n== P0-2: self-referential form — fail closed with rects, silent skip without ==');
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([300, 300]);
+  page.drawText('x', { x: 10, y: 10, size: 8, font }); // creates Contents + Resources
+  const bytes0 = await doc.save();
+  const { PDFArray, PDFDict, PDFName, PDFRawStream, PDFRef } = await import('pdf-lib');
+  const loaded = await PDFDocument.load(bytes0);
+  const node = loaded.getPage(0).node;
+  const contents = node.Contents() as PDFArray;
+  const stream = loaded.context.lookup(contents.get(0)) as PDFRawStream;
+  // self-referential Form XObject: /Fm0 Do inside its own stream, and itself
+  // listed in both the page's and the form's own Resources — execution walks
+  // depth 0..7, hits the MAX_FORM_DEPTH wall, and (pre-fix) silently stopped.
+  const formBytes = new Uint8Array([0x2f, 0x46, 0x6d, 0x30, 0x20, 0x44, 0x6f]); // "/Fm0 Do"
+  const formDict = loaded.context.obj({
+    Type: 'XObject',
+    Subtype: 'Form',
+    BBox: loaded.context.obj([0, 0, 200, 200]),
+    Resources: loaded.context.obj({}),
+  }) as PDFDict;
+  const formStream = PDFRawStream.of(formDict, formBytes);
+  const formRef = loaded.context.register(formStream);
+  const formRes = formDict.get(PDFName.of('Resources')) as PDFDict;
+  const formXobj = loaded.context.obj({}) as PDFDict;
+  formXobj.set(PDFName.of('Fm0'), formRef);
+  formRes.set(PDFName.of('XObject'), formXobj);
+  const resRaw = (node as unknown as { get(n: PDFName): unknown }).get(PDFName.of('Resources'));
+  const resDict = (resRaw instanceof PDFRef ? loaded.context.lookup(resRaw) : resRaw) as PDFDict;
+  let pageXobj = resDict.get(PDFName.of('XObject'));
+  if (!(pageXobj instanceof PDFDict)) {
+    pageXobj = loaded.context.obj({}) as PDFDict;
+    resDict.set(PDFName.of('XObject'), pageXobj);
+  }
+  pageXobj.set(PDFName.of('Fm0'), formRef);
+  // replace the page content with the single /Fm0 Do
+  const mutable = stream as unknown as { dict: unknown; contents: Uint8Array };
+  mutable.dict = loaded.context.obj({ Length: formBytes.length });
+  mutable.contents = formBytes;
+  const bytes = await loaded.save();
+
+  // (a) rects ACTIVE → must REJECT (fail closed), not silently skip
+  const doc2 = await PDFDocument.load(bytes);
+  let threw = false;
+  let message = '';
+  try {
+    await applyTrueRedaction(doc2, new Map([[0, [{ x: 0, y: 0, w: 300, h: 300 }]]]));
+  } catch (error) {
+    threw = true;
+    message = error instanceof Error ? error.message : String(error);
+  }
+  check('form-limit: rejects with rects active', threw, message || 'resolved without throwing');
+  check('form-limit: message names the exhausted limit', /form limits exhausted/.test(message), message);
+
+  // (b) rect-LESS run → historical silent skip is preserved (nothing to leak)
+  const doc3 = await PDFDocument.load(bytes);
+  let resolved = true;
+  try {
+    const stats = await applyTrueRedaction(doc3, new Map([[0, []]]));
+    check('form-limit rectless: page still processed', stats.pagesProcessed === 1, String(stats.pagesProcessed));
+  } catch (error) {
+    resolved = false;
+    check('form-limit rectless: no throw', false, error instanceof Error ? error.message : String(error));
+  }
+  check('form-limit rectless: resolves', resolved);
+}
+
 async function testNoRedactionNoop() {
   console.log('\n== no-op safety (no rects) ==');
   const { bytes } = await buildStd14();
@@ -233,6 +360,8 @@ async function main() {
   await testTrueTypeWithWidths();
   await testFieldRemoval();
   await testQuoteAndKernOps();
+  await testLongKernedTjArray();
+  await testFormLimitFailClosed();
   await testNoRedactionNoop();
   console.log(failures === 0 ? '\nALL HARNESS CHECKS PASS' : `\n${failures} CHECKS FAILED`);
   process.exit(failures === 0 ? 0 : 1);

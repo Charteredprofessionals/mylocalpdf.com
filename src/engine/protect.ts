@@ -76,15 +76,17 @@ export async function encryptPdfBytes(
   }
 }
 
-/** True when the source bytes are encrypted (standard security handler). */
+/** True when the source bytes are encrypted (standard security handler).
+ *  HIGH (task 82): parse failures now PROPAGATE — the old `catch { return false }`
+ *  treated an unreadable file as unencrypted (fail-open). Callers handle
+ *  rejections already: ProtectToolbar routes them to its "Could not check
+ *  encryption" toast; the compress path (AdvancedModals) falls back to
+ *  export-first, which fails loudly at assertNotEncrypted for truly-encrypted
+ *  inputs — never a silent wrong-output. */
 export async function isPdfEncrypted(sourceBytes: Uint8Array): Promise<boolean> {
-  try {
-    const { PDFDocument } = await import('@cantoo/pdf-lib');
-    const doc = await PDFDocument.load(sourceBytes.slice(), { ignoreEncryption: true });
-    return doc.isEncrypted;
-  } catch {
-    return false;
-  }
+  const { PDFDocument } = await import('@cantoo/pdf-lib');
+  const doc = await PDFDocument.load(sourceBytes.slice(), { ignoreEncryption: true });
+  return doc.isEncrypted;
 }
 
 /* ---------------- string encryption (Task 57 fork-gap fix) ---------------- */

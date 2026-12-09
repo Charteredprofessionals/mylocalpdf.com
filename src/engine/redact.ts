@@ -640,6 +640,18 @@ interface RunCtx {
 const MAX_FORM_DEPTH = 8;
 const MAX_FORM_EXECUTIONS = 256;
 
+/** P0-2 (task 82): thrown when redaction cannot proceed safely — the 60k
+ *  operand cap and the form-execution-limit guard raise this, and the Do-case
+ *  catch rethrows it (unlike ordinary per-form decode warnings) so it reaches
+ *  the page-level catch in applyTrueRedaction and aborts the export
+ *  fail-closed, instead of shipping glyphs the redactor never tested. */
+class RedactionAbortError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RedactionAbortError';
+  }
+}
+
 function killTest(rects: RedactRect[], x0: number, y0: number, x1: number, y1: number): boolean {
   for (const r of rects) if (rectsIntersect(r, x0, y0, x1, y1)) return true;
   return false;
@@ -893,16 +905,26 @@ export function executeStream(
   for (let ti = 0; ti < toks.length; ti++) {
     const tok = toks[ti];
     if (tok.t !== 'op') {
+      // P0-1 (task 82): the array-CLOSING token must stay inside the protected
+      // window too. arrayDepth is decremented below BEFORE the eviction guard
+      // runs, so at the outer `]` the splice kept only the last 12 operand
+      // tokens and evicted the opening `[` of any TJ array with more than 11
+      // inner tokens; the TJ handler then found no `[` (openIdx = -1) and
+      // silently skipped the rewrite — every glyph in the array survived under
+      // the opaque cover. Treat the closer as still-protected: the TJ scan
+      // needs it (lastIndexOf `]`) to locate the array span.
+      const closingArr = tok.t === 'arr' && !tok.open;
       if (tok.t === 'arr') {
         arrayDepth = Math.max(0, arrayDepth + (tok.open ? 1 : -1));
       }
       operands.push(tok);
-      if (arrayDepth > 0) {
-        // never drop tokens while an array is open — TJ arrays can be long and
-        // losing the open bracket would silently disable the rewrite — but a
-        // hostile never-closed array must fail closed, not exhaust memory
+      if (arrayDepth > 0 || closingArr) {
+        // never drop tokens while an array is open (or just closed — P0-1) —
+        // TJ arrays can be long and losing the open bracket would silently
+        // disable the rewrite — but a hostile never-closed array must fail
+        // closed, not exhaust memory
         if (operands.length > 60_000) {
-          throw new Error(
+          throw new RedactionAbortError(
             'redact: operand buffer exceeded 60k inside an open array — hostile/degenerate content stream, aborting fail-closed',
           );
         }
@@ -1163,11 +1185,38 @@ export function executeStream(
                   }
                 } catch (error) {
                   if (error instanceof DecompressionLimitError) throw error; // fail closed — the page-level catch records it
+                  // P0-2 (task 82): a RedactionAbortError raised INSIDE a child
+                  // form (its own Do limits exhausted, or its 60k operand cap)
+                  // must survive every nesting level — downgrading it to a
+                  // warning here would ship the child's untested glyphs.
+                  if (error instanceof RedactionAbortError) throw error; // fail closed — the page-level catch records it
                   stats.warnings.push(`form xobject "${name}" could not be processed`);
                 }
                 st.tm = savedTm;
                 st.tlm = savedTlm;
               }
+            }
+          }
+        } else if (name && rects.length > 0) {
+          // P0-2 (task 82): execution limits exhausted — a skipped Form
+          // XObject's glyphs are never tested against the kill boxes, so the
+          // old silent skip shipped text the viewer renders but the redactor
+          // never saw (leak). Fail closed the same way the 60k operand cap and
+          // the post-decode ceiling do: abort via the page-level catch. Only
+          // when redaction rects are active — rect-less runs keep the
+          // historical silent skip, and non-form targets (/Image, missing
+          // names) were never part of the rewrite contract.
+          const xo = dictGet(doc, resources, 'XObject');
+          if (xo instanceof PDFDict) {
+            const obj = lookupObj(doc, xo.get(PDFName.of(name)));
+            if (
+              obj instanceof PDFStream &&
+              obj.dict.get(PDFName.of('Subtype')) instanceof PDFName &&
+              (obj.dict.get(PDFName.of('Subtype')) as PDFName).asString() === '/Form'
+            ) {
+              throw new RedactionAbortError(
+                `redact: form XObject "${name}" not executed — form limits exhausted (depth ${depth}/${MAX_FORM_DEPTH}, executions ${formsExecuted}/${MAX_FORM_EXECUTIONS}) with redaction rects active — failing closed, aborting`,
+              );
             }
           }
         }

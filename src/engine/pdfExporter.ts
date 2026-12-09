@@ -1103,12 +1103,26 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
     doc.setProducer('PdfEditor');
     doc.setModificationDate(new Date());
 
-    // Flatten AcroForm widgets into page content (Sejda/Acrobat "Flatten")
+    // Flatten AcroForm widgets into page content (Sejda/Acrobat "Flatten").
+    // Redaction rects are collected FIRST (task 82 HIGH): under active
+    // true-redaction a failed flatten is fail-closed — the untouched widget
+    // text and original field values would sit in the page content the
+    // redactor is about to scan, and shipping them is a leak. Flatten-only
+    // exports keep the historical best-effort catch when there is nothing to
+    // leak (no redaction rects, or no AcroForm fields at all).
+    const redactRects = collectRedactRects(pages, annotations);
     if (input.flattenForms || input.flattenAnnotations) {
       try {
         form.flatten();
-      } catch {
-        // no fields / unsupported — best effort
+      } catch (error) {
+        let hasFields = false;
+        try {
+          hasFields = form.getFields().length > 0;
+        } catch {
+          hasFields = true; // undeterminable — assume the worst
+        }
+        if (redactRects.size > 0 && hasFields) throw error;
+        console.warn('pdfExporter: form.flatten() failed — continuing best-effort (no redaction rects or no fields)');
       }
     }
 
@@ -1117,7 +1131,6 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
     // text is caught too; the opaque cover is already drawn on top). Runs
     // fail-closed: a page that cannot be processed aborts the export instead
     // of silently leaving redacted text extractable.
-    const redactRects = collectRedactRects(pages, annotations);
     if (redactRects.size > 0) {
       const stats = await applyTrueRedaction(doc, redactRects);
       setLastRedactStats(stats);

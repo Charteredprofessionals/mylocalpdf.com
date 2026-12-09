@@ -696,6 +696,107 @@ button {
   text-align: center;
 }
 
+/* task 83 — editable direct page-number jump */
+.page-bar .page-input {
+  width: 4ch;
+  min-width: 4ch;
+  max-width: 7ch;
+  padding: 1px 4px;
+  font-size: 12px;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+}
+.page-bar .page-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+
+/* ---------- Ctrl+F find bar + highlight overlays (task 83) ---------- */
+.search-bar {
+  position: fixed;
+  top: 86px;
+  right: 18px;
+  z-index: 140; /* above sidebars (120/150 family), below modals (300) */
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow-2);
+}
+.search-input {
+  width: 240px;
+  padding: 5px 8px;
+  font-size: 13px;
+  font-family: inherit;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+}
+.search-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.search-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 4px;
+  background: var(--btn-bg);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.search-btn:hover:not(:disabled) {
+  background: var(--btn-hover);
+  color: var(--text);
+}
+.search-btn.on {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.search-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.search-count {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.search-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+.search-highlight {
+  position: absolute;
+  background: rgba(250, 204, 21, 0.32);
+  border-radius: 2px;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+}
+.search-highlight.active {
+  background: rgba(251, 146, 60, 0.4);
+  box-shadow: 0 0 0 2px rgba(234, 88, 12, 0.95);
+  border-radius: 3px;
+}
+
 .page-wrap {
   position: relative;
   margin: 18px 0;

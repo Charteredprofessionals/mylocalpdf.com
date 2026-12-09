@@ -195,7 +195,7 @@ export function renderAnnotation(ann: AnyAnnotation, idx: number, ctx: Annotatio
         if (ann.type === 'whiteout' && coverTool) store.select(ann.id); // open Properties (cover color) on demand
         if (ann.type === 'link') {
           const u = sanitizeLinkUrl(ann.url);
-          if (u) window.open(u, '_blank', 'noopener');
+          if (u) window.open(u, '_blank', 'noopener,noreferrer'); // noreferrer added (task 82 HIGH)
         }
         // U-03 — a form field has no URL: the Link modal used to open here,
         // its Save wrote a stray url prop and its Delete removed the FIELD.

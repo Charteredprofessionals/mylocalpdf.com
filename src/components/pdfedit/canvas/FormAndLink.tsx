@@ -15,7 +15,7 @@ export function linkView(ann: LinkAnnotation): ReactNode {
       className="ann-link"
       onDoubleClick={() => {
         const u = sanitizeLinkUrl(ann.url);
-        if (u) window.open(u, '_blank', 'noopener');
+        if (u) window.open(u, '_blank', 'noopener,noreferrer'); // noreferrer added (task 82 HIGH)
       }}
       title={`${ann.url} — double-click to open`}
     >

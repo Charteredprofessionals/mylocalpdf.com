@@ -2,7 +2,7 @@
 
 // Viewport — page bar + single/continuous page views. Spec: docs/ARCHITECTURE.md
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -17,6 +17,51 @@ import { store, useAppStore } from '@/state/store';
 import { PageCanvas } from './PageCanvas';
 import { ErrorBoundary } from './ErrorBoundary';
 
+/** Editable direct page-number jump (task 83): the indicator's page number is
+ *  a live input — type any page number, Enter jumps (store clamps into range),
+ *  Escape reverts. Digits-only, select-on-focus; the input target is excluded
+ *  from every global keyboard handler (typing guards + the arrow page-flip
+ *  below), so typing here never flips pages or triggers shortcuts. */
+function PageJumpInput({ current, total }: { current: number; total: number }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    setDraft(null);
+    const v = Number.parseInt(draft, 10);
+    if (Number.isFinite(v)) store.setCurrentPage(v - 1); // store clamps 0..total-1
+  };
+  return (
+    <>
+      <input
+        className="page-input"
+        value={draft ?? String(current)}
+        onChange={(e) => setDraft(e.target.value.replace(/\D/g, '').slice(0, 5))}
+        onFocus={(e) => {
+          setDraft(String(current));
+          // select() must wait a frame: focus paint order can reset selection
+          requestAnimationFrame(() => e.target.select());
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commit();
+            (e.target as HTMLInputElement).blur();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            setDraft(null);
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+        inputMode="numeric"
+        aria-label="Jump to page number"
+        title="Type a page number and press Enter"
+      />
+      {' '}of {total}
+    </>
+  );
+}
+
 function PageBar() {
   const { currentPageIndex, pages, zoom } = useAppStore();
   const page = pages[currentPageIndex];
@@ -26,7 +71,11 @@ function PageBar() {
         <ChevronLeft size={16} />
       </button>
       <span className="page-indicator">
-        Page {pages.length ? currentPageIndex + 1 : 0} of {pages.length}
+        {pages.length ? (
+          <PageJumpInput current={currentPageIndex + 1} total={pages.length} />
+        ) : (
+          'Page 0 of 0'
+        )}
       </span>
       <button className="tool-btn" onClick={() => store.setCurrentPage(currentPageIndex + 1)} disabled={currentPageIndex >= pages.length - 1} aria-label="Next page">
         <ChevronRight size={16} />
