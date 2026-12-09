@@ -1,4 +1,4 @@
-# PdfEditor v3.22.5
+# PdfEditor v3.22.6
 
 **Offline-first, 100% client-side PDF editor** — Sejda/Acrobat-grade editing that runs entirely in your browser. No uploads, no server processing, no telemetry: your documents never leave the tab.
 

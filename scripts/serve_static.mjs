@@ -11,7 +11,12 @@
  * Parity with the real Cloudflare Pages deploy:
  *   - security headers come from out/_headers (same file wrangler serves),
  *     parsed at startup — `/*` globals + per-path CSP (hash sets per doc);
- *   - cache rules: /_next/static/* immutable, HTML no-cache, assets 1 day.
+ *   - cache rules: /_next/static/* immutable, HTML no-cache, assets 1 day;
+ *   - transfer compression (v3.22.6): brotli > gzip when the client accepts,
+ *     lazily computed + cached per (file, mtime, size) — a compressed result
+ *     is served only when STRICTLY smaller than the raw bytes (identity
+ *     fallback otherwise), so no response ever gets bigger on the wire and
+ *     no file on disk is ever modified.
  *
  * Run: node scripts/serve_static.mjs   (env: PORT, STATIC_ROOT)
  * Supervisor: .zscripts/prod.sh — dev mode back with: bash .zscripts/dev.sh
@@ -20,6 +25,66 @@ import http from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { brotliCompress, gzip, constants as zlibConstants } from 'node:zlib';
+import { promisify } from 'node:util';
+
+const brAsync = promisify(brotliCompress);
+const gzAsync = promisify(gzip);
+
+// ---- transfer compression (v3.22.6 — never increase served size) ----
+const COMPRESSIBLE = new Set([
+  '.js', '.mjs', '.css', '.json', '.txt', '.xml', '.svg', '.webmanifest',
+  '.map', '.html',
+]);
+const MIN_COMPRESS_BYTES = 1024;
+const COMPRESS_CACHE_CAP = 600; // entries; Map order = insertion, first key evicted
+const compressCache = new Map(); // `${file}:${mtimeMs}:${size}` -> { br?, gz? }
+
+/** Parse Accept-Encoding honouring q=0 rejections. */
+function acceptedEncodings(req) {
+  const out = new Set();
+  const raw = req.headers['accept-encoding'];
+  if (!raw) return out;
+  for (const part of raw.split(',')) {
+    const [enc, ...params] = part.trim().split(';').map((s) => s.trim());
+    if (!enc) continue;
+    const q = params.find((p) => p.startsWith('q='));
+    if (q && Number(q.slice(2)) === 0) continue;
+    out.add(enc.toLowerCase());
+  }
+  return out;
+}
+
+/** Compressed variant of the body for the negotiated encoding, or null when
+ *  compression does not apply / is not strictly smaller (identity fallback). */
+async function maybeCompress(hit, raw, encs) {
+  const ext = path.extname(hit.file).toLowerCase();
+  if (raw.length < MIN_COMPRESS_BYTES || !COMPRESSIBLE.has(ext)) return null;
+  const enc = encs.has('br') ? 'br'
+    : (encs.has('gzip') || encs.has('x-gzip')) ? 'gzip' : null;
+  if (!enc) return null;
+  const key = `${hit.file}:${hit.mtimeMs}:${raw.length}`;
+  let entry = compressCache.get(key);
+  if (!entry) {
+    entry = {};
+    if (compressCache.size >= COMPRESS_CACHE_CAP) {
+      compressCache.delete(compressCache.keys().next().value);
+    }
+    compressCache.set(key, entry);
+  }
+  if (entry[enc] === undefined) {
+    try {
+      // quality 5: fast one-time cost per rebuild; level 8 gzip as fallback
+      const buf = enc === 'br'
+        ? await brAsync(raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5 } })
+        : await gzAsync(raw, { level: 8 });
+      entry[enc] = buf.length < raw.length ? buf : null; // never larger than raw
+    } catch {
+      entry[enc] = null;
+    }
+  }
+  return entry[enc] ? { enc, buf: entry[enc] } : null;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(process.env.STATIC_ROOT || path.join(__dirname, '..', 'out'));
@@ -130,7 +195,7 @@ async function resolveFile(pathname) {
   for (const file of candidates) {
     try {
       const st = await stat(file);
-      if (st.isFile()) return { file, mtime: st.mtime };
+      if (st.isFile()) return { file, mtime: st.mtime, mtimeMs: st.mtimeMs };
     } catch {
       /* try next candidate */
     }
@@ -171,10 +236,21 @@ const server = http.createServer(async (req, res) => {
   headers['Last-Modified'] = hit.mtime.toUTCString();
   headers['X-Served-By'] = 'serve_static (production build)';
   try {
-    const body = method === 'HEAD' ? null : await readFile(hit.file);
+    let body = method === 'HEAD' ? null : await readFile(hit.file);
+    let encNote = '';
+    if (body) {
+      const picked = await maybeCompress(hit, body, acceptedEncodings(req));
+      if (picked) {
+        headers['Content-Encoding'] = picked.enc;
+        headers['Vary'] = 'Accept-Encoding';
+        encNote = `, ${picked.enc} -${Math.round((1 - picked.buf.length / body.length) * 100)}%`;
+        body = picked.buf;
+      }
+    }
+    if (body) headers['Content-Length'] = String(body.length);
     res.writeHead(status, headers);
     res.end(body);
-    console.log(`[serve_static] ${status} ${pathname} (${Date.now() - started}ms)`);
+    console.log(`[serve_static] ${status} ${pathname} (${Date.now() - started}ms${encNote})`);
   } catch (err) {
     res.writeHead(500, { 'Content-Type': 'text/plain' }).end('Read error');
     console.error(`[serve_static] 500 ${pathname}: ${err?.message || err}`);
