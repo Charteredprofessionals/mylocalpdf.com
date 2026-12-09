@@ -71,6 +71,10 @@ export interface RedactStats {
   bytesBefore: number;
   bytesAfter: number;
   warnings: string[];
+  /** show ops executed with no set font while rects were active (task 84: non-conforming content — viewer fallback rendering cannot be measured; surfaced as a warning) */
+  fontlessShowOps: number;
+  /** /AcroForm /XFA entry stripped (task 84: XFA XML can carry the strings the content pass killed — data minimization under active redaction) */
+  xfaStripped: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1078,6 +1082,14 @@ export function executeStream(
             st.tc = acTok.v;
           }
         }
+        // task 84 (triage P0-3 audit): `Tf` is required before any show op
+        // (ISO 32000-1 §9.4.1); a show op with no font renders UNDEFINED —
+        // some viewers fall back to a default font and paint glyphs the
+        // redactor can neither measure nor test. The rewrite path is skipped
+        // (fm is null); counting + surfacing keeps the skip visible instead
+        // of silently fail-open. Zero-size fonts are NOT counted — size 0
+        // glyphs paint nothing, the skip is correct there.
+        if (rects.length > 0 && !st.fontDict) stats.fontlessShowOps++;
         const fm = st.fontDict ? fontMetrics(doc, st.fontDict) : null;
         if (fm && st.size !== 0 && rects.length > 0) {
           let elems: Array<{ kind: 'str'; bytes: Uint8Array } | { kind: 'num'; v: number }> | null = null;
@@ -1416,8 +1428,30 @@ export async function applyTrueRedaction(
     bytesBefore: 0,
     bytesAfter: 0,
     warnings: [],
+    fontlessShowOps: 0,
+    xfaStripped: false,
   };
   const failedPages: number[] = [];
+  // task 84 (XFA passthrough audit): strip /AcroForm /XFA FIRST — before the
+  // field-removal block below calls doc.getForm() (pdf-lib strips XFA as an
+  // undeclared side effect of getForm, PDFDocument.js:192) and before any
+  // content work. The XFA XML template + merged values can carry the very
+  // strings the content-stream pass is about to kill, recoverable by
+  // inspecting the file's objects; data minimization removes the entry so the
+  // shipped document's text surface is its real (redacted) page content plus
+  // the flattened AcroForm. Idempotent with pdf-lib's own side effect (when
+  // the exporter already called getForm() for flatten/field work, the entry
+  // is gone before we get here — the byte-level guarantee holds either way;
+  // the stat reports only strips THIS engine performed).
+  try {
+    const acro = doc.catalog.lookup(PDFName.of('AcroForm'));
+    if (acro instanceof PDFDict && acro.get(PDFName.of('XFA'))) {
+      acro.delete(PDFName.of('XFA'));
+      stats.xfaStripped = true;
+    }
+  } catch {
+    // no catalog/AcroForm — fine
+  }
   // R-02b: the Do recursion rewrites Form XObject streams asynchronously, but
   // executeStream itself is synchronous, so those write-backs cannot be
   // awaited inline. Collect them here (one shared array across every page,
@@ -1519,6 +1553,12 @@ export async function applyTrueRedaction(
     }
   } catch {
     // no AcroForm — fine
+  }
+
+  if (stats.fontlessShowOps > 0) {
+    stats.warnings.push(
+      `${stats.fontlessShowOps} show op(s) ran without a set font under active redaction — skipped (non-conforming content; viewer fallback rendering cannot be measured or killed)`,
+    );
   }
 
   // R-02b: drain every collected form write-back BEFORE resolving — fail

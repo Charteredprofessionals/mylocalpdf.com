@@ -1137,7 +1137,9 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
       logAction(
         'redact',
         input.fileName,
-        `glyphs:${stats.glyphsKilled} ops:${stats.opsFullyKilled + stats.opsPartiallyRewritten} annots:${stats.annotsRemoved} fields:${stats.fieldsRemoved}`,
+        `glyphs:${stats.glyphsKilled} ops:${stats.opsFullyKilled + stats.opsPartiallyRewritten} annots:${stats.annotsRemoved} fields:${stats.fieldsRemoved}`
+          + `${stats.xfaStripped ? ' xfa:stripped' : ''}`
+          + `${stats.fontlessShowOps > 0 ? ` fontless:${stats.fontlessShowOps}` : ''}`,
       );
     } else {
       setLastRedactStats(null);

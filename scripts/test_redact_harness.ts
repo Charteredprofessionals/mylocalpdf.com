@@ -353,6 +353,99 @@ async function testNoRedactionNoop() {
   check('all text intact', text(items).includes('Alpha Bravo Charlie Delta'), text(items));
 }
 
+async function testXfaStrippedOnRedaction() {
+  console.log('\n== task 84: /AcroForm /XFA stripped under active redaction ==');
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([300, 300]);
+  page.drawText('Public cover text', { x: 40, y: 200, size: 12, font });
+  const { PDFName, PDFString, PDFDict } = await import('pdf-lib');
+  const marker = 'XFA-SECRET-TEMPLATE-MARKER';
+  // attach a direct /AcroForm dict carrying an /XFA array (name + XML-string
+  // pair, spec-shaped) whose content includes the marker — the passthrough
+  // question is answered at the BYTE level: the marker is serialized with
+  // plain exports and must VANISH once redaction is active
+  const acroDict = doc.context.obj({}) as PDFDict;
+  acroDict.set(PDFName.of('XFA'), doc.context.obj([PDFName.of('template'), PDFString.of(`<?xpacket?><xdp>${marker}</xdp>`)]));
+  doc.catalog.set(PDFName.of('AcroForm'), acroDict);
+  const passthrough = await doc.save({ useObjectStreams: false });
+  check('XFA passthrough: marker present on plain save', new TextDecoder('latin1').decode(passthrough).includes(marker));
+
+  const doc2 = await PDFDocument.load(passthrough);
+  const rects: RedactRect[] = [{ x: 30, y: 195, w: 240, h: 20 }]; // the cover text band
+  const stats = await applyTrueRedaction(doc2, new Map([[0, rects]]));
+  const out = await doc2.save({ useObjectStreams: false });
+  const raw = new TextDecoder('latin1').decode(out);
+  check('XFA redacted: marker GONE from bytes', !raw.includes(marker));
+  check('XFA redacted: stats.xfaStripped === true', stats.xfaStripped === true, String(stats.xfaStripped));
+  const acroAfter = doc2.catalog.lookup(PDFName.of('AcroForm'));
+  const hasXfa = acroAfter instanceof PDFDict && acroAfter.get(PDFName.of('XFA'));
+  check('XFA redacted: /AcroForm entry itself kept, /XFA key gone', acroAfter instanceof PDFDict && !hasXfa);
+  const items = await extractText(out);
+  check('XFA redacted: cover text still killed by its rect', !text(items).includes('cover'), text(items));
+
+  // exporter-style flow: pdfExporter calls doc.getForm() EARLY (flatten/field
+  // creation), and pdf-lib strips XFA as an undeclared getForm side effect
+  // (PDFDocument.js:192) — the engine strip must stay idempotent with that,
+  // and the byte-level guarantee must hold on BOTH paths
+  const doc3 = await PDFDocument.load(passthrough);
+  doc3.getForm(); // pdf-lib side-effect strip happens here
+  const stats3 = await applyTrueRedaction(doc3, new Map([[0, [{ x: 0, y: 0, w: 300, h: 300 }]]]));
+  const out3 = new TextDecoder('latin1').decode(await doc3.save({ useObjectStreams: false }));
+  check('XFA exporter-path: marker GONE even when getForm() ran first', !out3.includes(marker));
+  check('XFA exporter-path: stat honestly false (strip already done by pdf-lib)', stats3.xfaStripped === false, String(stats3.xfaStripped));
+}
+
+// task 84 (triage P0-3 audit): rewriteShowOp's `!st.fontDict` fail-safe is
+// DEAD code — the caller guards with `fm` (null unless st.fontDict is set),
+// so the check can never fire. The REAL surface was the caller's SILENT skip
+// when a show op executes without any preceding Tf (ISO 32000-1 §9.4.1
+// violation): some viewers fall back to a default font and paint glyphs the
+// redactor can neither measure nor test. Post-fix the skip is counted
+// (stats.fontlessShowOps) and surfaced as a warning; zero-size fonts are NOT
+// counted (size-0 glyphs paint nothing).
+async function testFontlessShowOps() {
+  console.log('\n== task 84: fontless show ops counted + surfaced ==');
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([400, 300]);
+  page.drawText('x', { x: 10, y: 10, size: 8, font }); // creates Contents + Resources
+  const bytes0 = await doc.save();
+  const { PDFArray, PDFRawStream, decodePDFRawStream } = await import('pdf-lib');
+  const loaded = await PDFDocument.load(bytes0);
+  const node = loaded.getPage(0).node;
+  const contents = node.Contents() as PDFArray;
+  const stream = loaded.context.lookup(contents.get(0)) as PDFRawStream;
+  const dec = decodePDFRawStream(stream).decode();
+  const original = new TextDecoder('latin1').decode(dec);
+  const keyMatch = original.match(/\/([A-Za-z0-9_.-]+)\s+\d+(?:\.\d+)?\s+Tf/);
+  const fontKey = keyMatch ? keyMatch[1] : font.name;
+  // first BT..ET block has NO Tf before Tj (non-conforming); the second is
+  // a normal fonted op that must survive untouched
+  const content = `BT 1 0 0 1 40 220 Td (HOSTILE-NO-FONT) Tj ET BT /${fontKey} 12 Tf 1 0 0 1 40 100 Td (Normal line) Tj ET`;
+  const replaced = original.replace(/BT[\s\S]*?ET/, content);
+  const mutable = stream as unknown as { dict: unknown; contents: Uint8Array };
+  mutable.dict = loaded.context.obj({ Length: replaced.length });
+  mutable.contents = new Uint8Array([...replaced].map((c) => c.charCodeAt(0)));
+  const bytes = await loaded.save();
+  const doc2 = await PDFDocument.load(bytes);
+  const rects: RedactRect[] = [{ x: 30, y: 212, w: 340, h: 22 }]; // hostile band only
+  let stats: Awaited<ReturnType<typeof applyTrueRedaction>> | null = null;
+  let threw = '';
+  try {
+    stats = await applyTrueRedaction(doc2, new Map([[0, rects]]));
+  } catch (error) {
+    threw = error instanceof Error ? error.message : String(error);
+  }
+  check('fontless: run resolves (no abort)', !threw && stats !== null, threw || 'ok');
+  check('fontless: fontlessShowOps === 1', stats?.fontlessShowOps === 1, String(stats?.fontlessShowOps));
+  const warned = stats?.warnings.some((w) => w.includes('without a set font')) ?? false;
+  check('fontless: warning surfaced', warned, JSON.stringify(stats?.warnings ?? []));
+  const out = await doc2!.save({ useObjectStreams: false });
+  const items = await extractText(out);
+  check('fontless: fonted line survives its untouched position', text(items).includes('Normal line'), text(items));
+}
+
 async function main() {
   await testPartialWordKill();
   await testWholeLineKill();
@@ -362,6 +455,8 @@ async function main() {
   await testQuoteAndKernOps();
   await testLongKernedTjArray();
   await testFormLimitFailClosed();
+  await testXfaStrippedOnRedaction();
+  await testFontlessShowOps();
   await testNoRedactionNoop();
   console.log(failures === 0 ? '\nALL HARNESS CHECKS PASS' : `\n${failures} CHECKS FAILED`);
   process.exit(failures === 0 ? 0 : 1);
