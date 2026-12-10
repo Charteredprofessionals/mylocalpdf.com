@@ -78,9 +78,17 @@ if [ "$got" = "workspace" ]; then PASS=$((PASS+1)); note "PASS" "Create Blank ->
 
 # --- Quick tools ---
 run_case "QuickTool: Merge PDFs" "Merge PDFs" modal
-for t in "Split PDF" "Organize Pages" "Compress" "Extract Text" "PDF → Images" "Header & Footer" "Bates Numbers" "Watermark" "Signature" "Protect PDF" "Check PDF/A"; do
+for t in "Split PDF" "Organize Pages" "Compress" "Extract Text" "PDF → Images" "Header & Footer" "Bates Numbers" "Watermark" "Signature" "Digital Signature" "Protect PDF" "Check PDF/A"; do
   run_case "QuickTool: $t" "$t" picker
 done
+
+# Ctrl+O keyboard parity (reviewer cross-check: shortcut works, so the button
+# must be wired to the SAME hidden input — both paths fire a picker click)
+fresh_welcome
+picker_flag_setup
+agent-browser eval "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', ctrlKey: true, bubbles: true }))" >/dev/null 2>&1
+sleep 1.3
+if [ "$(picker_flag_read)" -ge 1 ]; then PASS=$((PASS+1)); note "PASS" "Ctrl+O -> picker"; else FAIL=$((FAIL+1)); FAILED+=("Ctrl+O (expected picker)"); note "FAIL" "Ctrl+O -> no picker click"; fi
 
 # --- Settings gear ---
 fresh_welcome
