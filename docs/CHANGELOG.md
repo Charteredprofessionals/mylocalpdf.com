@@ -2,6 +2,17 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.23.3] — 2026-12-10
+
+### Fixed — Task 86: Lighthouse cross-check — first-load JS diet (pdf-lib/pako off the critical path) + a11y landmarks
+
+- **−271 KB raw JS off first load** (14→12 chunks, 1,081,460→810,175 bytes; the 390 KB pdf-lib chunk and its 44 KB pako dependency no longer load before interactivity). Root cause: a barrel-file effect — the store's static path (`store.ts → attachmentActions.ts`) imported four tiny filename/subtype helpers from `attachments.ts`, whose top-level `pdf-lib` import dragged the whole pdf-lib+pako graph into every page load. Helpers moved verbatim to the new zero-dependency `src/engine/attachmentMeta.ts`; `attachments.ts` re-exports them (public surface unchanged for modals/rasterize/pdfExporter/exportWorker); `attachmentActions.ts` imports the meta module. pdf-lib stays fully available via the deferred modal/export chunks (Task-51 contract restored; the 2.5 s idle warm still pre-fetches the save chain AFTER interactivity by design, so the first Save stays instant).
+- **A11y (WCAG 1.3.1/2.4.1)**: the welcome stage rendered no `<main>` (Viewport's main only mounts with a document loaded, so any first paint / crawler view had no page landmark) — `WelcomeScreen` is now rendered as `<main className="welcome-screen">`; exactly one main per stage (welcome OR editor, never both). Both h4 headings ("Quick tools", "Recent files") became h3 — the sequence is now strictly h1→h2→h3; the two CSS selectors updated with it. Live-verified in the served production build: main present, H1→H2→H3, zero console errors, Merge-modal open/close flow intact.
+- **Audit dispositions (production evidence, `out/` chunk sweep + live browser)**: "legacy polyfills" — dev-only artifact, the production static build emits NO polyfills chunk; "unminified chunks" — dev-only, `build:static` output is fully minified; "render-blocking globals.css" — dev-server artifact (prod: minified + preloaded; inlining critical CSS would need build-config changes — ADR-0001). The "1 MB unused JS executed upfront" finding was REAL in production via the bridge above — fixed at its root rather than papered over.
+- **Hygiene**: `export.worker.js` regenerated (its bundle includes `attachments.ts`; no-drift gate green); citation re-anchors (apply `:556→:501`, sig-detect `:401→:402`, cap `:75` → `attachmentMeta.ts:57`, uniquify `:661` → `attachmentMeta.ts:74`); living-doc pins updated (srs FR-016/NFR-003, traceability FR-016, glossary, data-model); change-impact attachments row names the new module and the first-load rule (the store's static path must not import pdf-lib).
+
+Verification: verify.sh --quick PASS (tsc 0, lint 0/0, contract OK, 219/219 assets, both workers no-drift); citations 235/235; verify_attachments.ts 49/49; e2e_task66 PASS=14 FAIL=0 (13-card grid + no-repeats intact); export-worker harness 25/25; textSearch 21/21; engine matrix 18/18; doc-program self-check ALL PASS.
+
 ## [3.23.2] — 2026-12-09
 
 ### Added — Task 85: docs Phase 3 adversarial verification (third pass, post-v3.22.6 modules) + hygiene closeout

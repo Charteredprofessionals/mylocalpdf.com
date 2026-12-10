@@ -1,6 +1,6 @@
 'use client';
 
-// WelcomeScreen — Stage 1 of the workflow. Spec: docs/WORKFLOW.md
+// WelcomeScreen — Stage 1 of the workflow. Spec: docs/WORKFLOW.md. Rendered as <main> — the page landmark on the welcome/home stage (the document previously had NO main until a file loaded — a11y defect); PdfEditorApp shows either this or the editor, never both, so exactly one <main> exists per stage (Viewport owns the editor-stage one).
 // Open PDF (picker + drag-drop), Create Blank, Image→PDF, Recent files (LRU 10).
 // Task 66: Quick Tools expanded to 12 cards with a strict NO-REPEATS policy —
 // the hero owns Open / Create Blank / Image → PDF, so the grid never repeats
@@ -60,7 +60,7 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
   };
 
   return (
-    <div
+    <main
       className="welcome-screen"
       onDragOver={(e) => {
         e.preventDefault();
@@ -129,7 +129,7 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
           a PDF and land in the editor with the tool modal already open.
           Everything stays local — no uploads, per ADR-0001. */}
       <div className="quick-tools-section">
-        <h4>Quick tools</h4>
+        <h3>Quick tools</h3>
         <div className="welcome-cards quick-tools">
           <button className="welcome-card" onClick={() => store.openModal('quickmerge')}>
             <span className="icon"><Combine size={20} /></span>
@@ -220,12 +220,12 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
 
       {recentFiles.length > 0 && (
         <div className="recent-files">
-          <h4>
+          <h3>
             Recent files
             <button className="btn small ghost" onClick={() => store.clearRecent()}>
               <X size={13} /> Clear
             </button>
-          </h4>
+          </h3>
           {recentFiles.map((f) => (
             <div
               key={f.name + f.lastOpened}
@@ -267,6 +267,6 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
         <Link href="/privacy">Privacy</Link>
       </nav>
       </div>
-    </div>
+    </main>
   );
 }

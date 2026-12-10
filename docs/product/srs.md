@@ -27,7 +27,7 @@ Requirement IDs defined here are the keys used by `traceability.md`. Status: `Im
 | FR-013 | Export/convert: DOCX/EPUB/TXT/MD/RTF/PNG-JPG zip from EXPORTED state | gate `exportActions.ts:313-370`; `office/pdfToDocx.ts:256`, `pdfToEpub.ts:228` | Implemented |
 | FR-014 | PDF/A preflight report | `office/preflight.ts:21`; `exportActions.ts:580-601` | Implemented |
 | FR-015 | Session autosave/restore incl. encrypted-session honesty | `storeCore.ts:50-134`; `documentActions.ts:169-229` | Implemented |
-| FR-016 | Attachments CRUD + digital-signature gate + re-embed | `attachments.ts:556,401`; `attachmentActions.ts` | Implemented |
+| FR-016 | Attachments CRUD + digital-signature gate + re-embed | `attachments.ts:501,402`; `attachmentActions.ts` | Implemented |
 | FR-017 | Undo/redo with page-index clamping | `historyManager.ts:316-338`; `pageActions.ts:220-256` | Implemented |
 | FR-018 | Quick Tools grid (13 cards incl. DSC), no-repeats policy | `WelcomeScreen.tsx:5-9,132-199` | Implemented |
 | FR-019 | Keyboard shortcuts; Escape-from-document | `PdfEditorApp.tsx:165-279` | Implemented |
@@ -40,7 +40,7 @@ Requirement IDs defined here are the keys used by `traceability.md`. Status: `Im
 |---|---|---|---|
 | NFR-001 | First-load stays small: pdf-lib engine chain lazy | `PdfEditorApp.tsx:60-66`; `Modals.tsx:4-6`; PropertiesPanel dynamic `:27-29` | Implemented |
 | NFR-002 | Large docs: streaming export, batched copies, measured latencies | `pdfExporter.ts:880-893`; Task 62/65 measured numbers (`tech-debt.md`) | Implemented (OCR loop unbenchmarked — Partial) |
-| NFR-003 | Resource ceilings (2000 pages, 512 MB inflate, 25 MB image, 100 MB attachment, 20 MB text route) | `pdfRenderer.ts:36`; `limits.ts:23`; `sanitize.ts:30`; `attachments.ts:75`; `convert.ts:226` | Implemented |
+| NFR-003 | Resource ceilings (2000 pages, 512 MB inflate, 25 MB image, 100 MB attachment, 20 MB text route) | `pdfRenderer.ts:36`; `limits.ts:23`; `sanitize.ts:30`; `attachmentMeta.ts:57`; `convert.ts:226` | Implemented |
 | NFR-004 | Strict CSP, no external script origins | `gen_cloudflare_headers.mjs:55-59,115-130`; `verify_csp_headers.mjs` | Implemented |
 | NFR-005 | Privacy: zero upload paths, no analytics | grep 2026-12-09 (zero hits); `privacy/page.tsx:80` | Implemented |
 | NFR-006 | Accessibility: 4.5:1 contrast tokens, keyboard selection, focus management, reduced motion | `audit_contrast.py:28` (35 pairs); `PdfEditorApp.tsx:248-270`; `Modal.tsx:42-101`; `app.css:1981-1986` | Partial (screen-reader walkthrough manual) |

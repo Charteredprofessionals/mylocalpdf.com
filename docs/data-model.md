@@ -36,7 +36,7 @@ erDiagram
 | tool defaults | `defaults` (draw styles, eraser, fonts) (`:126`) | yes |
 | prefs | `prefs` + undo flags (`:129-131`) | yes |
 | protect configs | `watermark/bates/headerFooter/flattenForms/flattenAnnotations/imageReplacements` (`:138-145`); `flattenAnnotations` default TRUE — "Acrobat-style: baked-in by default" (`:244`) | yes |
-| attachments | `attachments[]` + signature gate (`:152-161`); 100 MB cap each (`attachments.ts:75`) | yes |
+| attachments | `attachments[]` + signature gate (`:152-161`); 100 MB cap each (`attachmentMeta.ts:57`) | yes |
 | password gate | `passwordGate` (`:164`) | no |
 | recents/recovery | `recents`, `recovery` (`:171-172`) | recents in localStorage |
 

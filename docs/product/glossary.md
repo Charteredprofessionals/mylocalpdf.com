@@ -24,7 +24,7 @@ Ubiquitous language → exact code identifiers. `[FACT]` unless tagged.
 | Bates numbers | Sequential legal stamps applied losslessly on export | BatesModal → `bates` config (`ProtectModals.tsx:96`) |
 | Session | The autosaved working state (incl. document bytes) in IndexedDB | zustand persist `pdfedito-session` (`storeCore.ts:50`); legacy `pdfedito`/`workingState` (`storage.ts:9-11`) |
 | Recovery banner | Post-reload "Restore work" affordance | `RecoveryBanner` (`PdfEditorApp.tsx:428,520-526`) |
-| Attachments | Document-level embedded files re-embedded on export; signature-gated when digitally signed | `AttachmentRecord[]`; `applyAttachmentsToDoc`; `hasDigitalSignatures` (`attachments.ts:401`) |
+| Attachments | Document-level embedded files re-embedded on export; signature-gated when digitally signed | `AttachmentRecord[]`; `applyAttachmentsToDoc`; `hasDigitalSignatures` (`attachments.ts:402`) |
 | Exported state vs live document | Derived exports MUST start from the exported (redacted/edited) bytes, never the live doc or raw source | `getExportedStateBytes` gate (`exportActions.ts:313-370`) |
 | pendingModal | Modal id deferred until a file-open completes; deliberately not persisted | `appState.ts:111-114`; consumed `store.ts:318-319` |
 | Audit trail | 250-entry in-memory diagnostics ring; local-only | `audit.ts:2,6`; Settings → Bug & Crash Capture |

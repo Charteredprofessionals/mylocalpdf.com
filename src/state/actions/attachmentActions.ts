@@ -11,12 +11,15 @@
 
 import type { AppState } from '../appState';
 import type { AttachmentRecord } from '@/engine/attachments';
+// Helpers from ./attachmentMeta (pdf-lib-free) — importing them from
+// attachments.ts used to drag the whole pdf-lib+pako graph into the
+// first-load bundle via the static store graph (perf, 2026-12-10).
 import {
   MAX_ATTACHMENT_BYTES,
   mimeOfSubtype,
   subtypeForName,
   uniquifyName,
-} from '@/engine/attachments';
+} from '@/engine/attachmentMeta';
 import { logAction } from '@/engine/audit';
 
 export interface AttachmentCtx {

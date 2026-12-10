@@ -1197,7 +1197,7 @@ button {
   flex-direction: column;
   gap: 10px;
 }
-.quick-tools-section h4 {
+.quick-tools-section h3 {
   margin: 0;
   font-size: 11.5px;
   text-transform: uppercase;
@@ -1227,7 +1227,7 @@ button {
 .recent-files {
   width: min(760px, 100%);
 }
-.recent-files h4 {
+.recent-files h3 {
   margin: 0 0 8px;
   font-size: 11.5px;
   text-transform: uppercase;

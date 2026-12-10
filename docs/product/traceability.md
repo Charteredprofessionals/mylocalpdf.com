@@ -25,7 +25,7 @@ source-of-truth: Code
 | FR-013 | gate `exportActions.ts:313-370`; office `pdfToDocx.ts:256`, `pdfToEpub.ts:228` | `e2e_task65_stream_office.sh` 22 (workerized office, spawn proof); `test_office_worker.ts` 22; `verify_stream_export.py` 9 | `api-contracts.md` §2; `security.md` §3 | — |
 | FR-014 | `office/preflight.ts:21`; `exportActions.ts:580-601` | `e2e_task13_ocr_engines.sh` F1 | `prd.md` §2 | — |
 | FR-015 | `storeCore.ts:50-134`; `documentActions.ts:169-229` | `e2e_session_restore.sh` 12; `e2e_stale_defaults.sh` | `data-model.md` §6 | — |
-| FR-016 | `attachments.ts:556,401`; `attachmentActions.ts` | `e2e_task56_attachments.sh` 37; `verify_attachments.ts` 49 | `glossary.md` Attachments | — |
+| FR-016 | `attachments.ts:501,402`; `attachmentActions.ts` | `e2e_task56_attachments.sh` 37; `verify_attachments.ts` 49 | `glossary.md` Attachments | — |
 | FR-017 | `historyManager.ts:316-338` | undo assertions across suites (crop single-step, etc.) | `data-model.md` §2 | — |
 | FR-018 | `WelcomeScreen.tsx:5-9,132-199` | `e2e_task66_quicktools.sh` 14 (grid count + dedup + document-bound flows) | `prd.md` §2 | suite predates the DSC card (13th) — re-run before counting on it |
 | FR-019 | `PdfEditorApp.tsx:165-279` | incidental via suites; no dedicated suite | `prd.md` §2 | **YES — incidental only** |

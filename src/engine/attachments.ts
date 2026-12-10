@@ -43,6 +43,12 @@ import { logAction } from './audit';
 // every open, since loadSourceAttachments runs automatically). Same helpers
 // redact.ts/convert.ts use.
 import { DecompressionLimitError, assertActualSize, inflateWithCeiling } from './limits';
+// filename/subtype helpers live in ./attachmentMeta (pdf-lib-free) so the
+// store → attachmentActions path does not drag this module's pdf-lib graph
+// into the first-load bundle; re-exported here to keep the public surface
+// identical for every consumer (modals, exportActions, rasterize, workers).
+import { MAX_ATTACHMENT_BYTES } from './attachmentMeta';
+export { MAX_ATTACHMENT_BYTES, mimeOfSubtype, subtypeForName, uniquifyName } from './attachmentMeta';
 
 /** Attachment records as held in the store (spec contract fields + payload). */
 export interface AttachmentRecord {
@@ -68,11 +74,6 @@ export interface AttachmentRecord {
    * files added in-session. */
   streamFilter?: string | null;
 }
-
-/** Hard per-file cap (same philosophy as limits.ts UNCOMPRESSED_CEIL_BYTES):
- * an attachment is persisted into IndexedDB next to fileBytes, so a runaway
- * embed would blow the session storage, not just memory. */
-export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024; // 100 MB
 
 /* ------------------------------------------------------------------ */
 /* low-level decode helpers                                            */
@@ -447,62 +448,6 @@ export function hasDigitalSignatures(doc: PDFDocument): boolean {
 }
 
 /* ------------------------------------------------------------------ */
-/* subtype helpers                                                     */
-/* ------------------------------------------------------------------ */
-
-const EXT_SUBTYPES: Record<string, string> = {
-  pdf: 'application/pdf',
-  txt: 'text/plain',
-  md: 'text/markdown',
-  csv: 'text/csv',
-  html: 'text/html',
-  htm: 'text/html',
-  xml: 'application/xml',
-  json: 'application/json',
-  zip: 'application/zip',
-  '7z': 'application/x-7z-compressed',
-  gz: 'application/gzip',
-  rar: 'application/vnd.rar',
-  tar: 'application/x-tar',
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  svg: 'image/svg+xml',
-  bmp: 'image/bmp',
-  tif: 'image/tiff',
-  tiff: 'image/tiff',
-  doc: 'application/msword',
-  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  xls: 'application/vnd.ms-excel',
-  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  ppt: 'application/vnd.ms-powerpoint',
-  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  odt: 'application/vnd.oasis.opendocument.text',
-  mp3: 'audio/mpeg',
-  wav: 'audio/wav',
-  mp4: 'video/mp4',
-  mov: 'video/quicktime',
-  sig: 'application/octet-stream',
-  p7s: 'application/pkcs7-signature',
-  pfx: 'application/x-pkcs12',
-};
-
-/** MIME subtype for an attachment filename (dotless extension lookup,
- * defaulting to application/octet-stream — /Subtype is optional per spec). */
-export function subtypeForName(name: string): string {
-  const ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : '';
-  return EXT_SUBTYPES[ext] ?? 'application/octet-stream';
-}
-
-/** Browser MIME for downloads, derived from the /Subtype we store. */
-export function mimeOfSubtype(subtype: string | null): string {
-  if (!subtype || subtype === 'application/octet-stream') return 'application/octet-stream';
-  return subtype;
-}
-
-/* ------------------------------------------------------------------ */
 /* name-tree ordering (§7.9.6 — UTF-16BE byte order)                   */
 /* ------------------------------------------------------------------ */
 
@@ -656,18 +601,4 @@ export function applyAttachmentsToDoc(
     logAction('attachment-apply', doc === null ? '' : 'export', `dropped:${dropped}`);
   }
   return { embedded: sorted.length, dropped, openOnLaunch: wantOpen };
-}
-
-/** Uniquify a filename against existing attachment names (case-insensitive,
- * extension-preserving): "report.pdf" vs "report.pdf" → "report (2).pdf". */
-export function uniquifyName(name: string, taken: Set<string>): string {
-  if (!taken.has(name.toLowerCase())) return name;
-  const dot = name.lastIndexOf('.');
-  const stem = dot > 0 ? name.slice(0, dot) : name;
-  const ext = dot > 0 ? name.slice(dot) : '';
-  for (let i = 2; i < 10_000; i++) {
-    const candidate = `${stem} (${i})${ext}`;
-    if (!taken.has(candidate.toLowerCase())) return candidate;
-  }
-  return `${stem}-${Date.now().toString(36)}${ext}`;
 }

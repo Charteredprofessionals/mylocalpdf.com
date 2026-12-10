@@ -33,7 +33,7 @@ desktop tree is a Tauri superset). Verdicts: CONFIRMED / PARTIAL / N-A / QUEUED.
 - TSA `http://` default — **N/A as written**: no `tsa`/`http://` hits in web
   `DscModal.tsx`.
 - `sanitizeFilename` `..` bug — **N/A as written**: web attachments use a uniquify path
-  (`src/engine/attachments.ts:661`); queued check that it also neutralizes traversal.
+  (`src/engine/attachmentMeta.ts:74`); queued check that it also neutralizes traversal.
 - Encrypted-export plaintext fallback — **QUEUED VERIFICATION**: no `encryptionConfig`
   hits in web `src/state/actions/`; the web encrypt path (`rebuildDecryptedCopy`) must be
   audited before claiming parity either way.
