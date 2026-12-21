@@ -22,6 +22,7 @@ import {
 import { ThumbnailSidebar } from './ThumbnailSidebar';
 import { Viewport } from './Viewport';
 import { AttachmentsDrawer } from './AttachmentsDrawer';
+import { BookmarksDrawer } from './BookmarksDrawer';
 import { InkToolbar } from './InkToolbar';
 import { ErrorBoundary } from './ErrorBoundary';
 // Task 51: PropertiesPanel links imageReplace (redact/pdf-lib) — dynamic so
@@ -533,6 +534,9 @@ export function PdfEditorApp() {
 
       {/* Task 56: fixed slide-in overlay — never displaces the layout/ads */}
       <AttachmentsDrawer />
+
+      {/* Task 91: bookmarks (document outline) editor — same drawer pattern */}
+      <BookmarksDrawer />
 
       {dragOver && (
         <div className="drop-zone-overlay">

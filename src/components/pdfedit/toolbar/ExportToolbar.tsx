@@ -8,9 +8,11 @@ import {
   CheckSquare,
   FileImage,
   FileOutput,
+  FileSpreadsheet,
   FileType2,
   Images,
   Info,
+  Presentation,
   ShieldCheck,
 } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
@@ -59,6 +61,12 @@ export function ExportToolbar() {
               </button>
               <button onClick={() => { ex((m) => m.convertToDocx()); close(); }}>
                 <FileType2 size={13} /> Word document (.docx)
+              </button>
+              <button onClick={() => { ex((m) => m.convertToXlsx()); close(); }} data-testid="convert-xlsx">
+                <FileSpreadsheet size={13} /> Excel workbook (.xlsx)
+              </button>
+              <button onClick={() => { ex((m) => m.convertToPptx()); close(); }} data-testid="convert-pptx">
+                <Presentation size={13} /> PowerPoint slides (.pptx)
               </button>
               <button onClick={() => { ex((m) => m.convertToEpub()); close(); }}>
                 <BookOpen size={13} /> EPUB e-book (.epub)

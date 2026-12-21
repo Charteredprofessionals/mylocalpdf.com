@@ -28,8 +28,10 @@ import { triggerAutoDownload } from '@/engine/storage';
 import { destroyPdfDoc, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import type { P12Identity } from '@/engine/sign/pkcs12';
 import type { SigFieldInfo, SignResult, ExistingSignature } from '@/engine/sign/pdfsign';
+import { DEFAULT_BRIDGE_URL, probeBridge, makeBridgeSigner, type BridgeInfo } from '@/engine/sign/bridge';
 
 type PlacementMode = 'auto' | 'draw' | 'field';
+type IdentitySource = 'p12' | 'bridge';
 
 const REASONS = [
   'I approve this document',
@@ -60,6 +62,15 @@ export function DscModal() {
   const [loadingIdentity, setLoadingIdentity] = useState(false);
   const [signing, setSigning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Task 91: identity source — a .p12 file, or the local token bridge (the
+  // USB token's private key never leaves the device; only a 32-byte digest
+  // is posted to 127.0.0.1)
+  const [idSrc, setIdSrc] = useState<IdentitySource>('p12');
+  const [bridgeUrl, setBridgeUrl] = useState(DEFAULT_BRIDGE_URL);
+  const [bridgeInfo, setBridgeInfo] = useState<BridgeInfo | null>(null);
+  const [bridgeSel, setBridgeSel] = useState<string | null>(null);
+  const [probing, setProbing] = useState(false);
 
   const [fields, setFields] = useState<SigFieldInfo[] | null>(null);
   const [mode, setMode] = useState<PlacementMode>('auto');
@@ -97,6 +108,16 @@ export function DscModal() {
       if (!alive) return;
       setFields(list);
       const unsigned = list.filter((f) => !f.signed);
+      // Task 91: a Sign-Here overlay click stashed the target field —
+      // preselect it exactly as if the user picked it from the dropdown
+      const target = s.sigFieldTarget;
+      if (target && list.some((f) => f.refNum === target.refNum && !f.signed)) {
+        setSelField(target.refNum);
+        setMode('field');
+        if (target.page) setPageNo(target.page);
+        store.setSigFieldTarget(null); // consumed — a manual reopen starts clean
+        return;
+      }
       // MCA-style single-field forms: preselect the field right away
       if (unsigned.length === 1) {
         setSelField(unsigned[0].refNum);
@@ -105,6 +126,9 @@ export function DscModal() {
     })().catch(() => undefined);
     return () => {
       alive = false;
+      // a stashed target the user never reached (fields load failed) must not
+      // leak into the next modal open
+      if (store.getSnapshot().sigFieldTarget) store.setSigFieldTarget(null);
     };
   }, []);
 
@@ -190,6 +214,24 @@ export function DscModal() {
       setError(e instanceof Error ? e.message : 'Could not read the certificate file');
     } finally {
       setLoadingIdentity(false);
+    }
+  };
+
+  // Task 91: probe the local signing bridge (health → identity list + certs)
+  const probe = async () => {
+    setProbing(true);
+    setError(null);
+    setBridgeInfo(null);
+    setBridgeSel(null);
+    try {
+      const info = await probeBridge(bridgeUrl);
+      setBridgeInfo(info);
+      if (info.identities.length > 0) setBridgeSel(info.identities[0].id);
+      logAction('dsc-bridge-probe', info.name, `${info.identities.length} identity(ies)`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Bridge probe failed');
+    } finally {
+      setProbing(false);
     }
   };
 
@@ -310,10 +352,18 @@ export function DscModal() {
 
   const pageFields = (fields ?? []).filter((f) => f.page === effectivePage && f.rect);
 
+  // identity ready to sign with: a loaded .p12, or a probed bridge identity
+  const identityReady = idSrc === 'p12' ? identity !== null : bridgeInfo !== null;
+  const bridgeIdentity = idSrc === 'bridge' && bridgeInfo
+    ? bridgeInfo.identities.find((i) => i.id === bridgeSel) ?? bridgeInfo.identities[0] ?? null
+    : null;
+
   // ---- sign ----
   const sign = async () => {
     const s = store.getSnapshot();
-    if (!s.fileBytes || !identity || signingRef.current) return;
+    if (!s.fileBytes || signingRef.current) return;
+    if (idSrc === 'p12' && !identity) return;
+    if (idSrc === 'bridge' && !bridgeInfo) return;
     if (visible && mode === 'draw' && !rect) {
       setError('Draw a signature area on the page first — or pick another placement option.');
       return;
@@ -322,7 +372,6 @@ export function DscModal() {
     setSigning(true);
     setError(null);
     try {
-      const { signPdfWithIdentity } = await import('@/engine/sign/pdfsign');
       const shared = {
         visible,
         reason: finalReason || undefined,
@@ -330,7 +379,7 @@ export function DscModal() {
         location: location.trim() || undefined,
         contact: contact.trim() || undefined,
       };
-      let opts: Parameters<typeof signPdfWithIdentity>[2];
+      let opts: { visible: boolean; reason?: string; designation?: string; location?: string; contact?: string; fieldRefNum?: number; page?: number; x?: number; y?: number; width?: number; height?: number };
       if (!visible) {
         opts = { ...shared };
       } else if (mode === 'field' && selField !== null) {
@@ -344,10 +393,21 @@ export function DscModal() {
         const ph = pageInfo?.height ?? 842;
         opts = { ...shared, page: effectivePage, x: Math.max(pw - 224, 6), y: Math.max(ph - 124, 6), width: 200, height: 64 };
       }
-      const res = await signPdfWithIdentity(s.fileBytes, identity, opts);
+      let res: SignResult;
+      if (idSrc === 'bridge') {
+        const ident = bridgeInfo!.identities.find((i) => i.id === bridgeSel) ?? bridgeInfo!.identities[0];
+        if (!ident) throw new Error('no token identity selected');
+        const { signPdfWithExternalSigner } = await import('@/engine/sign/pdfsign');
+        const signer = makeBridgeSigner(bridgeUrl, ident.id, ident.cert);
+        res = await signPdfWithExternalSigner(s.fileBytes, signer, opts);
+        logAction('dsc-sign-bridge', s.fileName, `${ident.cn}|${res.mode}`);
+      } else {
+        const { signPdfWithIdentity } = await import('@/engine/sign/pdfsign');
+        res = await signPdfWithIdentity(s.fileBytes, identity!, opts);
+        logAction('dsc-sign', s.fileName, `${identity!.cert.subjectCN}|${res.mode}`);
+      }
       const base = (s.fileName || 'document').replace(/\.pdf$/i, '') || 'document';
       triggerAutoDownload(`${base}-signed.pdf`, res.bytes as unknown as BlobPart, 'application/pdf');
-      logAction('dsc-sign', s.fileName, `${identity.cert.subjectCN}|${res.mode}`);
       setResult(res);
       store.toast(`Digitally signed (${res.mode === 'incremental' ? 'sequential revision' : 'signature added'}) — check your downloads`);
     } catch (e) {
@@ -429,31 +489,125 @@ export function DscModal() {
           />
 
           <div className="field">
-            <span className="field-label">Certificate file (.p12 / .pfx)</span>
-            <button className="btn" onClick={() => p12Ref.current?.click()} disabled={signing}>
-              <FileBadge size={15} /> {p12File ? p12File.name : 'Choose certificate file…'}
-            </button>
+            <span className="field-label">Identity source</span>
+            <div className="dsc-src-row" role="group" aria-label="Identity source">
+              <button
+                type="button"
+                className={`btn small ${idSrc === 'p12' ? 'primary' : ''}`}
+                onClick={() => setIdSrc('p12')}
+                disabled={signing}
+              >
+                <FileBadge size={13} /> .p12 / .pfx file
+              </button>
+              <button
+                type="button"
+                className={`btn small ${idSrc === 'bridge' ? 'primary' : ''}`}
+                onClick={() => setIdSrc('bridge')}
+                disabled={signing}
+                data-testid="dsc-src-bridge"
+                title="Sign with a USB token (ePass2003 / ProxKey / mToken) through the local bridge app — the PDF never leaves this tab, only a 32-byte hash is sent to 127.0.0.1"
+              >
+                <LockKeyhole size={13} /> USB token (local bridge)
+              </button>
+            </div>
           </div>
 
-          <div className="field">
-            <label className="field-label" htmlFor="dsc-password">Certificate password</label>
-            <input
-              id="dsc-password"
-              className="pe-input"
-              type="password"
-              value={password}
-              onChange={(e) => {
-                setPassword(e.target.value);
-                setIdentity(null);
-              }}
-              placeholder="Export password of the .p12"
-              autoComplete="off"
-              disabled={signing}
-            />
-            <button className="btn" onClick={() => void loadIdentity()} disabled={!p12File || loadingIdentity || signing}>
-              <LockKeyhole size={15} /> {loadingIdentity ? 'Reading certificate…' : 'Load certificate'}
-            </button>
-          </div>
+          {idSrc === 'bridge' && (
+            <div className="dsc-bridge-panel" data-testid="dsc-bridge-panel">
+              <div className="field-row">
+                <div className="field" style={{ flex: 1 }}>
+                  <label className="field-label" htmlFor="dsc-bridge-url">Bridge address</label>
+                  <input
+                    id="dsc-bridge-url"
+                    className="pe-input"
+                    type="text"
+                    value={bridgeUrl}
+                    onChange={(e) => {
+                      setBridgeUrl(e.target.value);
+                      setBridgeInfo(null);
+                    }}
+                    placeholder={DEFAULT_BRIDGE_URL}
+                    autoComplete="off"
+                    disabled={signing || probing}
+                  />
+                </div>
+                <div className="field">
+                  <span className="field-label">&nbsp;</span>
+                  <button className="btn" onClick={() => void probe()} disabled={probing || signing} data-testid="dsc-bridge-probe">
+                    {probing ? 'Probing…' : 'Detect token'}
+                  </button>
+                </div>
+              </div>
+              {bridgeInfo && (
+                <>
+                  <div className="field">
+                    <label className="field-label" htmlFor="dsc-bridge-id">Token identity</label>
+                    <select
+                      id="dsc-bridge-id"
+                      className="pe-select"
+                      value={bridgeSel ?? ''}
+                      onChange={(e) => setBridgeSel(e.target.value)}
+                      disabled={signing}
+                    >
+                      {bridgeInfo.identities.map((i) => (
+                        <option key={i.id} value={i.id}>
+                          {i.cn || i.id}{i.issuer ? ` — ${i.issuer}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="dsc-identity">
+                    <ShieldCheck size={16} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                    <div>
+                      <b>{bridgeIdentity?.cn || 'Token identity'}</b>
+                      <div className="hint">
+                        {bridgeInfo.name} · {bridgeInfo.identities.length} identity(ies) · PIN is asked by the helper app, never typed here
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+              {!bridgeInfo && !probing && (
+                <p className="hint">
+                  Run the helper first: <code>python bridge/pdfbridge.py</code> (see bridge/README.md).
+                  It reads your token via PKCS#11 on 127.0.0.1 — the whole PDF stays in this tab;
+                  only the 32-byte SHA-256 digest crosses to the helper, and the PIN is typed into
+                  its own window.
+                </p>
+              )}
+            </div>
+          )}
+
+          {idSrc === 'p12' && (
+            <div className="field">
+              <span className="field-label">Certificate file (.p12 / .pfx)</span>
+              <button className="btn" onClick={() => p12Ref.current?.click()} disabled={signing}>
+                <FileBadge size={15} /> {p12File ? p12File.name : 'Choose certificate file…'}
+              </button>
+            </div>
+          )}
+
+          {idSrc === 'p12' && (
+            <div className="field">
+              <label className="field-label" htmlFor="dsc-password">Certificate password</label>
+              <input
+                id="dsc-password"
+                className="pe-input"
+                type="password"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  setIdentity(null);
+                }}
+                placeholder="Export password of the .p12"
+                autoComplete="off"
+                disabled={signing}
+              />
+              <button className="btn" onClick={() => void loadIdentity()} disabled={!p12File || loadingIdentity || signing}>
+                <LockKeyhole size={15} /> {loadingIdentity ? 'Reading certificate…' : 'Load certificate'}
+              </button>
+            </div>
+          )}
 
           {identity && (
             <div className="dsc-identity">
@@ -468,7 +622,7 @@ export function DscModal() {
             </div>
           )}
 
-          {identity && (
+          {identityReady && (
             <>
               <div className="field">
                 <label className="field-label" htmlFor="dsc-mode">Signature placement</label>
@@ -719,7 +873,7 @@ export function DscModal() {
             <button
               className="btn primary"
               onClick={() => void sign()}
-              disabled={!identity || signing || !fileBytes}
+              disabled={!identityReady || signing || !fileBytes}
             >
               <Signature size={14} /> {signing ? <span className="pe-spinner" /> : <>Sign PDF</>}
             </button>

@@ -9,6 +9,8 @@ import { loadPrefs, type EditorPrefs } from '@/engine/storage';
 import type { ImageReplacement } from '@/engine/imageReplace';
 import type { AttachmentRecord } from '@/engine/attachments';
 import type { SearchMatch, SearchRect, SearchStatus } from '@/engine/textSearch';
+import type { BookmarkItem } from '@/engine/bookmarks';
+import type { SigFieldInfo } from '@/engine/sign/pdfsign';
 import type {
   AnyAnnotation,
   BackgroundTask,
@@ -64,7 +66,10 @@ export type ModalId =
   | 'sigwarning'
   | 'dsc'
   // Task 90: save-time confirmation when redaction boxes will be burned in
-  | 'redactconfirm';
+  | 'redactconfirm'
+  // Task 91: Protect → Clean Scan (deskew/whiten/binarize) + Verify DSC panel
+  | 'scanclean'
+  | 'verifysig';
 
 export interface ToolDefaults {
   textColor: string;
@@ -169,6 +174,20 @@ export interface AppState {
   hasDigitalSignatures: boolean;
   /** The signature warning was acknowledged for this document session. */
   signatureGateAck: boolean;
+
+  // Task 91: bookmarks (document outline) editor — hydrated from the source
+  // /Outlines at open, edited in the rail drawer, written into the saved PDF
+  // by the export core. Transient (not persisted): bookmarks belong to the
+  // document bytes, and the export path re-reads them from this list.
+  bookmarks: BookmarkItem[];
+  /** Slide-in bookmarks drawer visibility (transient UI). */
+  bookmarksOpen: boolean;
+  /** Signature fields of the SOURCE document (listing + Sign-Here overlay).
+   * Hydrated off the open path alongside bookmarks. */
+  sigFields: SigFieldInfo[];
+  /** The signature field the Sign-Here overlay targeted — DscModal
+   * preselects it on mount and clears it (never persisted). */
+  sigFieldTarget: { refNum: number; name: string; page: number } | null;
 
   // encrypted-source open flow (Unlock)
   passwordGate: { fileName: string; bytes: Uint8Array; size: number } | null;
@@ -278,6 +297,11 @@ export const initialState: AppState = {
   attachmentsDrawerOpen: false,
   hasDigitalSignatures: false,
   signatureGateAck: false,
+
+  bookmarks: [],
+  bookmarksOpen: false,
+  sigFields: [],
+  sigFieldTarget: null,
 
   passwordGate: null,
 

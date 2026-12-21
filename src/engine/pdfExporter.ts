@@ -34,6 +34,7 @@ import { applyImageReplacements, type ImageReplacement } from './imageReplace';
 // final save.
 import { gcOrphansWithAudit, scrubMergedBaseCatalog } from './reachabilityGc';
 import { savePdfBytes } from './pdfSave';
+import { writeBookmarks, type BookmarkItem } from './bookmarks';
 import {
   getSvgPathFromStroke,
   inkOutlinePoints,
@@ -725,6 +726,10 @@ export interface ExportInput {
   attachments?: AttachmentRecord[];
   /** Task 56: auto-open the attachments pane (catalog /PageMode /UseAttachments). */
   attachmentsOpenOnLaunch?: boolean;
+  /** Task 91: bookmarks (document outline) written as an ISO 32000-1 §12.3.3
+   *  /Outlines tree, replacing the source outline. Page indices refer to the
+   *  pages array (store order = output order). Empty/absent → untouched. */
+  outline?: BookmarkItem[];
 }
 
 /**
@@ -1229,6 +1234,21 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
     }
 
     await ensureFontFileLength1(doc); // Acrobat: FontFile2 needs /Length1
+    // Task 91 — write the session's bookmark list as the document outline
+    // (fail-open: an outline is metadata, never worth failing a save over;
+    // the write itself replaces any source /Outlines wholesale).
+    if (input.outline && input.outline.length > 0) {
+      try {
+        await writeBookmarks(doc, input.outline);
+        logAction('export-outline', input.fileName, `${input.outline.length} bookmarks written`);
+      } catch (outlineError) {
+        logAction(
+          'export-outline-failed',
+          input.fileName,
+          outlineError instanceof Error ? outlineError.message : String(outlineError),
+        );
+      }
+    }
     // S-01/S-02 — final reachability sweep: annots/actions stripped by
     // sanitizePageActiveContent, the original streams orphaned by image
     // replacement and any flatten/redaction leftovers are unreachable from

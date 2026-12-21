@@ -52,6 +52,8 @@ export function installDebugHook() {
         // Task 56: exports must carry attachments exactly like savePdfNow
         attachments: s.attachments,
         attachmentsOpenOnLaunch: s.attachmentsOpenOnLaunch,
+        // Task 91: the debug export mirrors the real save path, outline included
+        outline: s.bookmarks.length > 0 ? s.bookmarks : undefined,
         burnDpi: s.prefs.burnDpi,
         burnJpegQuality: s.prefs.burnJpegQuality,
       });

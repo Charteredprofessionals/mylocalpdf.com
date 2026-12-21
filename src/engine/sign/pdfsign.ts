@@ -27,7 +27,8 @@ import {
   PDFRef,
 } from 'pdf-lib';
 import { parsePkcs12, type P12Identity } from './pkcs12';
-import { buildSignedDataAsync } from './cms';
+import { buildSignedDataAsync, buildSignedDataExternalAsync } from './cms';
+import type { CertInfo } from './cert';
 import {
   SignError,
   appendRevision,
@@ -404,6 +405,41 @@ export async function signPdfWithDsc(pdfBytes: Uint8Array, p12Bytes: Uint8Array,
 }
 
 export async function signPdfWithIdentity(pdfBytes: Uint8Array, identity: P12Identity, options: SignOptions = {}): Promise<SignResult> {
+  return signPdfInternal(pdfBytes, {
+    cert: identity.cert,
+    buildCms: (messageDigest, signingTime) =>
+      buildSignedDataAsync({ cert: identity.cert, chain: identity.chain, key: identity.key, messageDigest, signingTime }),
+  }, options);
+}
+
+/** Task 91: sign with an EXTERNAL RSA key holder — a USB token (ePass2003 /
+ *  ProxKey / mToken) reached through the local bridge app. The token never
+ *  exports its private key: the callback receives SHA-256 over the DER
+ *  signedAttrs (the only value that ever needs signing) and returns the raw
+ *  RSA signature. The signing certificate comes from the bridge (the token's
+ *  own cert slot), so the CMS and the visible stamp carry the real identity. */
+export interface ExternalSignerIdentity {
+  cert: CertInfo;
+  chain: CertInfo[];
+  /** signs SHA-256(signedAttrs DER) → raw RSA signature bytes */
+  sign: (attrsDigest: Uint8Array) => Promise<Uint8Array>;
+}
+
+export async function signPdfWithExternalSigner(pdfBytes: Uint8Array, external: ExternalSignerIdentity, options: SignOptions = {}): Promise<SignResult> {
+  return signPdfInternal(pdfBytes, {
+    cert: external.cert,
+    buildCms: (messageDigest, signingTime) =>
+      buildSignedDataExternalAsync({ cert: external.cert, chain: external.chain, messageDigest, signingTime, sign: external.sign }),
+  }, options);
+}
+
+interface SignerContext {
+  cert: CertInfo;
+  /** CMS SignedData builder over the ByteRange digest */
+  buildCms: (messageDigest: Uint8Array, signingTime: Date) => Promise<Uint8Array>;
+}
+
+async function signPdfInternal(pdfBytes: Uint8Array, signer: SignerContext, options: SignOptions): Promise<SignResult> {
   let doc: PDFDocument;
   try {
     doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true, updateMetadata: false });
@@ -415,7 +451,7 @@ export async function signPdfWithIdentity(pdfBytes: Uint8Array, identity: P12Ide
   }
 
   const signingTime = new Date();
-  const signerCN = asciiOnly(identity.cert.subjectCN) || 'DSC';
+  const signerCN = asciiOnly(signer.cert.subjectCN) || 'DSC';
   const visible = options.visible !== false;
   const pageCount = doc.getPageCount();
 
@@ -449,12 +485,12 @@ export async function signPdfWithIdentity(pdfBytes: Uint8Array, identity: P12Ide
   const lines = stampLines(signerCN, stampOpts, signingTime);
 
   const result = priorSignatures.length > 0
-    ? await signIncremental(doc, pdfBytes, identity, options, target, visible, signerCN, stampOpts, lines, signingTime, pageCount)
-    : await signRewrite(doc, identity, options, target, visible, signerCN, stampOpts, lines, signingTime, pageCount);
+    ? await signIncremental(doc, pdfBytes, signer, options, target, visible, signerCN, stampOpts, lines, signingTime, pageCount)
+    : await signRewrite(doc, signer, options, target, visible, signerCN, stampOpts, lines, signingTime, pageCount);
 
   return {
     bytes: result.bytes,
-    signerCN: identity.cert.subjectCN,
+    signerCN: signer.cert.subjectCN,
     signedAt: signingTime,
     mode: result.mode,
     fieldSigned: target ? target.name : null,
@@ -466,7 +502,7 @@ export async function signPdfWithIdentity(pdfBytes: Uint8Array, identity: P12Ide
 
 async function signRewrite(
   doc: PDFDocument,
-  identity: P12Identity,
+  signer: SignerContext,
   options: SignOptions,
   target: FieldTarget | null,
   visible: boolean,
@@ -563,7 +599,7 @@ async function signRewrite(
 
   // ---- save and perform byte surgery ----
   const saved1 = new Uint8Array(await doc.save({ useObjectStreams: false, updateFieldAppearances: false }));
-  const bytes = await finalizeSignature(saved1, identity, signingTime);
+  const bytes = await finalizeSignature(saved1, (md) => signer.buildCms(md, signingTime));
   return { bytes, mode: 'rewrite' };
 }
 
@@ -572,7 +608,7 @@ async function signRewrite(
 async function signIncremental(
   doc: PDFDocument,
   pdfBytes: Uint8Array,
-  identity: P12Identity,
+  signer: SignerContext,
   options: SignOptions,
   target: FieldTarget | null,
   visible: boolean,
@@ -728,13 +764,13 @@ async function signIncremental(
     rootRef,
     infoRef: hints.infoRef,
   });
-  const bytes = await finalizeSignature(appended.bytes, identity, signingTime);
+  const bytes = await finalizeSignature(appended.bytes, (md) => signer.buildCms(md, signingTime));
   return { bytes, mode: 'incremental' };
 }
 
 // ---- shared byte surgery: ByteRange + Contents placeholders → real values ----
 
-async function finalizeSignature(bytes: Uint8Array, identity: P12Identity, signingTime: Date): Promise<Uint8Array> {
+async function finalizeSignature(bytes: Uint8Array, buildCms: (messageDigest: Uint8Array) => Promise<Uint8Array>): Promise<Uint8Array> {
   let str = byteString(bytes);
   const brIdx = str.indexOf(BYTE_RANGE_PLACEHOLDER);
   if (brIdx < 0) throw new SignError('internal: ByteRange placeholder not found after save');
@@ -758,13 +794,7 @@ async function finalizeSignature(bytes: Uint8Array, identity: P12Identity, signi
   const covered = concatRanges(bytes1, a, b);
   const messageDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', covered as BufferSource));
 
-  const cms = await buildSignedDataAsync({
-    cert: identity.cert,
-    chain: identity.chain,
-    key: identity.key,
-    messageDigest,
-    signingTime,
-  });
+  const cms = await buildCms(messageDigest);
   const cmsHex = toHex(cms);
   if (cmsHex.length > hexLen) {
     throw new SignError(`signature too large for the reserved space (${cmsHex.length} > ${hexLen})`);

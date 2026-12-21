@@ -3,7 +3,7 @@
 // Activity Rail — left vertical icon navigation. Spec: docs/WORKFLOW.md
 // 7 workflow sections + settings entry (opens SettingsModal).
 
-import { Eye, FileText, Highlighter, Home, LayoutGrid, Paperclip, PenLine, Settings, Share2, Shield } from 'lucide-react';
+import { BookMarked, Eye, FileText, Highlighter, Home, LayoutGrid, Paperclip, PenLine, Settings, Share2, Shield } from 'lucide-react';
 import { useAppStore, store } from '@/state/store';
 import type { WorkflowSection } from '@/state/types';
 import { logAction } from '@/engine/audit';
@@ -19,7 +19,7 @@ const SECTIONS: Array<{ id: WorkflowSection; label: string; icon: React.ReactNod
 ];
 
 export function ActivityRail() {
-  const { activeSection, docLoaded, attachments } = useAppStore();
+  const { activeSection, docLoaded, attachments, bookmarks, bookmarksOpen } = useAppStore();
 
   return (
     <nav className="activity-rail" aria-label="Workflow sections">
@@ -54,6 +54,19 @@ export function ActivityRail() {
       >
         <Paperclip size={19} />
         {attachments.length > 0 && <span className="att-badge" aria-hidden="true">{attachments.length}</span>}
+      </button>
+      {/* Task 91: document outline editor — slide-in drawer */}
+      <button
+        className="rail-btn bm-rail-btn"
+        title="Bookmarks (outline)"
+        aria-label={`Bookmarks${bookmarks.length ? ` (${bookmarks.length})` : ''}`}
+        aria-haspopup="dialog"
+        aria-pressed={bookmarksOpen}
+        disabled={!docLoaded}
+        onClick={() => store.toggleBookmarksDrawer()}
+      >
+        <BookMarked size={19} />
+        {bookmarks.length > 0 && <span className="att-badge bm-badge" aria-hidden="true">{bookmarks.length}</span>}
       </button>
       <div className="rail-spacer" />
       <button

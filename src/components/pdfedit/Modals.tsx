@@ -23,6 +23,8 @@ const WatermarkModal = dynamic(() => import('./modals/ProtectModals').then((m) =
 const AdvancedOcrModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.AdvancedOcrModal })));
 const RedactConfirmModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.RedactConfirmModal })));
 const PreflightModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.PreflightModal })));
+const ScanCleanupModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.ScanCleanupModal })));
+const VerifySigModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.VerifySigModal })));
 const DscModal = dynamic(() => import('./modals/DscModal').then((m) => ({ default: m.DscModal })));
 const CompressModal = dynamic(() => import('./modals/AdvancedModals').then((m) => ({ default: m.CompressModal })));
 const ExtractImagesModal = dynamic(() => import('./modals/AdvancedModals').then((m) => ({ default: m.ExtractImagesModal })));
@@ -85,6 +87,12 @@ export function Modals() {
     case 'redactconfirm':
       // Task 90 — save-time confirmation when redaction boxes will burn in
       return <RedactConfirmModal />;
+    case 'scanclean':
+      // Task 91 — Protect → Clean Scan (deskew / whiten / binarize)
+      return <ScanCleanupModal />;
+    case 'verifysig':
+      // Task 91 — Protect → Verify DSC (signature verification panel)
+      return <VerifySigModal />;
     case 'preflight':
       return <PreflightModal />;
     case 'dsc':

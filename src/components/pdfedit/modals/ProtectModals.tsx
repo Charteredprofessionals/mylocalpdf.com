@@ -12,6 +12,7 @@ import { extractPageText, loadDocument, renderPageToDataUrl, type LoadedDocument
 import { triggerAutoDownload } from '@/engine/storage';
 import { logAction } from '@/engine/audit';
 import { loadImageFromUrl, preprocessImageForOcrAsync, type OcrPreprocessStats } from '@/engine/ocrEngine';
+import { digestName } from '@/engine/sign/verify';
 import {
   getOcrWorker,
   markOcrWorkerBusy,
@@ -856,6 +857,292 @@ export function PreflightModal() {
       ) : (
         <p className="hint">No report available — run Preflight from the Export section.</p>
       )}
+    </Modal>
+  );
+}
+
+/* ------------------------ Scan Cleanup (Task 91) ------------------------ */
+
+/**
+ * Protect → Clean Scan: straighten tilted scans (±12° projection-variance
+ * deskew), whiten dingy backgrounds (levels stretch), optional crisp B/W
+ * binarization, 150/200/300 DPI, whole document or the current page. Two
+ * outcomes: Apply to Document (reloads the cleaned bytes into the editor —
+ * page order/sizes preserved so annotations stay valid) or Download Cleaned
+ * PDF. The rebuild is destructive on scoped pages (no text layer) — stated
+ * in the modal, same honesty as the Compress rasterize presets.
+ */
+export function ScanCleanupModal() {
+  const { pdfDoc, fileBytes, pages, currentPageIndex, fileName, docLoaded } = useAppStore();
+  const [deskew, setDeskew] = useState(true);
+  const [whiten, setWhiten] = useState(true);
+  const [binarize, setBinarize] = useState(false);
+  const [dpi, setDpi] = useState(200);
+  const [scope, setScope] = useState<'all' | 'current'>('all');
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState<{ p: number; label: string } | null>(null);
+  const [results, setResults] = useState<Array<{ seq: number; angle: number }>>([]);
+  const [done, setDone] = useState(false);
+  const [pending, setPending] = useState<Uint8Array | null>(null);
+
+  const run = async () => {
+    if (!pdfDoc || !fileBytes || running) return;
+    setRunning(true);
+    setDone(false);
+    setResults([]);
+    setPending(null);
+    setProgress({ p: 0, label: 'Preparing…' });
+    const scopePages = scope === 'current' ? [currentPageIndex] : pages.map((_, i) => i);
+    try {
+      const { cleanupScanToPdfBytes } = await import('@/engine/scanCleanup');
+      const res = await cleanupScanToPdfBytes(
+        pdfDoc,
+        fileBytes,
+        pages,
+        scopePages,
+        { deskew, whiten, binarize, dpi },
+        (p, label) => setProgress({ p, label }),
+      );
+      setResults(res.pages);
+      setPending(res.bytes);
+      setDone(true);
+      logAction('scan-cleanup-run', fileName, `${res.pages.length} pages @${dpi}dpi${binarize ? ' bw' : ''}`);
+    } catch (e) {
+      store.toast(`Scan cleanup failed: ${e instanceof Error ? e.message : 'unknown'}`);
+      logAction('scan-cleanup-failed', fileName, e instanceof Error ? e.message : String(e));
+    } finally {
+      setRunning(false);
+      setProgress(null);
+    }
+  };
+
+  const applyToDoc = () => {
+    if (!pending) return;
+    const base = fileName.replace(/\.pdf$/i, '') || 'document';
+    store.closeModal();
+    void store.applyCleanedScan(pending, `${base}-cleaned.pdf`);
+  };
+
+  const download = () => {
+    if (!pending) return;
+    const base = fileName.replace(/\.pdf$/i, '') || 'document';
+    triggerAutoDownload(`${base}-cleaned.pdf`, pending as unknown as BlobPart, 'application/pdf');
+    store.toast('Cleaned PDF downloading');
+    logAction('scan-cleanup-download', fileName, `${results.length} pages`);
+  };
+
+  return (
+    <Modal
+      title="Clean scan — deskew & whiten"
+      onClose={() => store.closeModal()}
+      footer={
+        <>
+          <button className="btn" onClick={() => store.closeModal()} disabled={running}>Cancel</button>
+          <button className="btn" onClick={run} disabled={running || !docLoaded} data-testid="scanclean-run">
+            {running ? <Loader2 size={14} className="pe-spin" /> : <Sparkles size={14} />} {running ? 'Cleaning…' : 'Run cleanup'}
+          </button>
+          <button className="btn" onClick={applyToDoc} disabled={!done || running} data-testid="scanclean-apply">
+            Apply to document
+          </button>
+          <button className="btn primary" onClick={download} disabled={!done || running} data-testid="scanclean-download">
+            <Download size={14} /> Download cleaned PDF
+          </button>
+        </>
+      }
+    >
+      <p className="hint">
+        Straightens tilted scans (up to ±12°), whitens dingy gray backgrounds, and can binarize to
+        crisp black-and-white. Cleaned pages are re-rendered at the chosen DPI — their text layer is
+        replaced by the cleaned image (run Advanced OCR afterwards to restore searchability).
+        Pages outside the scope are kept verbatim.
+      </p>
+
+      <div className="field">
+        <span className="field-label">Corrections</span>
+        <span className="check-row">
+          <input id="sc-deskew" type="checkbox" checked={deskew} onChange={(e) => setDeskew(e.target.checked)} disabled={running} />
+          <label htmlFor="sc-deskew">Deskew — straighten tilted pages (±12°)</label>
+        </span>
+        <span className="check-row">
+          <input id="sc-whiten" type="checkbox" checked={whiten} onChange={(e) => setWhiten(e.target.checked)} disabled={running} />
+          <label htmlFor="sc-whiten">Whiten — stretch levels so gray backgrounds go white</label>
+        </span>
+        <span className="check-row">
+          <input id="sc-bw" type="checkbox" checked={binarize} onChange={(e) => setBinarize(e.target.checked)} disabled={running} data-testid="scanclean-binarize" />
+          <label htmlFor="sc-bw">Black &amp; white — crisp 1:1 binarization (smaller file, no anti-aliasing)</label>
+        </span>
+      </div>
+
+      <div className="field-row">
+        <div className="field">
+          <label className="field-label" htmlFor="sc-dpi">Render DPI</label>
+          <select id="sc-dpi" className="pe-select" value={dpi} onChange={(e) => setDpi(parseInt(e.target.value, 10))} disabled={running}>
+            <option value={150}>150 — draft</option>
+            <option value={200}>200 — standard</option>
+            <option value={300}>300 — print</option>
+          </select>
+        </div>
+        <div className="field">
+          <label className="field-label" htmlFor="sc-scope">Scope</label>
+          <select id="sc-scope" className="pe-select" value={scope} onChange={(e) => setScope(e.target.value as 'all' | 'current')} disabled={running} data-testid="scanclean-scope">
+            <option value="all">All pages ({pages.length})</option>
+            <option value="current">Current page only ({currentPageIndex + 1})</option>
+          </select>
+        </div>
+      </div>
+
+      {running && progress && (
+        <div className="ocr-progress" data-testid="scanclean-progress" role="status" aria-live="polite">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+            <Loader2 size={14} className="pe-spinner" />
+            <span>{progress.label}</span>
+            <span style={{ marginLeft: 'auto', fontWeight: 600 }}>{Math.round(progress.p * 100)}%</span>
+          </div>
+          <div className="task-progress" style={{ marginTop: 6 }} aria-hidden="true">
+            <div style={{ width: `${Math.round(progress.p * 100)}%` }} />
+          </div>
+        </div>
+      )}
+
+      {done && (
+        <div className="field" data-testid="scanclean-results">
+          <span className="field-label">Result</span>
+          <p className="hint">
+            {results.length} page{results.length === 1 ? '' : 's'} cleaned at {dpi} DPI
+            {results.some((r) => r.angle !== 0)
+              ? ` — deskewed: ${results.filter((r) => r.angle !== 0).map((r) => `p${r.seq + 1} ${r.angle > 0 ? '+' : ''}${r.angle.toFixed(1)}°`).join(', ')}`
+              : ' — no tilt detected'}
+            . Apply reloads the cleaned pages into the editor; Download saves them as a new PDF.
+          </p>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/* ------------------------ Verify DSC (Task 91) ------------------------ */
+
+const VERDICT_META: Record<string, { label: string; cls: string }> = {
+  'integrity-verified': { label: 'Integrity Verified', cls: 'ok' },
+  'altered-after-signing': { label: 'Altered After Signing', cls: 'danger' },
+  'signed-revision-intact': { label: 'Signed Revision Intact', cls: 'warn' },
+  'metadata-only': { label: 'Metadata Only', cls: 'warn' },
+  invalid: { label: 'Invalid Signature', cls: 'danger' },
+};
+
+/**
+ * Protect → Verify DSC: inspects every /FT /Sig field + PKCS#7 certificate in
+ * the opened document — Signer CN, Issuer, signing time, certificate validity,
+ * digest algorithm, ByteRange whole-document coverage, and a Web Crypto
+ * digest-integrity verdict computed from the file's own bytes.
+ */
+export function VerifySigModal() {
+  const { fileBytes, docLoaded } = useAppStore();
+  const [results, setResults] = useState<import('@/engine/sign/verify').SignatureVerification[] | null>(null);
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async () => {
+    if (!fileBytes) return;
+    setRunning(true);
+    setError(null);
+    try {
+      const { verifyPdfSignatures } = await import('@/engine/sign/verify');
+      const r = await verifyPdfSignatures(fileBytes);
+      setResults(r);
+      logAction('verify-dsc', 'panel', `${r.length} signature(s)`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Verification failed');
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!docLoaded || !fileBytes) return;
+    // deferred: the run body flips local state, and the react-hooks v6 rule
+    // rightly rejects synchronous setState inside an effect body — the timer
+    // moves it into a callback (also cancels on fast close)
+    const t = setTimeout(() => void run(), 0);
+    return () => clearTimeout(t);
+  }, [docLoaded, fileBytes]);
+
+  const fmt = (d: Date | null) => (d ? d.toLocaleString('en-IN', { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'short' }) + ' UTC' : '—');
+
+  return (
+    <Modal
+      title="Verify digital signatures"
+      onClose={() => store.closeModal()}
+      footer={
+        <>
+          <button className="btn" onClick={() => void run()} disabled={running || !docLoaded} data-testid="verifysig-rerun">
+            {running ? 'Checking…' : 'Re-check'}
+          </button>
+          <button className="btn primary" onClick={() => store.closeModal()}>Close</button>
+        </>
+      }
+    >
+      <p className="hint">
+        Every <b>/Sig</b> form field is inspected: the PKCS#7 certificate (signer, issuer,
+        validity window, digest algorithm), the <b>/ByteRange</b> coverage, and the recomputed
+        SHA-256 over the covered byte ranges — verified with Web Crypto against the certificate's
+        public key. Nothing is uploaded; the file stays in this tab.
+      </p>
+
+      {running && <div className="hint" data-testid="verifysig-running">Analyzing signatures…</div>}
+      {error && <p className="hint" role="alert" style={{ color: 'var(--danger, #dc2626)' }}>{error}</p>}
+
+      {results && results.length === 0 && (
+        <div className="field" data-testid="verifysig-none">
+          <p className="hint">This document carries no digital signatures.</p>
+        </div>
+      )}
+
+      {results && results.map((r, i) => {
+        const meta = VERDICT_META[r.verdict] ?? VERDICT_META.invalid;
+        const certValid = r.cert && r.signingTime
+          ? r.signingTime >= r.cert.notBefore && r.signingTime <= r.cert.notAfter
+          : null;
+        return (
+          <div className="vsig-card" key={`${r.fieldName}-${i}`} data-testid="vsig-card">
+            <div className="vsig-head">
+              <span className={`vsig-chip vsig-${meta.cls}`} data-testid={`vsig-verdict-${i}`}>
+                {meta.label}
+              </span>
+              <b className="vsig-field">{r.fieldName}</b>
+            </div>
+            <div className="vsig-note">{r.note}</div>
+            <table className="vsig-table">
+              <tbody>
+                <tr><th>Signer</th><td>{r.signerCN ?? '—'}</td></tr>
+                <tr><th>Issuer</th><td>{r.issuerCN ?? '—'}</td></tr>
+                <tr><th>Signed at</th><td>{fmt(r.signingTime)}</td></tr>
+                <tr>
+                  <th>Certificate validity</th>
+                  <td>
+                    {r.cert ? `${fmt(r.cert.notBefore)} → ${fmt(r.cert.notAfter)}` : '—'}
+                    {certValid !== null && (
+                      <span className={certValid ? 'vsig-ok-inline' : 'vsig-bad-inline'}>
+                        {certValid ? ' · valid at signing time' : ' · NOT valid at signing time'}
+                      </span>
+                    )}
+                  </td>
+                </tr>
+                <tr><th>Digest algorithm</th><td>{digestName(r.digestOid)}</td></tr>
+                <tr>
+                  <th>ByteRange coverage</th>
+                  <td>
+                    {r.byteRange ? `[${r.byteRange.join(' ')}] — ${r.coversWholeDocument ? 'covers the whole document' : 'covers a partial revision'}` : '—'}
+                  </td>
+                </tr>
+                <tr><th>RSA signature check</th><td>{r.rsaVerified === true ? 'verified' : r.rsaVerified === false ? 'FAILED' : 'not attempted (non-RSA or unsupported key)'}</td></tr>
+                <tr><th>Recomputed digest</th><td className="vsig-mono">{r.computedDigestHex ?? '—'}{r.signedDigestHex ? ` vs signed ${r.signedDigestHex}` : ''}</td></tr>
+                {r.error && <tr><th>Detail</th><td>{r.error}</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        );
+      })}
     </Modal>
   );
 }

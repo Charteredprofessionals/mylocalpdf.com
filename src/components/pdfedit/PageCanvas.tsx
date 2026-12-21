@@ -66,6 +66,9 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
   // Task 26: embedded-image placements (hit-test target for Select) + replacements
   const fileBytes = useAppSelector((s) => s.fileBytes);
   const imageReplacements = useAppSelector((s) => s.imageReplacements);
+  // Task 91: unsigned signature fields of the SOURCE document — the Sign-Here
+  // overlay lists them as clickable blue targets on their own page
+  const sigFields = useAppSelector((s) => s.sigFields);
   const [imageRects, setImageRects] = useState<ImagePlacement[]>([]);
   useEffect(() => {
     let dead = false;
@@ -330,6 +333,50 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
   const creatingTool = creating && activeTool !== 'select';
   const overlayInteractive = creatingTool || activeTool === 'select' || activeTool === 'edittext' || activeTool === 'crop' || activeTool === 'eraser';
 
+  // ---- Task 91: Sign-Here targets (unsigned /FT /Sig widgets on this page) ----
+  // Hidden while a creation tool is active: a drag that starts inside a target
+  // box must place an annotation, not open the DSC dialog.
+  const sigTargets = (() => {
+    if (creatingTool || sigFields.length === 0) return [];
+    const W = page.width;
+    const H = page.height;
+    return sigFields
+      .filter((f) => !f.signed && f.page === page.originalIndex + 1 && f.rect)
+      .map((f) => {
+        const r = f.rect!;
+        let dx: number;
+        let dy: number;
+        let dw: number;
+        let dh: number;
+        switch (page.rotation) {
+          case 90:
+            dx = H - (r.y + r.h);
+            dy = r.x;
+            dw = r.h;
+            dh = r.w;
+            break;
+          case 180:
+            dx = W - (r.x + r.w);
+            dy = r.y;
+            dw = r.w;
+            dh = r.h;
+            break;
+          case 270:
+            dx = r.y;
+            dy = W - (r.x + r.w);
+            dw = r.h;
+            dh = r.w;
+            break;
+          default:
+            dx = r.x;
+            dy = H - (r.y + r.h);
+            dw = r.w;
+            dh = r.h;
+        }
+        return { field: f, dx, dy, dw, dh };
+      });
+  })();
+
   // crop rect shown: draft during drag > pending confirm > committed page crop;
   // the margins-crop panel streams a visual-only preview for its current page
   const marginShown =
@@ -406,6 +453,25 @@ export const PageCanvas = memo(function PageCanvas({ page, sequenceIndex, pdfDoc
               className="search-highlight active"
               style={{ left: r.x * zoom, top: r.y * zoom, width: r.w * zoom, height: r.h * zoom }}
             />
+          ))}
+        </div>
+      )}
+      {sigTargets.length > 0 && (
+        <div className="sig-layer">
+          {sigTargets.map(({ field, dx, dy, dw, dh }) => (
+            <button
+              key={field.refNum}
+              type="button"
+              className="sig-target-box"
+              data-testid="sig-target"
+              data-sig-field={field.name}
+              style={{ left: dx * zoom, top: dy * zoom, width: dw * zoom, height: dh * zoom }}
+              title={`Sign field “${field.name}” (page ${field.page ?? '?'}) — opens the DSC dialog with this field pre-selected`}
+              aria-label={`Sign signature field ${field.name}`}
+              onClick={() => store.openDscForField(field)}
+            >
+              <span className="sig-target-label">Sign Here</span>
+            </button>
           ))}
         </div>
       )}

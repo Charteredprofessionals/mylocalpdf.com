@@ -48,8 +48,9 @@ const FROM_PDF: Row[] = [
   { ext: 'RTF', label: 'Rich Text Format', status: 'partial', note: 'Plain text in a minimal RTF wrapper — styling not reconstructed' },
   { ext: 'Searchable OCR PDF', label: 'Advanced OCR text layer', status: 'full', note: 'Protect → Advanced OCR recognizes scanned pages and burns an invisible, positioned text layer — reopen in the editor to edit it' },
   { ext: 'DOCX', label: 'Word export', status: 'full', note: 'Text layer clustered into paragraphs with headings, bold/italic and table-grid reconstruction; scanned pages are OCR-recognized' },
+  { ext: 'XLSX', label: 'Excel export', status: 'full', note: 'One worksheet per page — positioned text clustered into table grids, numeric cells typed, header row bold; scanned pages are OCR-recognized' },
+  { ext: 'PPTX', label: 'PowerPoint export', status: 'full', note: 'One full-bleed high-resolution slide per page (200 DPI) with the original aspect ratio as the slide size' },
   { ext: 'EPUB 3.0', label: 'E-book export', status: 'full', note: 'Compliant EPUB (mimetype, OPF, NCX, per-page XHTML chapters); scanned books are OCR-recognized' },
-  { ext: 'XLSX · PPTX', label: 'Office exports', status: 'no', note: 'Faithful spreadsheet/slide export needs a full layout engine — not faked in-browser' },
 ];
 
 function Section({ title, icon, rows }: { title: string; icon: React.ReactNode; rows: Row[] }) {

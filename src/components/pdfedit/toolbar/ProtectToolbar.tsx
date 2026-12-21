@@ -2,7 +2,7 @@
 
 // Protect tab toolbar. Split verbatim from Toolbars.tsx (tech-debt #4).
 
-import { Droplets, FileBadge, Hash, LayoutPanelTop, Lock, ScanSearch, Signature, Stamp, Unlock } from 'lucide-react';
+import { Droplets, FileBadge, Hash, LayoutPanelTop, Lock, ScanSearch, ShieldCheck, Signature, Stamp, Unlock, Wand2 } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
 // Task 51: lazy — see ExportToolbar (exportActions links pdf-lib).
 const ex = (pick: (m: typeof import('../exportActions')) => unknown) =>
@@ -62,11 +62,25 @@ export function ProtectToolbar() {
         <button className="tool-btn" onClick={() => store.openModal('advancedocr')} title="Recognize scanned pages — burn an invisible, searchable text layer">
           <ScanSearch size={15} /> Advanced OCR
         </button>
+        <button
+          className="tool-btn"
+          onClick={() => store.openModal('scanclean')}
+          title="Clean scan — straighten tilted pages (±12°), whiten dingy backgrounds, optional crisp black-and-white at 150/200/300 DPI"
+        >
+          <Wand2 size={15} /> Clean scan
+        </button>
         <button className="tool-btn" onClick={rebuildDecrypted} title="Download a copy without a password (pages re-rendered as images)">
           <Unlock size={15} /> Rebuild decrypted
         </button>
       </div>
       <div className="toolbar-group">
+        <button
+          className="tool-btn"
+          onClick={() => store.openModal('verifysig')}
+          title="Verify signatures — signer, issuer, validity, digest integrity and ByteRange coverage of every /Sig field"
+        >
+          <ShieldCheck size={15} /> Verify DSC
+        </button>
         <button className="tool-btn" onClick={() => store.openModal('watermark')}>
           <Droplets size={15} /> Watermark{watermark ? ' ✓' : ''}
         </button>

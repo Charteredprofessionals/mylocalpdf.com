@@ -29,13 +29,12 @@ import type { ToastKind } from './appState';
 import { invalidateImageAnalysis } from '@/engine/imageReplaceShared';
 import { destroyPdfDoc, loadDocument, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import type { SearchMatch, SearchRect, SearchStatus } from '@/engine/textSearch';
-import type {
-  ThemeName,
-  ToolType,
-  WorkflowSection,
-  PageInfo,
-  AnyAnnotation,
-} from './types';
+import type { BookmarkItem } from '@/engine/bookmarks';
+// VALUE imports from engine/bookmarks would drag pdf-lib into the first-load
+// graph (Task 86 diet) — the cap is duplicated here as a literal; the engine
+// re-clamps on write, so drift is impossible to exploit.
+const MAX_BOOKMARK_LEVEL = 3;
+import type { ThemeName, ToolType, WorkflowSection, PageInfo, AnyAnnotation } from './types';
 
 import { initialState, EMPTY_SEARCH_MATCHES, type AppState, type ModalId, type NewAnnotation, type ToolDefaults } from './appState';
 import { normalizeAnnotations } from './normalize';
@@ -299,6 +298,85 @@ const base = {
     set({ modal: null, linkTargetId: null });
   },
 
+  // ---- bookmarks (document outline) editor — Task 91 ----
+
+  toggleBookmarksDrawer() {
+    set({ bookmarksOpen: !getState().bookmarksOpen });
+  },
+
+  /** Replace the whole list (drawer ops may batch). */
+  setBookmarks(items: BookmarkItem[]) {
+    set({ bookmarks: items });
+  },
+
+  /** Add a bookmark for the current page (level 0, appended at the end). */
+  addBookmark() {
+    const s = getState();
+    const page = s.pages[s.currentPageIndex];
+    if (!page) return;
+    const items = [...s.bookmarks, {
+      id: uid(),
+      title: `Page ${s.currentPageIndex + 1}`,
+      pageIndex: s.currentPageIndex,
+      level: 0,
+    }];
+    set({ bookmarks: items, bookmarksOpen: true });
+    logAction('bookmark-add', s.fileName, `page ${s.currentPageIndex + 1}`);
+  },
+
+  updateBookmark(id: string, patch: { title?: string; pageIndex?: number }) {
+    set({ bookmarks: getState().bookmarks.map((b) => (b.id === id ? { ...b, ...patch } : b)) });
+  },
+
+  /** Nest one level deeper (max 3); only legal when an earlier item sits at
+   *  the same level (it becomes the parent). */
+  indentBookmark(id: string) {
+    const s = getState();
+    const idx = s.bookmarks.findIndex((b) => b.id === id);
+    if (idx <= 0) return;
+    const item = s.bookmarks[idx];
+    const prev = s.bookmarks[idx - 1];
+    if (item.level >= prev.level + 1 || item.level >= MAX_BOOKMARK_LEVEL) return;
+    set({ bookmarks: s.bookmarks.map((b) => (b.id === id ? { ...b, level: b.level + 1 } : b)) });
+  },
+
+  /** Flatten one level (min 0). */
+  outdentBookmark(id: string) {
+    const s = getState();
+    set({ bookmarks: s.bookmarks.map((b) => (b.id === id ? { ...b, level: Math.max(0, b.level - 1) } : b)) });
+  },
+
+  /** Swap with the adjacent flat-list entry (up = −1, down = +1). */
+  moveBookmark(id: string, dir: -1 | 1) {
+    const s = getState();
+    const idx = s.bookmarks.findIndex((b) => b.id === id);
+    const next = idx + dir;
+    if (idx < 0 || next < 0 || next >= s.bookmarks.length) return;
+    const items = [...s.bookmarks];
+    [items[idx], items[next]] = [items[next], items[idx]];
+    set({ bookmarks: items });
+  },
+
+  deleteBookmark(id: string) {
+    set({ bookmarks: getState().bookmarks.filter((b) => b.id !== id) });
+  },
+
+  // ---- signature fields (Sign-Here overlay + DSC preselect) — Task 91 ----
+
+  /** Overlay click: stash the target field, then open the DSC modal. */
+  openDscForField(field: { refNum: number; name: string; page: number | null }) {
+    set({
+      sigFieldTarget: { refNum: field.refNum, name: field.name, page: field.page ?? 0 },
+      modal: 'dsc',
+      linkTargetId: null,
+    });
+    logAction('sign-here', field.name, `field ${field.refNum}${field.page ? ` page ${field.page}` : ''}`);
+  },
+
+  setSigFieldTarget(target: { refNum: number; name: string; page: number } | null) {
+    set({ sigFieldTarget: target });
+  },
+
   select(id: string | null) {
     const ann = id ? getState().annotations.find((a) => a.id === id) : null;
     // annotation selection supersedes the embedded-image card (Task 26)
@@ -351,6 +429,12 @@ const base = {
       attachmentsDrawerOpen: false,
       hasDigitalSignatures: false,
       signatureGateAck: false,
+      // Task 91: bookmarks + signature fields are per-document — reset until
+      // the async source parse lands (hydrateDocExtras, off the open path)
+      bookmarks: [],
+      bookmarksOpen: false,
+      sigFields: [],
+      sigFieldTarget: null,
       recovery: null,
       passwordGate: null,
       // task 83: search highlights belong to the previous document — the bar
@@ -368,6 +452,23 @@ const base = {
     // (parse must not delay first render; identity-guarded against doc switch;
     // hook is bound after the attachment action group exists — see its comment)
     loadSourceAttachmentsHook?.(bytes);
+    // Task 91: hydrate the outline + signature-field listings the same way —
+    // dynamic imports keep pdf-lib off the critical path (identity-guarded:
+    // a doc switch mid-parse discards the stale result)
+    void (async () => {
+      try {
+        const [{ loadBookmarks }, { listSignatureFields }] = await Promise.all([
+          import('@/engine/bookmarks'),
+          import('@/engine/sign/pdfsign'),
+        ]);
+        const [bms, sigs] = await Promise.all([loadBookmarks(bytes), listSignatureFields(bytes)]);
+        if (getState().fileBytes !== bytes) return; // the user opened another file
+        set({ bookmarks: bms, sigFields: sigs });
+        logAction('doc-extras', fileName, `${bms.length} bookmarks, ${sigs.length} sig fields`);
+      } catch {
+        // non-fatal: outline/field listing is best-effort
+      }
+    })();
     // M-04: the previous document's pdf.js proxy is unreferenced now — tear
     // down its worker and parsed data AFTER the swap (in-flight renders on it
     // reject; the render hook's cancel/epoch handling discards them).
@@ -378,6 +479,55 @@ const base = {
     // (Encrypted opens resolve here only after the password gate succeeds.)
     const pendingModal = getState().pendingModal;
     if (pendingModal) set({ pendingModal: null, modal: pendingModal, linkTargetId: null });
+  },
+
+  /** Task 91: swap the document bytes for the Clean-Scan rebuild. The engine
+   *  guarantees the page ORDER, COUNT and SIZES are preserved (out-of-scope
+   *  pages are copied verbatim), so annotations and export configs survive;
+   *  the session history resets (the apply IS the user's commit). */
+  async applyCleanedScan(bytes: Uint8Array, fileName: string): Promise<void> {
+    const prevDoc = getState().pdfDoc;
+    const { pdfDoc, pages } = await loadDocument(bytes, undefined, undefined);
+    if (pages.length !== getState().pages.length) {
+      // defensive: the rebuild always keeps the page count — never half-swap
+      destroyPdfDoc(pdfDoc);
+      toastNow('Cleaned scan returned a different page count — reload aborted', 'warn');
+      return;
+    }
+    invalidateImageAnalysis(); // cleaned pages carry new image XObjects
+    clearPendingAttachmentOp();
+    setHistory(new HistoryManager({ annotations: getState().annotations, pages }));
+    set({
+      fileName,
+      fileBytes: bytes,
+      pdfDoc,
+      pages,
+      currentPageIndex: Math.min(getState().currentPageIndex, pages.length - 1),
+      docLoaded: true,
+      selectedImage: null,
+      // the raster rebuild strips signatures and outlines from the bytes —
+      // the listings must not claim otherwise
+      hasDigitalSignatures: false,
+      signatureGateAck: false,
+      bookmarks: [],
+      bookmarksOpen: false,
+      sigFields: [],
+      sigFieldTarget: null,
+      recovery: null,
+      passwordGate: null,
+    });
+    destroyPdfDoc(prevDoc);
+    void (async () => {
+      try {
+        const { listSignatureFields } = await import('@/engine/sign/pdfsign');
+        if (getState().fileBytes !== bytes) return;
+        set({ sigFields: await listSignatureFields(bytes) });
+      } catch {
+        // best-effort
+      }
+    })();
+    logAction('scan-cleanup-apply', fileName, `${pages.length} pages`);
+    toastNow(`Cleaned scan applied — ${fileName}`);
   },
 };
 

@@ -69,6 +69,7 @@ export async function savePdfNow(opts: { skipRedactConfirm?: boolean } = {}): Pr
       imageReplacements: s.imageReplacements,
       attachments: s.attachments,
       attachmentsOpenOnLaunch: s.attachmentsOpenOnLaunch,
+      outline: s.bookmarks.length > 0 ? s.bookmarks : undefined,
       burnDpi: s.prefs.burnDpi,
       burnJpegQuality: s.prefs.burnJpegQuality,
     });
@@ -355,6 +356,7 @@ export async function getExportedStateBytes(label: string): Promise<Uint8Array> 
       imageReplacements: s.imageReplacements,
       attachments: s.attachments,
       attachmentsOpenOnLaunch: s.attachmentsOpenOnLaunch,
+      outline: s.bookmarks.length > 0 ? s.bookmarks : undefined,
       burnDpi: s.prefs.burnDpi,
       burnJpegQuality: s.prefs.burnJpegQuality,
     });
@@ -582,6 +584,88 @@ export async function convertToEpub(): Promise<void> {
     logAction('convert-epub-error', s.fileName, error instanceof Error ? error.message : String(error));
   } finally {
     // Release the temporary pdf.js document (see convertToDocx).
+    if (fresh) {
+      try {
+        await fresh.pdfDoc.loadingTask.destroy();
+      } catch {
+        // destroy best-effort
+      }
+    }
+    store.setBackgroundTask(null);
+  }
+}
+
+/** PDF → Excel (.xlsx): one worksheet per page (positioned text clustered
+ *  into table grids; numeric cells typed; header row bold), scanned pages
+ *  OCR-recognized automatically. X-01 contract: converts the EXPORTED
+ *  (redacted, edited) document, never the live one. */
+export async function convertToXlsx(): Promise<void> {
+  const s = store.getSnapshot();
+  if (!s.pdfDoc || !s.docLoaded) return;
+  let fresh: LoadedDocument | null = null;
+  try {
+    fresh = await loadExportedDoc('Preparing secure export…');
+    const task = { id: `xlsx-${Date.now()}`, label: 'Converting to Excel (.xlsx)', progress: 0, startedAt: Date.now() };
+    store.setBackgroundTask(task);
+    const infos = exportedPageInfos(fresh, s.pages);
+    const scanned = await countTextlessPages(fresh.pdfDoc, infos);
+    if (scanned > 0) {
+      store.toast(`Scanned document detected — auto-OCRing ${scanned} page${scanned === 1 ? '' : 's'} (${ocrLangLabel(s.ocrLanguage)}) before converting`);
+      logAction('convert-autocr', s.fileName, `${scanned} textless page(s), lang ${s.ocrLanguage}`);
+    }
+    const { convertPdfToXlsx } = await import('@/engine/office/pdfToXlsx');
+    const bytes = await convertPdfToXlsx(fresh.pdfDoc, infos, {
+      ocrLanguage: s.ocrLanguage,
+      onProgress: (p, status) => {
+        store.setBackgroundTask({ ...task, progress: p, label: `Excel: ${status}` });
+      },
+    });
+    const base = s.fileName.replace(/\.pdf$/i, '') || 'document';
+    triggerAutoDownload(`${base}.xlsx`, bytes as unknown as BlobPart, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    store.toast('Excel workbook exported (.xlsx)');
+    logAction('convert-xlsx', s.fileName, `${s.pages.length} sheets`);
+  } catch (error) {
+    store.toast(`Excel conversion failed: ${error instanceof Error ? error.message : 'unknown'}`);
+    logAction('convert-xlsx-error', s.fileName, error instanceof Error ? error.message : String(error));
+  } finally {
+    if (fresh) {
+      try {
+        await fresh.pdfDoc.loadingTask.destroy();
+      } catch {
+        // destroy best-effort
+      }
+    }
+    store.setBackgroundTask(null);
+  }
+}
+
+/** PDF → PowerPoint (.pptx): one full-bleed high-resolution slide per page,
+ *  original aspect ratio preserved via a custom slide size. Same secure-
+ *  export discipline as every derived-format flow (X-01). */
+export async function convertToPptx(): Promise<void> {
+  const s = store.getSnapshot();
+  if (!s.pdfDoc || !s.docLoaded) return;
+  let fresh: LoadedDocument | null = null;
+  try {
+    fresh = await loadExportedDoc('Preparing secure export…');
+    const task = { id: `pptx-${Date.now()}`, label: 'Converting to PowerPoint (.pptx)', progress: 0, startedAt: Date.now() };
+    store.setBackgroundTask(task);
+    const infos = exportedPageInfos(fresh, s.pages);
+    const { convertPdfToPptx } = await import('@/engine/office/pdfToPptx');
+    const bytes = await convertPdfToPptx(fresh.pdfDoc, infos, {
+      dpi: 200,
+      onProgress: (p, status) => {
+        store.setBackgroundTask({ ...task, progress: p, label: `PowerPoint: ${status}` });
+      },
+    });
+    const base = s.fileName.replace(/\.pdf$/i, '') || 'document';
+    triggerAutoDownload(`${base}.pptx`, bytes as unknown as BlobPart, 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+    store.toast('PowerPoint presentation exported (.pptx)');
+    logAction('convert-pptx', s.fileName, `${s.pages.length} slides`);
+  } catch (error) {
+    store.toast(`PowerPoint conversion failed: ${error instanceof Error ? error.message : 'unknown'}`);
+    logAction('convert-pptx-error', s.fileName, error instanceof Error ? error.message : String(error));
+  } finally {
     if (fresh) {
       try {
         await fresh.pdfDoc.loadingTask.destroy();
