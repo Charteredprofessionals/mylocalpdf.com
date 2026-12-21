@@ -216,7 +216,7 @@ CHECKS = [
     ("src/engine/redact.ts", 1, 8, r"REMOVES|glyph", "redact header"),
     ("src/engine/redact.ts", 652, 687, r"kill|mul|box", "kill boxes"),
     ("src/engine/pdfExporter.ts", 11, 24, r"pdf-lib|fontkit", "exporter imports"),
-    ("src/engine/pdfExporter.ts", 869, 876, r"exportModifiedPdfCore", "core entry"),
+    ("src/engine/pdfExporter.ts", 877, 884, r"exportModifiedPdfCore", "core entry"),
     ("src/engine/pdfExporter.ts", 73, 77, r"\.set\(", "Map set site (ttf cache)"),
     ("src/engine/attachments.ts", 499, 503, r"applyAttachmentsToDoc", "attachment apply"),
     ("src/engine/convert.ts", 430, 436, r"JSZip|jszip", "convert zip"),

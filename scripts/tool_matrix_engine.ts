@@ -31,6 +31,21 @@ const PNG = '/home/z/my-project/upload/pasted_image_1793113251276.png';
 
 __setUtilForTests({ transform: (m1: number[], m2: number[]) => Util.transform(m1, m2) });
 
+// Task 89 — system-text draws (watermark/Bates/header/footer) now fetch
+// metric-compatible TTFs from /fonts/; serve them from disk headlessly.
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+const realFetch = globalThis.fetch.bind(globalThis);
+(globalThis as unknown as { fetch: typeof fetch }).fetch = (async (url: unknown, init?: unknown) => {
+  const s = String(url);
+  if (s.startsWith('/fonts/')) {
+    const p = join('public', s);
+    if (!existsSync(p)) return new Response('not found', { status: 404 });
+    return new Response(readFileSync(p), { status: 200 });
+  }
+  return realFetch(s as string, init as RequestInit | undefined);
+}) as typeof fetch;
+
 let pass = 0;
 let fail = 0;
 const rows: string[] = [];

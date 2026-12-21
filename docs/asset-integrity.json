@@ -23,6 +23,46 @@
       "sha256": "f6418f708baede9789daef5d458c0f53d2a888af9820e8062934e504fedc6595"
     },
     {
+      "path": "fonts/ComicNeue-Bold.ttf",
+      "bytes": 55716,
+      "sha256": "3e7e5fccfd7e0788f317b43312151c1bd5cf058c9697a8d83eac3939050bd61e"
+    },
+    {
+      "path": "fonts/ComicNeue-BoldItalic.ttf",
+      "bytes": 55928,
+      "sha256": "5c312c2a2fa64eee82f3b87fcfab8f3b12a5e59b043124401d322eb323cfbf16"
+    },
+    {
+      "path": "fonts/ComicNeue-Italic.ttf",
+      "bytes": 54392,
+      "sha256": "e06bfd1552f5c9464c5665733ffd69239b0593885dbb9e059688a5900f78cf98"
+    },
+    {
+      "path": "fonts/ComicNeue-Regular.ttf",
+      "bytes": 57248,
+      "sha256": "a0ee5a37c8b27c4db0700137d928598b1e23b0089e1546a8961909176b779360"
+    },
+    {
+      "path": "fonts/Cousine-Bold.ttf",
+      "bytes": 298048,
+      "sha256": "17c8a7245156d2253531c9e529474937b09d9f641c5ae7695c5e33f22822eef4"
+    },
+    {
+      "path": "fonts/Cousine-BoldItalic.ttf",
+      "bytes": 308292,
+      "sha256": "848e858726fee0ae27b754e4cd6a2755209bf1428a8c91f747696d58c33906c3"
+    },
+    {
+      "path": "fonts/Cousine-Italic.ttf",
+      "bytes": 306880,
+      "sha256": "ea2a76ae3d0ece9cd59f0d30fdc08dd70e8f5f457beee5b0852a7b50c2286c7c"
+    },
+    {
+      "path": "fonts/Cousine-Regular.ttf",
+      "bytes": 296856,
+      "sha256": "1da22250675fc4c42fcf3a9736c44bc0570516105331443b663fd5cfbd1412fe"
+    },
+    {
       "path": "fonts/DejaVuSans-Bold.ttf",
       "bytes": 708920,
       "sha256": "a4c5bc453ca281d90ea079e596da7ae0dfeb5777497c29ec254e76d97ff6f890"
@@ -41,6 +81,26 @@
       "path": "fonts/DejaVuSerif.ttf",
       "bytes": 380660,
       "sha256": "8cb29f7db250ebb2551a6ce2c1e0bfd5a0eb520e9e233370db0493e82e1f36f7"
+    },
+    {
+      "path": "fonts/Inter-Bold.ttf",
+      "bytes": 715204,
+      "sha256": "e6c172fd8a2f957414a7a63ec8deb7f2aa239182394cfa5ee2ea6927c6194389"
+    },
+    {
+      "path": "fonts/Inter-BoldItalic.ttf",
+      "bytes": 732964,
+      "sha256": "858eff8227a495097364ad2b90fb4602c4f55ddec01663b61d7391fe51266322"
+    },
+    {
+      "path": "fonts/Inter-Italic.ttf",
+      "bytes": 699224,
+      "sha256": "1cbe9c8cd83a2b04a0b8bd7b0ff1372a56e0935feea33aa132d91c2899291542"
+    },
+    {
+      "path": "fonts/Inter-Regular.ttf",
+      "bytes": 680240,
+      "sha256": "529be850e06f62f8904f22bda77e45bde4834498fdbec4ff4201fa3177447a3a"
     },
     {
       "path": "fonts/LiberationSans-Bold.ttf",

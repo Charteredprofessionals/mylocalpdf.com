@@ -17,7 +17,25 @@
  *   B5  custom burn options ride the same fail-open path (no new failure modes)
  */
 import { PDFDocument, StandardFonts, PDFName, PDFRawStream, PDFArray, decodePDFRawStream, rgb } from 'pdf-lib';
-import { exportModifiedPdf, collectTextEditedPages, resolveBurnDpi, resolveBurnQuality } from '../src/engine/pdfExporter';
+import { exportModifiedPdf } from '../src/engine/exportOps';
+import { collectTextEditedPages, resolveBurnDpi, resolveBurnQuality } from '../src/engine/pdfExporter';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+
+// Task 89 — text annotations now fetch metric-compatible TTFs from /fonts/;
+// serve them from disk so the export path runs headlessly (the harness could
+// not even load before this batch — see the repaired exportModifiedPdf import).
+import { readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+const realFetch = globalThis.fetch.bind(globalThis);
+(globalThis as unknown as { fetch: typeof fetch }).fetch = (async (url: unknown, init?: unknown) => {
+  const s = String(url);
+  if (s.startsWith('/fonts/')) {
+    const p = join('public', s);
+    if (!existsSync(p)) return new Response('not found', { status: 404 });
+    return new Response(readFileSync(p), { status: 200 });
+  }
+  return realFetch(s as string, init as RequestInit | undefined);
+}) as typeof fetch;
 
 let failures = 0;
 function check(name: string, cond: boolean, detail?: string) {
@@ -29,28 +47,18 @@ function check(name: string, cond: boolean, detail?: string) {
 }
 
 async function pageTexts(bytes: Uint8Array): Promise<string[]> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  // Task 89 — replacement text now draws through embedded CID-keyed Type0
+  // subsets (fontkit), so naive latin1 <hex> stream scanning cannot decode it
+  // (glyphs map to CIDs via the ToUnicode CMap). Extract with the SAME engine
+  // the app's search uses: pdf.js getTextContent.
+  const doc = await getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
   const out: string[] = [];
-  for (const page of doc.getPages()) {
-    // pdf-lib writes text ops as HEX strings (<4544...> = "ED..."). Pull the
-    // decoded content stream(s) and decode every <hex> and (literal) string.
-    let text = '';
-    const contents = doc.context.lookup(page.node.get(PDFName.of('Contents')));
-    const members: unknown[] = contents instanceof PDFArray ? contents.asArray() : [contents];
-    for (const m of members) {
-      const stream = doc.context.lookup(m);
-      if (stream instanceof PDFRawStream) {
-        text += new TextDecoder('latin1').decode(decodePDFRawStream(stream).decode());
-      }
-    }
-    const decoded = [
-      ...[...text.matchAll(/<([0-9A-Fa-f]+)>/g)].map((h) =>
-        (h[1].match(/.{2}/g) ?? []).map((b) => String.fromCharCode(parseInt(b, 16))).join(''),
-      ),
-      ...[...text.matchAll(/\(((?:\\.|[^\\()])*)\)/g)].map((m) => m[1]),
-    ].join(' ');
-    out.push(decoded);
+  for (let i = 0; i < doc.numPages; i++) {
+    const page = await doc.getPage(i + 1);
+    const tc = await page.getTextContent();
+    out.push(tc.items.map((it) => ('str' in it ? it.str : '')).join(''));
   }
+  await (doc as unknown as { destroy?: () => Promise<void> }).destroy?.(); // bun interop: not always exposed
   return out;
 }
 

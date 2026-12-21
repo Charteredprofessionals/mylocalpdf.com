@@ -33,6 +33,7 @@ import { applyImageReplacements, type ImageReplacement } from './imageReplace';
 // and replaced images would otherwise ship as recoverable orphans in every
 // final save.
 import { gcOrphansWithAudit, scrubMergedBaseCatalog } from './reachabilityGc';
+import { savePdfBytes } from './pdfSave';
 import {
   getSvgPathFromStroke,
   inkOutlinePoints,
@@ -533,7 +534,10 @@ async function drawAnnotation(
         color: colorOf(ann.color), opacity: 0.92,
         borderColor: colorOf('#d4a72c'), borderWidth: 0.75,
       });
-      const font = await getFont(fonts, doc, 'inter', false, false);
+      // Task 89: system text draws the EMBEDDED 'helvetica' face (Liberation
+      // Sans — metric-compatible with the old unembedded Helvetica base-14,
+      // so layout is unchanged) — never a viewer-substituted base-14 font.
+      const font = await getFont(fonts, doc, 'helvetica', false, false);
       const lines = wrapText(sanitizeForStandardFont(ann.text), ann.width - 12,
         (t, s) => font.widthOfTextAtSize(t, s), 10);
       lines.slice(0, Math.floor(ann.height / 13)).forEach((line, i) => {
@@ -547,7 +551,7 @@ async function drawAnnotation(
       // line (the date was frozen at insert time, not recomputed here).
       const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot, VX, VY);
       const label = STAMP_PRESET_MAP[ann.preset]?.label ?? ann.preset.toUpperCase();
-      const font = await getFont(fonts, doc, 'inter', true, false); // Helvetica-Bold class
+      const font = await getFont(fonts, doc, 'helvetica', true, false); // Helvetica-Bold class
       const lw = 2;
       // X-03 — mapped bbox; no extra rotate (see the shape-rectangle note).
       page.drawRectangle({
@@ -617,7 +621,7 @@ async function drawAnnotation(
         );
       }
       if (ann.text.trim()) {
-        const font = await getFont(fonts, doc, 'inter', false, false);
+        const font = await getFont(fonts, doc, 'helvetica', false, false);
         const lines = wrapText(sanitizeForStandardFont(ann.text), ann.width - 8,
           (t, s) => font.widthOfTextAtSize(t, s), ann.fontSize);
         const maxLines = Math.max(1, Math.floor((ann.height - 6) / (ann.fontSize * 1.25)));
@@ -639,7 +643,7 @@ async function drawAnnotation(
       while (usedFieldNames.has(name)) name = `${ann.name || 'field'}_${n++}`;
       usedFieldNames.add(name);
       const r = displayRectToUser(ann.x, ann.y, ann.width, ann.height, W, H, rot, VX, VY);
-      const helv = await getFont(fonts, doc, 'inter', false, false);
+      const helv = await getFont(fonts, doc, 'helvetica', false, false);
       const widgetOpts = {
         x: r.x, y: r.y, width: r.width, height: r.height,
         font: helv, textColor: colorOf(ann.color),
@@ -836,7 +840,7 @@ async function drawHeaderFooter(
   fileName: string,
   fonts: FontCache,
 ): Promise<void> {
-  const font = await getFont(fonts, doc, 'inter', false, false);
+  const font = await getFont(fonts, doc, 'helvetica', false, false);
   const from = Math.max(1, config.startPage);
   const to = Math.min(pages.length, config.endPage || pages.length);
   for (let i = from - 1; i < to; i++) {
@@ -1052,7 +1056,7 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
 
     // Bates numbering — effective (rotated) dims per docs/specs/schema.md §8 B9
     if (bates?.enabled) {
-      const font = await getFont(fonts, doc, 'inter', false, false);
+      const font = await getFont(fonts, doc, 'helvetica', false, false);
       for (let i = 0; i < pages.length; i++) {
         const p = pages[i];
         const num = bates.startNumber + i;
@@ -1072,7 +1076,7 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
 
     // Watermark
     if (watermark && watermark.text.trim()) {
-      const font = await getFont(fonts, doc, 'inter', true, false);
+      const font = await getFont(fonts, doc, 'helvetica', true, false);
       const text = sanitizeForStandardFont(watermark.text);
       for (let i = 0; i < pages.length; i++) {
         const p = pages[i];
@@ -1158,7 +1162,7 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
     const stats: ExportPipelineStats = { sourceParses: sourceBytes ? 1 : 0, copyBatches, copiedPages };
     const editedPages = collectTextEditedPages(annotations);
     if (editedPages.size > 0) {
-      const intermediate = await doc.save({ useObjectStreams: true });
+      const intermediate = await savePdfBytes(doc, { form });
       // X-02 — attachments are NOT applied to this intermediate (the block
       // below is unreachable on this path by design): they travel in the
       // payload so finishExportWithBurn can re-apply them after its rebuild.
@@ -1216,7 +1220,7 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
     // pendingBurn intermediate above intentionally skips this — the burn
     // finisher runs its own sweep on the rebuilt document before ITS save.
     gcOrphansWithAudit(doc, input.fileName, 'export');
-    const bytes = await doc.save({ useObjectStreams: true });
+    const bytes = await savePdfBytes(doc, { form });
     logAction('export', input.fileName, `${pages.length} pages, ${annotations.length} annotations`);
     return { bytes, stats };
   } catch (error) {
@@ -1275,7 +1279,7 @@ export async function mergePdfBytes(
     // S-01/S-06 — sweep the scrubbed-catalog payloads and any other orphans
     // before the final serialize (fail-open — see reachabilityGc).
     gcOrphansWithAudit(base, appendName, 'merge');
-    const bytes = await base.save({ useObjectStreams: true });
+    const bytes = await savePdfBytes(base);
     logAction('merge', appendName, `+${copied.length} pages`);
     return { bytes, addedPages, startIndex };
   } catch (error) {
@@ -1357,7 +1361,7 @@ export async function extractPagesBytes(
     // S-01 — sweep orphans left by the per-page sanitize before the final
     // serialize (fail-open — see reachabilityGc).
     gcOrphansWithAudit(target, 'extract-pages', 'extract');
-    return await target.save({ useObjectStreams: true });
+    return await savePdfBytes(target);
   } catch (error) {
     throw wrapError(ERROR_CODES.SPLIT_FAILED, error, 'extractPagesBytes');
   }
@@ -1378,7 +1382,7 @@ export async function imagesToPdfBytes(
       const page = doc.addPage([w, h]);
       page.drawImage(embedded, { x: 0, y: 0, width: w, height: h });
     }
-    return await doc.save({ useObjectStreams: true });
+    return await savePdfBytes(doc);
   } catch (error) {
     throw wrapError(ERROR_CODES.EXPORT_FAILED, error, 'imagesToPdfBytes');
   }

@@ -14,6 +14,7 @@
 import { logAction } from './audit';
 import { runExportOp, type ExportWorkerOk } from './exportOpsClient';
 import type { ExportInput } from './pdfExporter';
+import { savePdfBytes } from './pdfSave';
 import type { TypeLine } from './textLayout';
 import type { DocxDocumentModel } from './office/docxToPdf';
 import type { DocxPageWords } from './office/pdfToDocx';
@@ -130,7 +131,7 @@ async function finishExportResult(res: ExportWorkerOk, input: ExportInput): Prom
         }
         gcOrphansWithAudit(doc, input.fileName, 'burn-fallback');
         await ensureFontFileLength1(doc);
-        return await doc.save({ useObjectStreams: true });
+        return await savePdfBytes(doc);
       } catch (salvageError) {
         logAction(
           'burn-fallback-failed',

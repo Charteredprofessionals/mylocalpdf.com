@@ -78,7 +78,7 @@ erDiagram
 
 - `[FACT]` `FontFamilyKey` named fonts: `calibri, arial, helvetica, verdana, times, georgia` + legacy keys; Garamond REMOVED entirely (Task 28; restored sessions migrate `garamond→times`).
 - `[FACT]` Tables: `FONT_FAMILY_LABELS`, `FONT_GROUPS`, `FONT_FAMILY_TTF` (embed map), `FONT_FAMILY_PDF` (fallback map) (`types.ts:387,401,413,445`).
-- `[FACT]` Physical files: `public/fonts/*.ttf` — 18 metric clones (Carlito→Calibri, Liberation Sans→Arial/Helvetica, Tinos→Times, DejaVu Sans→Verdana, DejaVu Serif→Georgia); fetched at export (`pdfExporter.ts:72`) and OCR layer (`ocrLayer.ts:122`).
+- `[FACT]` Physical files: `public/fonts/*.ttf` — 30 metric-clone faces (Carlito→Calibri, Liberation Sans→Arial/Helvetica + system text, Tinos→Times/Serif, DejaVu Sans/Serif→Verdana/Georgia, Inter→Inter, Cousine→Monospace, Comic Neue→Handwriting; Task 89 completed the 10-family coverage); fetched at export (`pdfExporter.ts:72`) and OCR layer (`ocrLayer.ts:122`).
 
 ## 5. Persistence stores (the "database")
 

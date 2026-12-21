@@ -10,6 +10,7 @@
 // Worker-safety: no DOM, no fetch, no canvas — pdf-lib + geometry only.
 
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { savePdfBytes } from './pdfSave';
 import { wrapText } from './geometry';
 
 export interface TypeLine {
@@ -62,5 +63,5 @@ export async function linesToPdfBytesCore(lines: TypeLine[]): Promise<Uint8Array
       y -= lh;
     }
   }
-  return doc.save({ useObjectStreams: true });
+  return savePdfBytes(doc);
 }

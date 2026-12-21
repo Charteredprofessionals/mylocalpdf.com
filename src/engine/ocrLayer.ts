@@ -7,6 +7,7 @@
 // searchable copy is reopened in the editor, Edit Text can operate on it.
 // This is the same approach OCRmyPDF/Acrobat "Recognize Text" use.
 
+import { savePdfBytes } from './pdfSave';
 import { PDFDocument, PDFOperator, PDFOperatorNames, PDFNumber, StandardFonts, degrees, type PDFFont } from 'pdf-lib';
 import type { PdfDocumentProxy } from '@/engine/pdfRenderer';
 import type { PageInfo, Rotation } from '@/state/types';
@@ -157,7 +158,7 @@ export async function buildSearchableOcrPdf(
     page.pushOperators(OP_VISIBLE_TEXT);
   }
 
-  const bytes = await out.save({ useObjectStreams: true });
+  const bytes = await savePdfBytes(out);
   onProgress?.(1, 'searchable PDF ready');
   await terminateOcrWorker(lang); // batch done — release the WASM thread
   return { bytes, perPage };

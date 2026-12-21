@@ -134,11 +134,16 @@ runPdfAPreflight(pdfBytes) → Promise<PreflightReport>
 |---|---|---|
 | Calibri | Carlito | `public/fonts/Carlito-{Regular,Bold,Italic,BoldItalic}.ttf` |
 | Arial | Liberation Sans | `public/fonts/LiberationSans-*.ttf` |
-| Helvetica | Liberation Sans | (metric-compatible with Arial/Helvetica) |
-| Verdana | DejaVu Sans | `public/fonts/DejaVuSans-*.ttf` |
+| Helvetica | Liberation Sans | (metric-compatible with Arial/Helvetica; also the SYSTEM-TEXT face — watermark, Bates, header/footer, sticky notes, stamps — since Task 89) |
+| Verdana | DejaVu Sans (+Liberation italics) | `public/fonts/DejaVuSans-*.ttf` |
 | Times New Roman | Tinos | `public/fonts/Tinos-*.ttf` |
-| Garamond | — Standard-14 Times fallback | (no metric clone shipped) |
-| Georgia | DejaVu Serif | `public/fonts/DejaVuSerif-*.ttf` |
+| Georgia | DejaVu Serif (+Liberation Serif italics) | `public/fonts/DejaVuSerif-*.ttf` |
+| Inter (default) | Inter | `public/fonts/Inter-{Regular,Bold,Italic,BoldItalic}.ttf` (Task 89) |
+| Serif | Tinos | (same faces as Times New Roman — Task 89) |
+| Monospace | Cousine | `public/fonts/Cousine-*.ttf` (Courier-metric clone — Task 89) |
+| Handwriting | Comic Neue | `public/fonts/ComicNeue-*.ttf` (Task 89) |
+
+EVERY dropdown family embeds a TrueType subset — no exported font is ever a viewer-substituted unembedded Standard-14 reference (Task 89; gate: `scripts/verify_font_export.ts` section B).
 
 - `pdfExporter.ts` registers `@pdf-lib/fontkit`, caches `fetchTtf()` bytes, embeds with `{ subset: true }` — exported files carry only the used glyphs.
 - `textEdit.ts familyFromName()` reverse-maps document-embedded font names (e.g. `ArialMT`, `Carlito`) onto the same list entries so Edit Text preserves fonts.

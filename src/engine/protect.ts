@@ -14,6 +14,7 @@ type CantooModule = typeof import('@cantoo/pdf-lib');
 
 import { ERROR_CODES, PdfEditError, wrapError } from './errors';
 import { logAction } from './audit';
+import { savePdfBytes } from './pdfSave';
 
 export interface EncryptOptions {
   userPassword: string;
@@ -68,7 +69,7 @@ export async function encryptPdfBytes(
     // to double encryption unnoticed — see the harness
     // (scripts/verify_task57_closeout.ts B12) for the leak guard.
     const stringsEncrypted = encryptDocumentStrings(doc as unknown as CantooDocLike, cantoo);
-    const bytes = await doc.save({ useObjectStreams: false });
+    const bytes = await savePdfBytes(doc, { useObjectStreams: false });
     logAction('encrypt', 'document', `AES-256, ${stringsEncrypted} string(s) encrypted`);
     return bytes;
   } catch (error) {

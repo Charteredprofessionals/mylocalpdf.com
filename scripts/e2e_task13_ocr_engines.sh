@@ -72,7 +72,11 @@ BY=$(evj "(() => { const r = $PAGESEL.getBoundingClientRect(); return Math.round
 $AB mouse move "$BX" "$BY" >/dev/null; sleep 0.3
 $AB mouse down left >/dev/null; $AB mouse up left >/dev/null
 sleep 0.8
-ev "(() => { const s = window.__pdfedit.store.getSnapshot(); const a = s.annotations[s.annotations.length - 1]; if (a && a.type === 'text') window.__pdfedit.store.updateAnnotation(a.id, { text: 'Sample 0123' }); return a ? a.id : 'none'; })()" >/dev/null
+# Task 89 — type through the REAL input pipeline (execCommand drives the same
+# beforeinput/input events as keystrokes). The old store-side updateAnnotation
+# bypassed the uncontrolled contentEditable, so the DOM stayed empty and the
+# Escape-blur empty-discard deleted the box — a harness artifact, not app code.
+ev "(() => { const el = document.querySelector('.ann-text.editing'); if (!el) return 'NO-EDITOR'; el.focus(); document.execCommand('insertText', false, 'Sample 0123'); return 'typed'; })()" >/dev/null
 $AB press Escape >/dev/null; sleep 0.2
 ev "window.__pdfedit.store.select(window.__pdfedit.store.getSnapshot().annotations[0]?.id ?? null)" >/dev/null; sleep 0.3
 OPTG="[...document.querySelectorAll('.properties-panel select.pe-select optgroup')]"

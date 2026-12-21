@@ -379,8 +379,8 @@ export const FONT_FAMILY_CSS: Record<FontFamilyKey, string> = {
   georgia: "'Georgia', 'DejaVu Serif', 'Times New Roman', serif",
   inter: "'Inter', 'Segoe UI', system-ui, sans-serif",
   serif: "'Times New Roman', 'Tinos', 'Noto Serif SC', serif",
-  mono: "'Courier New', 'Sarasa Mono SC', monospace",
-  cursive: "'Segoe Script', 'Brush Script MT', 'LXGW WenKai', cursive",
+  mono: "'Cousine', 'Courier New', 'Sarasa Mono SC', monospace",
+  cursive: "'Comic Neue', 'Segoe Script', 'Brush Script MT', cursive",
 };
 
 /** Display names for the Properties → Font dropdown. */
@@ -408,7 +408,11 @@ export const FONT_GROUPS: Array<{ group: string; families: FontFamilyKey[] }> = 
  * Export-embedded TrueType faces (public/fonts/, served same-origin and
  * embedded via @pdf-lib/fontkit with subsetting). Metric-compatible with the
  * commercial names so exported text matches the canvas preview 1:1.
- * Families absent here fall back to Standard-14 (see FONT_FAMILY_PDF).
+ * EVERY dropdown family maps all four variants (Task 89: the four families
+ * that previously fell back to unembedded Standard-14 — inter/serif/mono/
+ * cursive — now embed Inter/Tinos/Cousine/Comic Neue subsets so no exported
+ * font is ever viewer-substituted); FONT_FAMILY_PDF remains as the mapping
+ * table for any future family without a vendored face.
  */
 export const FONT_FAMILY_TTF: Partial<
   Record<FontFamilyKey, { regular: string; bold: string; italic: string; boldItalic: string }>
@@ -437,11 +441,28 @@ export const FONT_FAMILY_TTF: Partial<
     regular: 'DejaVuSerif.ttf', bold: 'DejaVuSerif-Bold.ttf',
     italic: 'LiberationSerif-Italic.ttf', boldItalic: 'LiberationSerif-BoldItalic.ttf',
   },
+  inter: {
+    regular: 'Inter-Regular.ttf', bold: 'Inter-Bold.ttf',
+    italic: 'Inter-Italic.ttf', boldItalic: 'Inter-BoldItalic.ttf',
+  },
+  serif: {
+    regular: 'Tinos-Regular.ttf', bold: 'Tinos-Bold.ttf',
+    italic: 'Tinos-Italic.ttf', boldItalic: 'Tinos-BoldItalic.ttf',
+  },
+  mono: {
+    regular: 'Cousine-Regular.ttf', bold: 'Cousine-Bold.ttf',
+    italic: 'Cousine-Italic.ttf', boldItalic: 'Cousine-BoldItalic.ttf',
+  },
+  cursive: {
+    regular: 'ComicNeue-Regular.ttf', bold: 'ComicNeue-Bold.ttf',
+    italic: 'ComicNeue-Italic.ttf', boldItalic: 'ComicNeue-BoldItalic.ttf',
+  },
 };
 
-// Standard-14 PDF font mapping for lossless export (pdf-lib) — fallback for
-// families without an embedded TTF and for system text (watermark, Bates,
-// header/footer, sticky notes).
+// Standard-14 PDF font mapping for lossless export (pdf-lib) — kept as the
+// embed-time fallback for any family that gains no vendored TTF. System text
+// (watermark, Bates, header/footer, sticky notes) draws through the same
+// embedded 'helvetica' face as Task 89 — never unembedded base-14.
 export const FONT_FAMILY_PDF: Record<
   FontFamilyKey,
   { regular: string; bold: string; italic: string; boldItalic: string }

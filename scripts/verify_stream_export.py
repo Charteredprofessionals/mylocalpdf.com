@@ -48,9 +48,10 @@ check(
     new_boxes == old_boxes,
 )
 # text-free image pages: both outputs must expose zero annotations and zero
-# extractable form fields (the copy must be faithful, not mutated). NOTE: the
-# export core's unconditional getForm() creates an EMPTY AcroForm dict, so
-# pypdf returns {} (not None) — the semantic assertion is "no actual fields".
+# extractable form fields (the copy must be faithful, not mutated). NOTE (Task
+# 89): savePdfBytes now DROPS the empty AcroForm pdf-lib's getForm() used to
+# create, so pypdf may return None ({} tolerated either way) — the semantic
+# assertion remains "no actual fields".
 check("new output carries no annotations", all(len(p.get("/Annots") or []) == 0 for p in new_reader.pages))
 new_fields = new_reader.get_fields() or {}
 old_fields = old_reader.get_fields() or {}

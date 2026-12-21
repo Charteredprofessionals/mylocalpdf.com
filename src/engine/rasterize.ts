@@ -36,6 +36,7 @@ import { applyAttachmentsToDoc, setLastAttachmentApply, type AttachmentRecord } 
 // S-01/S-02 — reachability GC before the finisher's final save (the copyPages
 // rebuild drops the intermediate's orphans, this sweep is cheap insurance).
 import { gcOrphansWithAudit } from './reachabilityGc';
+import { savePdfBytes } from './pdfSave';
 import type { PageInfo } from '@/state/types';
 
 export type RasterizeColorMode = 'color' | 'gray' | 'bw';
@@ -178,7 +179,7 @@ export async function rasterizeToPdfBytes(
       }
     }
     doc.setProducer('PdfEditor');
-    const bytes = await doc.save({ useObjectStreams: true });
+    const bytes = await savePdfBytes(doc);
     logAction('rasterize', mode, `${pages.length} pages @${options.dpi}dpi`);
     return bytes;
   } catch (error) {
@@ -254,7 +255,7 @@ export async function finishExportWithBurn(
   // also covers anything the attachment apply itself orphaned). Fail-open.
   gcOrphansWithAudit(burned, fileName, 'burn-finish');
   await ensureFontFileLength1(burned); // Acrobat: FontFile2 needs /Length1
-  return burned.save({ useObjectStreams: true });
+  return savePdfBytes(burned);
 }
 
 /**
