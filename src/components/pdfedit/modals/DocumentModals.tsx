@@ -139,16 +139,19 @@ export function PageReorganizerModal() {
                 setDragOver(null);
               }}
             >
-              <span className="reorg-badge">{p.isBlank ? 'Blank' : `Orig #${p.originalIndex + 1}`}</span>
-              <span className="reorg-label">Page {i + 1}</span>
-              <div style={{ background: '#fff' }}>
+              {/* Task 90: badges anchor to the THUMBNAIL (this wrapper is the
+                  positioned ancestor), not the card — the bottom label used to
+                  sit on the card edge, cramped against the ↑/↓ arrow row. */}
+              <div style={{ background: '#fff', position: 'relative' }}>
+                <span className="reorg-badge">{p.isBlank ? 'Blank' : `Orig #${p.originalIndex + 1}`}</span>
+                <span className="reorg-label">Page {i + 1}</span>
                 {p.isBlank || !thumbs[key] ? (
                   <div style={{ width: '100%', aspectRatio: '0.77', minHeight: 120 }} aria-label="Blank page thumbnail" />
                 ) : (
                   <img src={thumbs[key]} alt="" style={{ width: '100%', display: 'block' }} draggable={false} />
                 )}
               </div>
-              <div style={{ display: 'flex', gap: 4, justifyContent: 'center', marginTop: 4 }}>
+              <div style={{ display: 'flex', gap: 6, justifyContent: 'center', marginTop: 6, paddingBottom: 2 }}>
                 <button
                   className="btn small ghost"
                   disabled={i === 0}

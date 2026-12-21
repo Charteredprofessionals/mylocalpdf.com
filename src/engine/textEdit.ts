@@ -190,6 +190,13 @@ export async function getPageTextLines(
     fontMeta.set(run.fontName, { real, bold, italic });
   }
 
+  /** Gap (in em, of the current run's font size) at which a baseline stops
+   * being one line and becomes separate table-cell boxes (Task 90). Prose
+   * word gaps stay well under 0.7em even justified; a table column gutter is
+   * wider than 1em by construction — numbers are right-aligned away from the
+   * label column. 1.0em ≈ 3–4 space widths. */
+  const COLUMN_GAP_SPLIT_EM = 1.0;
+
   // Group runs into lines: same perpendicular offset (up axis), tolerance
   // scaled by font size. Iterate runs sorted along the up axis.
   const groups: Array<{ key: number; runs: RawRun[] }> = [];
@@ -209,26 +216,54 @@ export async function getPageTextLines(
   const lines: TextLine[] = [];
   for (const g of groups) {
     if (!g.runs.length) continue;
-    // Sort along the text direction and merge into a line box
+    // Sort along the text direction and merge into line boxes
     const along = (r: RawRun) => r.x * r.dirX + r.baselineY * r.dirY;
     g.runs.sort((a, b) => along(a) - along(b));
 
-    let text = '';
-    let prevEnd = 0;
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    let fontSize = 0;
-    // Dominant run (largest advance) decides the line's style — more
-    // representative than "last run with a resolvable name".
-    let dominant: RawRun | null = null;
+    // Task 90 — split the baseline into SEGMENTS at table-column gaps. A
+    // balance-sheet row is ONE baseline: the old builder merged every cell of
+    // the row into a single wide line box, and the live editor for that box
+    // visually overlapped the neighbouring rows. Prose never gaps this wide
+    // (a double space after a sentence is ~0.6em), while table column
+    // gutters routinely are — so a gap wider than COLUMN_GAP_SPLIT_EM closes
+    // the current cell box and opens the next one, and each cell edits
+    // independently. The 0.22em word-gap rule below is unchanged.
+    interface Seg {
+      text: string;
+      prevEnd: number;
+      baselineY: number;
+      minX: number; minY: number; maxX: number; maxY: number;
+      fontSize: number;
+      dominant: RawRun | null;
+    }
+    const freshSeg = (): Seg => ({
+      text: '',
+      prevEnd: 0,
+      baselineY: 0,
+      minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity,
+      fontSize: 0,
+      dominant: null,
+    });
+    let seg: Seg | null = null;
+    const segs: Seg[] = [];
     for (const run of g.runs) {
-      const gap = along(run) - prevEnd;
-      if (prevEnd > 0 && gap > run.fontSize * 0.22 && !/\s$/.test(text) && !/^\s/.test(run.text)) {
-        text += ' ';
+      if (seg) {
+        const gap = along(run) - seg.prevEnd;
+        if (gap > run.fontSize * COLUMN_GAP_SPLIT_EM) {
+          segs.push(seg);
+          seg = null;
+        } else if (gap > run.fontSize * 0.22 && !/\s$/.test(seg.text) && !/^\s/.test(run.text)) {
+          seg.text += ' ';
+        }
       }
-      text += run.text;
-      prevEnd = along(run) + run.advance;
-      fontSize = Math.max(fontSize, run.fontSize);
-      if (!dominant || run.advance > dominant.advance) dominant = run;
+      if (!seg) {
+        seg = freshSeg();
+        seg.baselineY = run.baselineY;
+      }
+      seg.text += run.text;
+      seg.prevEnd = along(run) + run.advance;
+      seg.fontSize = Math.max(seg.fontSize, run.fontSize);
+      if (!seg.dominant || run.advance > seg.dominant.advance) seg.dominant = run;
 
       // corners of this run's box (baseline start/end + ascent/descent)
       const asc = run.fontSize * 0.92;
@@ -242,32 +277,36 @@ export async function getPageTextLines(
         [sx - run.upX * desc, sy - run.upY * desc],
         [ex - run.upX * desc, ey - run.upY * desc],
       ]) {
-        minX = Math.min(minX, px); minY = Math.min(minY, py);
-        maxX = Math.max(maxX, px); maxY = Math.max(maxY, py);
+        seg.minX = Math.min(seg.minX, px); seg.minY = Math.min(seg.minY, py);
+        seg.maxX = Math.max(seg.maxX, px); seg.maxY = Math.max(seg.maxY, py);
       }
     }
-    if (!text.trim()) continue;
-    const meta = dominant ? fontMeta.get(dominant.fontName) : undefined;
-    const fontName = meta?.real || dominant?.fontName || '';
-    const style = styleFromName(fontName);
-    lines.push({
-      text,
-      rect: {
-        x: minX,
-        y: minY,
-        width: Math.max(2, maxX - minX),
-        height: Math.max(fontSize, maxY - minY),
-      },
-      baselineY: g.runs[0].baselineY,
-      fontSize,
-      fontFamily: familyFromRun(
-        dominant?.fontName ?? '',
-        meta?.real ?? '',
-        dominant ? genericFamily.get(dominant.fontName) : undefined,
-      ),
-      bold: meta?.bold ?? style.bold,
-      italic: meta?.italic ?? style.italic,
-    });
+    if (seg) segs.push(seg);
+
+    for (const s of segs) {
+      if (!s.text.trim()) continue;
+      const meta = s.dominant ? fontMeta.get(s.dominant.fontName) : undefined;
+      const fontName = meta?.real || s.dominant?.fontName || '';
+      const style = styleFromName(fontName);
+      lines.push({
+        text: s.text,
+        rect: {
+          x: s.minX,
+          y: s.minY,
+          width: Math.max(2, s.maxX - s.minX),
+          height: Math.max(s.fontSize, s.maxY - s.minY),
+        },
+        baselineY: s.baselineY,
+        fontSize: s.fontSize,
+        fontFamily: familyFromRun(
+          s.dominant?.fontName ?? '',
+          meta?.real ?? '',
+          s.dominant ? genericFamily.get(s.dominant.fontName) : undefined,
+        ),
+        bold: meta?.bold ?? style.bold,
+        italic: meta?.italic ?? style.italic,
+      });
+    }
   }
   return lines;
 }

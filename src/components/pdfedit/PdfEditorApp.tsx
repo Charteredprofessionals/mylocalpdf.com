@@ -32,7 +32,7 @@ import { Modals } from './Modals';
 import { SearchBar } from './SearchBar';
 import { logAction } from '@/engine/audit';
 import { getPdfJs } from '@/engine/pdfRenderer';
-import { isDocumentScanned } from '@/engine/textEdit';
+import { isDocumentScanned, isPageScanned } from '@/engine/textEdit';
 import { scheduleOcrPrefetch } from '@/engine/ocrPrefetch';
 import { isScanNoticeDismissed } from './ScannedNotice';
 import { validateImageFile } from '@/engine/sanitize';
@@ -69,7 +69,7 @@ const savePdf = () => void import('./exportActions').then((m) => m.savePdfNow())
 export function PdfEditorApp() {
   const {
     docLoaded, activeSection, canUndo, canRedo, saving,
-    prefs, selectedAnnotationId, modal, pdfDoc, activeTool, fileName,
+    prefs, selectedAnnotationId, modal, pdfDoc, activeTool, fileName, currentPageIndex,
   } = useAppStore();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -357,21 +357,39 @@ export function PdfEditorApp() {
     }
   }, [docLoaded, docScanned, fileName]);
 
-  // activating Edit Text on a scanned document: notice (or, if the user
-  // checked "Don't show anymore", a Sejda-style toast instead)
+  // activating Edit Text on a scanned page: notice (or, if the user checked
+  // "Don't show anymore", a Sejda-style toast instead).
+  // Task 90: the gate is PER-PAGE, not document-level. isDocumentScanned()
+  // samples the leading pages with a majority rule, so a document whose pages
+  // were just OCR'd (mixed searchable + image-only — e.g. "Open in editor"
+  // after a current-page OCR run) still verdicts "scanned" and fired the
+  // "Scanned documents are not supported" modal, contradicting the OCR
+  // dialog's promise that Edit Text works on the reopened file. Edit Text is
+  // a per-page tool, so the warning follows the page: a page with a real text
+  // layer (>= SCAN_TEXT_CHARS chars, which the OCR burn guarantees) never
+  // triggers the notice; an image-only page still does.
   useEffect(() => {
-    if (activeTool !== 'edittext' || !docLoaded || !docScanned) return;
+    if (activeTool !== 'edittext' || !docLoaded || !pdfDoc) return;
     if (scannedForRef.current !== fileName) return; // verdict not for this file yet
-    if (!isScanNoticeDismissed()) {
-      if (scanShownForRef.current !== fileName) {
-        scanShownForRef.current = fileName;
-        store.openModal('scanned');
-        logAction('scan-notice', 'shown on edit-text');
+    const page = store.getSnapshot().pages[currentPageIndex];
+    if (!page || page.isBlank || page.originalIndex < 0) return;
+    let cancelled = false;
+    void isPageScanned(pdfDoc, page.originalIndex).then((pageScanned) => {
+      if (cancelled || !pageScanned) return;
+      if (!isScanNoticeDismissed()) {
+        if (scanShownForRef.current !== fileName) {
+          scanShownForRef.current = fileName;
+          store.openModal('scanned');
+          logAction('scan-notice', `shown on edit-text (page ${currentPageIndex + 1})`);
+        }
+      } else {
+        store.toast('Editing scanned text is not supported — adding text, images and annotations still works', 'warn');
       }
-    } else {
-      store.toast('Editing scanned text is not supported — adding text, images and annotations still works');
-    }
-  }, [activeTool, docLoaded, docScanned, fileName]);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTool, docLoaded, pdfDoc, fileName, currentPageIndex]);
 
   const pickImage = () => imageInputRef.current?.click();
 
@@ -528,9 +546,19 @@ export function PdfEditorApp() {
 function FileNameLabel() {
   const { fileName, annotations, viewMode } = useAppStore();
   void viewMode;
+  // Task 90 — redactions get their own count in the header. They used to be
+  // folded into the generic "N annotations" number, hiding the safety-
+  // relevant figure (how many boxes will burn in on save).
+  const redactCount = annotations.reduce((n, a) => (a.type === 'whiteout' && a.redact === true ? n + 1 : n), 0);
+  const annotCount = annotations.length - redactCount;
   return (
     <span className="header-file">
-      {fileName} · {annotations.length} annotation{annotations.length === 1 ? '' : 's'}
+      {fileName} · {annotCount} annotation{annotCount === 1 ? '' : 's'}
+      {redactCount > 0 && (
+        <>
+          {' '}· <b data-testid="redact-count">{redactCount}</b> redaction{redactCount === 1 ? '' : 's'}
+        </>
+      )}
     </span>
   );
 }

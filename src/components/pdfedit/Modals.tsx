@@ -21,6 +21,7 @@ const LinkModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ 
 const TextExtractModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.TextExtractModal })));
 const WatermarkModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.WatermarkModal })));
 const AdvancedOcrModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.AdvancedOcrModal })));
+const RedactConfirmModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.RedactConfirmModal })));
 const PreflightModal = dynamic(() => import('./modals/ProtectModals').then((m) => ({ default: m.PreflightModal })));
 const DscModal = dynamic(() => import('./modals/DscModal').then((m) => ({ default: m.DscModal })));
 const CompressModal = dynamic(() => import('./modals/AdvancedModals').then((m) => ({ default: m.CompressModal })));
@@ -81,6 +82,9 @@ export function Modals() {
       return <ScannedNotice />;
     case 'advancedocr':
       return <AdvancedOcrModal />;
+    case 'redactconfirm':
+      // Task 90 — save-time confirmation when redaction boxes will burn in
+      return <RedactConfirmModal />;
     case 'preflight':
       return <PreflightModal />;
     case 'dsc':

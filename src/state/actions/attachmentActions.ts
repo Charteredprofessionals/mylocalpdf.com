@@ -25,7 +25,7 @@ import { logAction } from '@/engine/audit';
 export interface AttachmentCtx {
   getState: () => AppState;
   set: (patch: Partial<AppState>) => void;
-  toast: (message: string) => void;
+  toast: (message: string, kind?: import("../appState").ToastKind) => void;
 }
 
 /** Op waiting for the signature-gate confirmation. */

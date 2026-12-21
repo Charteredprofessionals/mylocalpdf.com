@@ -45,7 +45,7 @@ export interface PageCtx {
   ) => void;
   getHistory: () => HistoryManager | null;
   setHistory: (h: HistoryManager | null) => void;
-  toast: (message: string) => void;
+  toast: (message: string, kind?: import("../appState").ToastKind) => void;
 }
 
 export function pageActions(ctx: PageCtx) {

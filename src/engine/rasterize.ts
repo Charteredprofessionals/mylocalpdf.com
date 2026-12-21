@@ -215,12 +215,17 @@ export async function finishExportWithBurn(
   qualityOption?: number,
   attachments?: AttachmentRecord[],
   attachmentsOpenOnLaunch?: boolean,
+  /** Task 90 — subset of editedPages whose burn is FAIL-CLOSED: pages with
+   *  redact rects. Only used for the audit row here (the fail-closed abort
+   *  lives in exportOps, which owns the fail-open salvage policy); passed
+   *  through so the audit states exactly which pages were pixel-scrubbed. */
+  redactedPages?: Set<number>,
 ): Promise<Uint8Array> {
   const dpi = resolveBurnDpi(dpiOption);
   const jpegQuality = resolveBurnQuality(qualityOption);
   // pdf-lib cannot mutate a serialized copy directly — reload the intermediate.
   const doc = await PDFDocument.load(intermediate, { ignoreEncryption: true });
-  const burned = await burnTextEditedPages(doc, intermediate, pages, editedPages, fileName, dpi, jpegQuality);
+  const burned = await burnTextEditedPages(doc, intermediate, pages, editedPages, fileName, dpi, jpegQuality, redactedPages);
 
   // X-02 — re-apply the session attachments to the rebuilt document (the
   // rebuild's copyPages dropped the /Names tree again). Mirrors the core's
@@ -293,6 +298,7 @@ async function burnTextEditedPages(
   fileName: string,
   dpi: number,
   jpegQuality: number,
+  redactedPages?: Set<number>,
 ): Promise<PDFDocument> {
   const pdfjs = await getPdfJs();
   // pdf.js transfers the data buffer to its worker — hand it a copy
@@ -304,9 +310,39 @@ async function burnTextEditedPages(
   });
   const rendered = await renderTask.promise;
 
+  // Task 90 — REDACT PIXEL BURN, narrowed to image-only pages. The core adds
+  // every page carrying redact rects to the burn set (fail-closed bias), but
+  // rasterizing a TEXT page would strip selectability from everything else on
+  // it for zero safety gain: applyTrueRedaction already REMOVED the covered
+  // glyphs from its content streams. Only redacted pages WITHOUT a real text
+  // layer (scans — the covered content is image pixels that would otherwise
+  // ship recoverable inside the image XObject) keep their burn flag. The
+  // chars threshold mirrors textEdit's SCAN_TEXT_CHARS semantics (>= 20
+  // non-whitespace chars = a usable text layer). Unreadable text content
+  // fails CLOSED: the page stays in the burn set (rasterized = certain scrub).
+  const burnSet = new Set<number>();
+  for (const i of editedPages) {
+    if (!redactedPages?.has(i)) {
+      burnSet.add(i);
+      continue;
+    }
+    try {
+      const pg = await rendered.getPage(i + 1);
+      const tc = await pg.getTextContent();
+      let chars = 0;
+      for (const raw of tc.items as Array<{ str?: string }>) {
+        chars += (raw.str ?? '').replace(/\s/g, '').length;
+      }
+      if (chars >= 20) continue; // text-rich redacted page — surgery suffices, stays vector
+    } catch {
+      // text content unavailable — keep the burn flag (fail-closed)
+    }
+    burnSet.add(i);
+  }
+
   const isBurnable = (i: number): boolean => {
     const p = pages[i];
-    return editedPages.has(i) && !p.isBlank && p.originalIndex >= 0;
+    return burnSet.has(i) && !p.isBlank && p.originalIndex >= 0;
   };
 
   try {
@@ -350,10 +386,14 @@ async function burnTextEditedPages(
     }
     out.setProducer('PdfEditor');
     out.setModificationDate(new Date());
+    const burnedRedacted = redactedPages ? [...redactedPages].filter((n) => burnSet.has(n)) : [];
     logAction(
       'burn-textedit',
       fileName,
-      `pages:${[...editedPages].sort((a, b) => a - b).map((n) => n + 1).join(',')} @${dpi}dpi q${jpegQuality.toFixed(2)}`,
+      `pages:${[...editedPages].sort((a, b) => a - b).map((n) => n + 1).join(',')} @${dpi}dpi q${jpegQuality.toFixed(2)}`
+        + (burnedRedacted.length > 0
+          ? ` redact-burned:${burnedRedacted.sort((a, b) => a - b).map((n) => n + 1).join(',')}`
+          : ''),
     );
     return out;
   } finally {

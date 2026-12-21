@@ -3,7 +3,7 @@
 // StatusBar + Toast. Spec: docs/APP_TSX_STRUCTURE.md §3.8, §3.11
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { CheckCircle2, Loader2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, Loader2 } from 'lucide-react';
 import { useAppStore } from '@/state/store';
 import { getCursor, subscribeCursor } from '@/state/cursorStore';
 import type { ToolType } from '@/state/types';
@@ -96,9 +96,16 @@ export function Toast() {
 
   if (!toast) return null;
   if (!visible) return null;
+  // Task 90: the icon must match the message's semantics — guidance/warning
+  // toasts ("scanned pages need OCR first") used to render a green success
+  // check, telling users the opposite of what the text said.
+  const kind = toast.kind ?? 'success';
+  const Icon = kind === 'warn' ? AlertTriangle : kind === 'info' ? Info : CheckCircle2;
+  const color =
+    kind === 'warn' ? 'var(--warning, #f59e0b)' : kind === 'info' ? 'var(--accent, #3b82f6)' : 'var(--success)';
   return (
-    <div key={toast.at} className="toast-notification" role="status" aria-live="polite">
-      <CheckCircle2 size={17} style={{ color: 'var(--success)' }} />
+    <div key={toast.at} className="toast-notification" role="status" aria-live="polite" data-toast-kind={kind}>
+      <Icon size={17} style={{ color }} />
       <span>{toast.message}</span>
     </div>
   );

@@ -88,7 +88,8 @@ export function ExportToolbar() {
         </button>
       </div>
       <span className="hint" style={{ marginLeft: 6 }}>
-        Saved PDFs keep text and graphics at full quality.
+        Untouched pages export at full quality — Edit-Text pages are rasterized on save, and
+        redactions on scanned pages scrub the pixels under the box (Settings → Save &amp; Export).
       </span>
     </div>
   );

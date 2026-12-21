@@ -25,6 +25,7 @@ import {
   savePrefs,
   type EditorPrefs,
 } from '@/engine/storage';
+import type { ToastKind } from './appState';
 import { invalidateImageAnalysis } from '@/engine/imageReplaceShared';
 import { destroyPdfDoc, loadDocument, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import type { SearchMatch, SearchRect, SearchStatus } from '@/engine/textSearch';
@@ -66,8 +67,12 @@ export type { AppState, ModalId, NewAnnotation, ToolDefaults } from './appState'
 export { useAppSelector, useAppStore } from './storeCore';
 
 /** Toast without going through the composed object (used by the base facade
- * and rehydrate before/without self-references). */
-const toastNow = (message: string) => set({ toast: { message, at: Date.now() } });
+ * and rehydrate before/without self-references). Task 90: toasts carry an
+ * optional kind — 'success' (default, green check) | 'info' | 'warn' — so
+ * guidance toasts ("scanned pages need OCR first") no longer masquerade as
+ * success confirmations behind a green checkmark. */
+const toastNow = (message: string, kind: ToastKind = 'success') =>
+  set({ toast: { message, at: Date.now(), kind } });
 
 /** Task 56: late-bound attachment hydration hook — base.openBytes triggers
  * source-attachment parsing through this indirection instead of calling the
@@ -282,8 +287,8 @@ const base = {
     set({ sidebarOpen });
   },
 
-  toast(message: string) {
-    toastNow(message);
+  toast(message: string, kind?: ToastKind) {
+    toastNow(message, kind);
   },
 
   openModal(modal: ModalId, linkTargetId: string | null = null) {

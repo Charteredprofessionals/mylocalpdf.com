@@ -51,9 +51,13 @@ export default function AboutPage() {
         for faithful page display, worker threads so heavy operations never
         freeze the interface, IndexedDB for local session recovery, and a
         strict Content-Security-Policy that locks down which external hosts the
-        app may talk to at all. Text edits, annotations, redactions and form
-        fields are written back into the document&rsquo;s real structure on
-        export, so the output stays sharp, searchable and standards-compliant.
+        app may talk to at all. Annotations, form fields and structure edits are
+        written back into the document&rsquo;s real structure. Pages rewritten with
+        Edit Text are rasterized into high-resolution images so the changes are
+        truly burned in, and redaction permanently removes what it covers — on
+        scanned pages the affected page is rasterized so no pixels survive under
+        the box; everything else keeps its original vectors, fonts and
+        searchability.
       </p>
       <p>
         The optional OCR feature follows the same rules. English recognition is

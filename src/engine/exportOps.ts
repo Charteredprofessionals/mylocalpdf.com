@@ -54,7 +54,11 @@ async function replayExportSideChannels(res: ExportWorkerOk): Promise<void> {
 
 /** Shared by the worker path and the synchronous fallback: complete a core
  *  result on the main thread (burn pass when flagged), fail-open on burn
- *  failure exactly like the pre-Task-62 inline pass. */
+ *  failure exactly like the pre-Task-62 inline pass — EXCEPT when the burn
+ *  set contains redacted pages (Task 90): rasterizing them is the step that
+ *  scrubs recoverable image pixels under the covers, so a failed redaction
+ *  burn must abort the export instead of salvaging a vector file whose
+ *  black-box pixels could be extracted from the shipped image XObject. */
 async function finishExportResult(res: ExportWorkerOk, input: ExportInput): Promise<Uint8Array> {
   if (res.pendingBurn) {
     const pending = res.pendingBurn;
@@ -74,6 +78,7 @@ async function finishExportResult(res: ExportWorkerOk, input: ExportInput): Prom
         input.burnJpegQuality,
         input.attachments,
         input.attachmentsOpenOnLaunch,
+        pending.redactedPages ? new Set(pending.redactedPages) : undefined,
       );
       logAction('export', input.fileName, `${input.pages.length} pages (burn finished on main thread)`);
       return bytes;
@@ -83,6 +88,18 @@ async function finishExportResult(res: ExportWorkerOk, input: ExportInput): Prom
         input.fileName,
         burnError instanceof Error ? burnError.message : String(burnError),
       );
+      // Task 90 — FAIL-CLOSED for redacted pages: the vector salvage below
+      // would ship the original image XObject with the cover merely painted
+      // on top (pixels recoverable). Abort instead; savePdfNow surfaces the
+      // error and nothing is downloaded.
+      if (pending.redactedPages && pending.redactedPages.length > 0) {
+        logAction(
+          'redact-burn-failed',
+          input.fileName,
+          `pages:${pending.redactedPages.join(',')} — export aborted (fail-closed)`,
+        );
+        throw burnError;
+      }
       // Fail-open — X-02 hardening: this path used to return the vector
       // intermediate AS-IS, but that document was serialized BEFORE the
       // core's attachment block (the pendingBurn early-return), so the

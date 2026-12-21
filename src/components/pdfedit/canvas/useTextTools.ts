@@ -420,7 +420,8 @@ export function useTextTools(deps: TextToolsDeps) {
           return;
         }
         if (activeTool === 'edittext') {
-          store.toast('No editable text here — scanned pages need OCR first (Protect → Advanced OCR)');
+          // Task 90: guidance toast — warn icon (was a green success check)
+          store.toast('No editable text here — scanned pages need OCR first (Protect → Advanced OCR)', 'warn');
           return;
         }
         createTextAt(pt);

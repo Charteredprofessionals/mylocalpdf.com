@@ -36,10 +36,20 @@ export function flushActiveTextEditor(): void {
   }
 }
 
-export async function savePdfNow(): Promise<void> {
+/** Save the current document as <name>-edited.pdf. Task 90: when unapplied
+ * redaction boxes exist, the save is routed through a confirmation modal
+ * first — redactions are irreversible in the exported file (text removed,
+ * page rasterized so image pixels are scrubbed), so an accidental Ctrl+S
+ * must not burn them in silently. The modal re-enters with
+ * skipRedactConfirm to perform the real save. */
+export async function savePdfNow(opts: { skipRedactConfirm?: boolean } = {}): Promise<void> {
   flushActiveTextEditor();
   const s = store.getSnapshot();
   if (!s.docLoaded) return;
+  if (!opts.skipRedactConfirm && s.annotations.some((a) => a.type === 'whiteout' && a.redact === true)) {
+    store.openModal('redactconfirm');
+    return;
+  }
   store.setSaving(true);
   try {
     const [{ exportModifiedPdf }, { getLastAttachmentApply }] = await Promise.all([

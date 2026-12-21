@@ -6,9 +6,14 @@
 /** Extensions routed to the image pipeline (image → PDF, image replace). */
 export const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'jpe', 'png', 'gif', 'bmp', 'webp', 'svg', 'avif', 'tif', 'tiff', 'heic', 'heif']);
 
-/** accept="" value covering everything openFile can route (PDF + conversions). */
+/** accept="" value covering everything openFile can route (PDF + conversions).
+ * Task 90: the PDF extension used to be listed pre-dotted ('.pdf') and the
+ * trailing `.map((e) => '.' + e)` turned it into '..pdf' — a token no browser
+ * recognizes, so PDFs lost their dedicated accept entry (kept working only
+ * because browsers fall back to a permissive dialog). Now uniform: every
+ * entry is a bare extension dotted exactly once here. */
 export const OPEN_ACCEPT = [
-  '.pdf',
+  'pdf',
   ...IMAGE_EXTS,
   'txt', 'text', 'log', 'json', 'xml', 'md', 'markdown', 'csv', 'html', 'htm', 'rtf',
   'docx', 'odt', 'pptx', 'xlsx', 'ods',

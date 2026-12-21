@@ -38,10 +38,12 @@ export default function HelpPage() {
           so it is safe to experiment.
         </li>
         <li>
-          <strong>Export.</strong> Click <em>Export</em> to download a new PDF.
-          Edits are written back into the document losslessly, meaning the
-          original text, images and vector quality are preserved rather than
-          flattened into screenshots.
+          <strong>Save PDF.</strong> Click <em>Save PDF</em> to download a new PDF. Untouched pages
+          keep their original text, fonts and vector quality. Pages you rewrite with{' '}
+          <em>Edit Text</em> are rasterized into high-resolution images so the changes are truly
+          burned in, and redactions permanently remove what they cover — on scanned pages the
+          affected page is rasterized so no pixels survive under the box. Settings → Save &amp;
+          Export discloses this and lets you tune the DPI and image quality.
         </li>
       </ol>
 
@@ -149,10 +151,14 @@ export default function HelpPage() {
 
       <h3>Does editing reduce the quality of my PDF?</h3>
       <p>
-        No. Export writes annotations and text changes into the original
-        document structure, preserving embedded fonts, vectors and image
-        resolution. Tools that intentionally rewrite pages (flatten, compress)
-        tell you so up front.
+        Untouched pages keep everything: the original fonts, vectors and image resolution, and
+        their text stays selectable and searchable. Two tools intentionally rewrite the pages they
+        touch, and both disclose it: <b>Edit Text</b> rasterizes the pages you edit into
+        high-resolution images (the changed text becomes part of the page image, so it stops being
+        selectable), and <b>Redaction</b> permanently removes what it covers — covered text is
+        deleted from the document, and on scanned pages the affected page is rasterized so no
+        pixels survive underneath the black box. Flatten and compress also tell you up front when
+        they rewrite pages.
       </p>
 
       <p className="seo-cta-row">

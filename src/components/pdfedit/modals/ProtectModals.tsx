@@ -3,8 +3,8 @@
 // Protect & output modals: Watermark, Bates numbering, Link URL, Extract text (+ opt-in OCR).
 
 import { useEffect, useRef, useState } from 'react';
-import { Download, Sparkles } from 'lucide-react';
-import { store } from '@/state/store';
+import { Download, Loader2, Sparkles } from 'lucide-react';
+import { store, useAppStore } from '@/state/store';
 import { Modal } from './Modal';
 import { NumberInput } from '../controls';
 import { isSafeLinkUrl } from '@/engine/sanitize';
@@ -492,6 +492,11 @@ import { getExportedStateBytes } from '../exportActions';
 
 export function AdvancedOcrModal() {
   const { pages, currentPageIndex, pdfDoc, fileName, fileBytes } = store.getSnapshot();
+  // Task 90: the run's live progress (page N/M — recognizing text…) used to
+  // render ONLY in the bottom-right status bar, behind this modal's dimmed
+  // backdrop — inside the modal the Run button showed a bare spinner. The
+  // modal now subscribes to the same backgroundTask and mirrors it here.
+  const { backgroundTask } = useAppStore();
   const [scope, setScope] = useState<'all' | 'current'>('all');
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<SearchableOcrResult | null>(null);
@@ -659,6 +664,34 @@ export function AdvancedOcrModal() {
         {running ? <span className="pe-spinner" /> : <><ScanSearch size={14} /> Run Advanced OCR</>}
       </button>
 
+      {running && backgroundTask && (
+        <div
+          className="ocr-progress"
+          data-testid="advocr-progress"
+          role="status"
+          aria-live="polite"
+          style={{ marginTop: 10 }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+            <Loader2 size={14} className="pe-spinner" />
+            <span>{backgroundTask.label}</span>
+            {backgroundTask.progress >= 0 && (
+              <span style={{ marginLeft: 'auto', fontWeight: 600 }}>
+                {Math.round(backgroundTask.progress * 100)}%
+              </span>
+            )}
+          </div>
+          <div className="task-progress" style={{ marginTop: 6 }} aria-hidden="true">
+            <div
+              style={{
+                width:
+                  backgroundTask.progress < 0 ? '40%' : `${Math.round(backgroundTask.progress * 100)}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {result && (
         <div className="prop-row" style={{ marginTop: 10, alignItems: 'flex-start' }}>
           <FileDown size={15} style={{ marginTop: 2 }} />
@@ -675,6 +708,57 @@ export function AdvancedOcrModal() {
           </div>
         </div>
       )}
+    </Modal>
+  );
+}
+
+/* ------------------- Redact save confirmation (Task 90) ------------------- */
+
+/**
+ * Save-time confirmation when unapplied redaction boxes exist. Redactions are
+ * irreversible in the exported file — the boxes burn in, the text underneath
+ * is removed and redacted pages are rasterized so the covered image pixels
+ * (the whole point of redaction on scans) are scrubbed from the output.
+ * savePdfNow opens this modal instead of saving; "Save PDF" here re-enters
+ * the save with skipRedactConfirm. Cancel leaves the boxes editable.
+ */
+export function RedactConfirmModal() {
+  const { annotations } = useAppStore();
+  const boxes = annotations.filter((a) => a.type === 'whiteout' && a.redact === true);
+  const pageSet = [...new Set(boxes.map((b) => b.pageIndex))].sort((a, b) => a - b);
+  const pageList = pageSet.map((i) => `p${i + 1}`).join(', ');
+  const close = () => store.closeModal();
+  const confirm = () => {
+    close();
+    logAction('redact-confirm', 'save', `boxes:${boxes.length} pages:${pageList}`);
+    void import('../exportActions').then((m) => m.savePdfNow({ skipRedactConfirm: true }));
+  };
+  return (
+    <Modal title="Save with redactions?" onClose={close}>
+      <div data-testid="redact-confirm">
+        <p>
+          <b>{boxes.length}</b> redaction box{boxes.length === 1 ? '' : 'es'} on{' '}
+          {pageSet.length === 1 ? 'page' : 'pages'} <b>{pageList}</b> will be burned in permanently
+          when the PDF is saved:
+        </p>
+        <ul style={{ margin: '8px 0 8px 18px' }}>
+          <li>Text underneath is <b>removed</b> from the document — not just covered.</li>
+          <li>
+            On scanned pages, the redacted page is <b>rasterized on save</b>: the pixels under the
+            boxes are scrubbed from the file, so nothing survives in the exported image data.
+          </li>
+          <li>This cannot be undone in the exported file (undo still works here in the editor).</li>
+        </ul>
+        <div className="scanned-notice-foot">
+          <button type="button" className="btn ghost" onClick={close} data-testid="redact-confirm-cancel">
+            Cancel — keep editing
+          </button>
+          <span style={{ flex: 1 }} />
+          <button type="button" className="btn primary" data-testid="redact-confirm-save" onClick={confirm}>
+            Save PDF with redactions
+          </button>
+        </div>
+      </div>
     </Modal>
   );
 }

@@ -753,6 +753,15 @@ export type ExportCoreResult =
       pendingBurn: {
         intermediate: Uint8Array;
         editedPages: number[];
+        /** Task 90 — REDACT PIXEL BURN: pages carrying redact rects, included
+         *  in editedPages (they burn with the text-edited pages) but tracked
+         *  separately because their burn is FAIL-CLOSED: glyph surgery removes
+         *  text only, and on scanned pages the covered content is image pixels
+         *  that stay recoverable inside the shipped XObject unless the page is
+         *  rasterized. If the burn cannot process one of these pages, the whole
+         *  export aborts (exportOps) instead of salvaging a vector file whose
+         *  pixels under the black boxes could be extracted. */
+        redactedPages: number[];
         /** X-02 — the pendingBurn return happens BEFORE the core's attachment
          *  block, so the session's attachment fields ride in the payload and
          *  the main-thread burn finisher (rasterize.ts finishExportWithBurn)
@@ -1161,7 +1170,15 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
     // save). Documents without Edit-Text pages take the fully-worker path.
     const stats: ExportPipelineStats = { sourceParses: sourceBytes ? 1 : 0, copyBatches, copiedPages };
     const editedPages = collectTextEditedPages(annotations);
-    if (editedPages.size > 0) {
+    // Task 90 — REDACT PIXEL BURN: pages carrying redact rects join the burn
+    // set. The intermediate already carries the drawn covers + killed glyphs;
+    // re-rendering those pages through pdf.js produces a flat JPEG whose
+    // black boxes are baked into the pixels, and the rebuild drops the
+    // original image XObject entirely — the covered content becomes
+    // unrecoverable instead of merely hidden.
+    const redactedPages = new Set<number>(redactRects.keys());
+    const burnPages = new Set<number>([...editedPages, ...redactedPages]);
+    if (burnPages.size > 0) {
       const intermediate = await savePdfBytes(doc, { form });
       // X-02 — attachments are NOT applied to this intermediate (the block
       // below is unreachable on this path by design): they travel in the
@@ -1169,7 +1186,8 @@ export async function exportModifiedPdfCore(input: ExportInput): Promise<ExportC
       return {
         pendingBurn: {
           intermediate,
-          editedPages: [...editedPages].sort((a, b) => a - b),
+          editedPages: [...burnPages].sort((a, b) => a - b),
+          redactedPages: [...redactedPages].sort((a, b) => a - b),
           attachments: input.attachments,
           attachmentsOpenOnLaunch: input.attachmentsOpenOnLaunch,
         },

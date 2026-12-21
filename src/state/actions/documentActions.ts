@@ -28,7 +28,7 @@ export interface DocumentCtx {
   set: (patch: Partial<AppState>) => void;
   ready: Promise<void>;
   openBytes: (bytes: Uint8Array, fileName: string, size: number, password?: string) => Promise<void>;
-  toast: (message: string) => void;
+  toast: (message: string, kind?: import("../appState").ToastKind) => void;
   openModal: (modal: ModalId, linkTargetId?: string | null) => void;
   setHistory: (h: HistoryManager | null) => void;
   flushPersistNow: () => Promise<void>;

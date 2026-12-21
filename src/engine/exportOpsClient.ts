@@ -29,6 +29,9 @@ export interface ExportWorkerOk {
   pendingBurn?: {
     intermediate: Uint8Array;
     editedPages: number[];
+    /** Task 90 — pages with redact rects (subset of editedPages, fail-closed
+     *  on burn failure — see pdfExporter ExportCoreResult). */
+    redactedPages?: number[];
     /** X-02 — the session's attachment fields ride the pendingBurn payload
      *  (the core's early return happens BEFORE its attachment block, so the
      *  main-thread burn finisher can re-apply them to its rebuilt document).

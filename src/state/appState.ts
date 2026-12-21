@@ -31,6 +31,12 @@ import type {
 /** Distributive Omit — keeps the annotation union intact for addAnnotation. */
 export type NewAnnotation<T> = T extends AnyAnnotation ? Omit<T, 'id'> & { id?: string } : never;
 
+/** Task 90: toast semantics — drives the icon/color next to the message.
+ * 'success' (default) keeps the historical green check; 'info' and 'warn'
+ * mark guidance/warning toasts (needs-OCR pointers, degraded-feature notes)
+ * that previously rendered as false-green success confirmations. */
+export type ToastKind = 'success' | 'info' | 'warn';
+
 export type ModalId =
   | 'signature'
   | 'settings'
@@ -56,7 +62,9 @@ export type ModalId =
   | 'advancedocr'
   | 'preflight'
   | 'sigwarning'
-  | 'dsc';
+  | 'dsc'
+  // Task 90: save-time confirmation when redaction boxes will be burned in
+  | 'redactconfirm';
 
 export interface ToolDefaults {
   textColor: string;
@@ -107,7 +115,7 @@ export interface AppState {
   sidebarOpen: boolean;
   propertiesOpen: boolean;
   theme: ThemeName;
-  toast: { message: string; at: number } | null;
+  toast: { message: string; at: number; kind?: ToastKind } | null;
   backgroundTask: BackgroundTask | null;
   modal: ModalId | null;
   /** Welcome-screen quick tools: the modal a picked file should auto-open

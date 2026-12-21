@@ -104,6 +104,7 @@ function announcePersistFailure(): void {
     toast: {
       message: 'Session autosave failed (storage full or file too large) — recovery may be unavailable',
       at: Date.now(),
+      kind: 'warn' as const, // Task 90: honest warning icon, not a green check
     },
   });
 }

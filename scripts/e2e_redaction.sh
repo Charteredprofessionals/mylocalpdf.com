@@ -2,7 +2,9 @@
 # Task 21 E2E — TRUE redaction: Redact boxes destroy content on export,
 # Whiteout boxes stay cover-only; boxes remain movable/resizable.
 set -u
-AB="agent-browser --session redact21"
+# AB_SESSION env override — a wedged daemon for a given session name must not
+# wedge the suite (rename and rerun; observed once in this sandbox).
+AB="${AB_SESSION:-agent-browser --session redact21}"
 PASS=0; FAIL=0
 ok()  { echo "PASS: $1"; PASS=$((PASS+1)); }
 bad() { echo "FAIL: $1"; FAIL=$((FAIL+1)); }
@@ -19,6 +21,19 @@ $AB close >/dev/null 2>&1
 $AB set viewport 1400 900 >/dev/null
 $AB open http://localhost:3000 >/dev/null
 $AB wait --load networkidle >/dev/null
+# Task 90 harness hardening: a leftover autosave from ANY earlier session
+# auto-restores on load and would poison the baseline extraction. Clear the
+# recovery stores BEFORE opening the fixture (same discipline as the newer
+# suites — verify_open_pipeline, e2e_task90).
+ev "(async () => {
+  ['keyval-store','pdfedito'].forEach(n => { try { indexedDB.deleteDatabase(n); } catch(e) {} });
+  try { localStorage.clear(); } catch(e) {}
+  return 'clean';
+})()" >/dev/null
+sleep 1
+$AB open http://localhost:3000 >/dev/null
+$AB wait --load networkidle >/dev/null
+$AB wait --fn "!!window.__pdfedit" --timeout 30000 >/dev/null
 
 ev "(async () => {
   const res = await fetch('/test-doc.pdf');
