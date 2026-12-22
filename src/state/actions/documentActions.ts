@@ -28,6 +28,9 @@ export interface DocumentCtx {
   set: (patch: Partial<AppState>) => void;
   ready: Promise<void>;
   openBytes: (bytes: Uint8Array, fileName: string, size: number, password?: string) => Promise<void>;
+  /** Task 93: EPUB open — routed from openFile like openBytes, defined on the
+   *  base facade (dynamic-imports engine/epub + JSZip on first book). */
+  openEpub: (file: File) => Promise<void>;
   toast: (message: string, kind?: import("../appState").ToastKind) => void;
   openModal: (modal: ModalId, linkTargetId?: string | null) => void;
   setHistory: (h: HistoryManager | null) => void;
@@ -35,9 +38,16 @@ export interface DocumentCtx {
 }
 
 export function documentActions(ctx: DocumentCtx) {
-  const { getState, set, ready, openBytes, toast, openModal, setHistory, flushPersistNow } = ctx;
+  const { getState, set, ready, openBytes, openEpub, toast, openModal, setHistory, flushPersistNow } = ctx;
   const actions = {
     async openFile(file: File): Promise<void> {
+      // Task 93: EPUB opens into the dedicated reader (no PDF conversion) —
+      // checked before every other route so '.epub' never reaches the
+      // converters (which cannot read it and would honestly fail).
+      if (file.name.toLowerCase().endsWith('.epub')) {
+        await openEpub(file);
+        return;
+      }
       // Non-PDF files route through the local conversion pipeline (images,
       // text family, Office/OpenDocument XML — see engine/convert.ts).
       const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
@@ -141,6 +151,11 @@ export function documentActions(ctx: DocumentCtx) {
           canUndo: false,
           canRedo: false,
           selectedAnnotationId: null,
+          // Task 93: document swap — reader + reflow close with the old file
+          reflowOpen: false,
+          epubDoc: null,
+          epubChapter: 0,
+          epubTocOpen: false,
           // Bug-Hunt B8 — same per-document reset as openBytes
           watermark: null,
           bates: null,
@@ -208,6 +223,12 @@ export function documentActions(ctx: DocumentCtx) {
           canRedo: false,
           selectedAnnotationId: null,
           propertiesOpen: false,
+          // Task 93: a restored session is a PDF — the reader and reflow
+          // column close with the swap (books are transient)
+          reflowOpen: false,
+          epubDoc: null,
+          epubChapter: 0,
+          epubTocOpen: false,
         });
         // M-04: tear down the previous document's pdf.js proxy AFTER the swap
         destroyPdfDoc(prevDoc);

@@ -7,7 +7,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { FolderOpen, Redo2, Save, Undo2 } from 'lucide-react';
+import { Expand, FolderOpen, PanelTopClose, PanelTopOpen, Redo2, Save, Undo2 } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
 import { ActivityRail } from './ActivityRail';
 import { WelcomeScreen } from './WelcomeScreen';
@@ -28,6 +28,10 @@ import { ErrorBoundary } from './ErrorBoundary';
 // Task 51: PropertiesPanel links imageReplace (redact/pdf-lib) — dynamic so
 // the engine chain loads only when the properties drawer is first shown.
 const PropertiesPanel = dynamic(() => import('./PropertiesPanel').then((m) => ({ default: m.PropertiesPanel })));
+// Task 93: the EPUB reader is dynamic exactly like PropertiesPanel — its
+// module pulls engine/epub.ts (JSZip), which must stay out of the first-load
+// bundle until a book actually opens.
+const EpubReader = dynamic(() => import('./EpubReader').then((m) => ({ default: m.EpubReader })));
 import { StatusBar, Toast } from './StatusBar';
 import { Modals } from './Modals';
 import { SearchBar } from './SearchBar';
@@ -70,7 +74,7 @@ const savePdf = () => void import('./exportActions').then((m) => m.savePdfNow())
 export function PdfEditorApp() {
   const {
     docLoaded, activeSection, canUndo, canRedo, saving,
-    prefs, selectedAnnotationId, modal, pdfDoc, activeTool, fileName, currentPageIndex,
+    prefs, selectedAnnotationId, modal, pdfDoc, activeTool, fileName, currentPageIndex, chromeHidden, epubDoc,
   } = useAppStore();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -173,6 +177,10 @@ export function PdfEditorApp() {
   // keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Task 93: an open EPUB reader owns the keyboard — its own contract
+      // (← / → chapters, Esc = TOC-close / exit) runs in EpubReader. The
+      // editor shortcuts below must not act invisibly behind the reader.
+      if (store.getSnapshot().epubDoc) return;
       const target = e.target as HTMLElement;
       const typing =
         target.isContentEditable ||
@@ -185,6 +193,12 @@ export function PdfEditorApp() {
         // deselect/blur side effects
         if (store.getSnapshot().searchOpen) {
           store.closeSearch();
+          return;
+        }
+        // Task 92 — immersive view owns Escape before deselect: hidden chrome
+        // must come back first (Esc is the documented way out of reading mode).
+        if (store.getSnapshot().chromeHidden) {
+          store.setChromeHidden(false);
           return;
         }
         // Bug-Hunt B9 — blur first: properties-panel textareas commit history
@@ -262,6 +276,16 @@ export function PdfEditorApp() {
       // P — pin/unpin the page sidecar (flex mode peeks on left-edge proximity)
       if (!mod && e.key.toLowerCase() === 'p') {
         store.toggleSidebar();
+        return;
+      }
+      // Task 92 — H: immersive view (hide chrome). Doc required; the typing
+      // guard above keeps inputs safe, and e.repeat must not flicker chrome.
+      if (!mod && e.key.toLowerCase() === 'h') {
+        if (e.repeat) return;
+        if (store.getSnapshot().docLoaded) {
+          e.preventDefault();
+          store.toggleChromeHidden();
+        }
         return;
       }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAnnotationId) {
@@ -438,8 +462,38 @@ export function PdfEditorApp() {
     reader.readAsDataURL(file);
   };
 
+  // Task 93: an open EPUB replaces the editor chrome entirely — the book has
+  // no pages/annotations/export pipeline, so the PDF editor shell would be
+  // lying UI. Toast stays mounted so store toasts still surface; the Open
+  // input stays mounted for the reader's future use and drag-drop keeps
+  // working (dropping a PDF here opens it in the editor behind the reader).
+  if (epubDoc) {
+    return (
+      <div className="app-container epub-stage-root">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={OPEN_ACCEPT}
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void store.openFile(file);
+            e.target.value = '';
+          }}
+        />
+        <EpubReader />
+        <Toast />
+        {dragOver && (
+          <div className="drop-zone-overlay">
+            <div className="inner">Drop to open — PDF, EPUB or document (auto-converts to PDF)</div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="app-container">
+    <div className={`app-container${chromeHidden ? ' chrome-hidden' : ''}`}>
       {/* hidden file inputs */}
       <input
         ref={fileInputRef}
@@ -466,7 +520,7 @@ export function PdfEditorApp() {
 
       <ActivityRail />
 
-      <div className="main-column">
+      <div className={`main-column${prefs.toolbarsCollapsed ? ' toolbars-collapsed' : ''}`}>
         <RecoveryBanner />
         {!docLoaded || activeSection === 'home' ? (
           <WelcomeScreen onPickFile={() => fileInputRef.current?.click()} />
@@ -479,6 +533,26 @@ export function PdfEditorApp() {
               <div className="header-brand">PdfEditor</div>
               <FileNameLabel />
               <div className="header-actions">
+                {/* Task 92 — canvas-space controls: collapse the tool row
+                    (persisted pref) and enter immersive view (H / Esc). */}
+                <button
+                  className="btn ghost"
+                  onClick={() => store.setPrefs({ toolbarsCollapsed: !prefs.toolbarsCollapsed })}
+                  title={prefs.toolbarsCollapsed ? 'Show the tool row' : 'Hide the tool row — more canvas (persists)'}
+                  aria-label={prefs.toolbarsCollapsed ? 'Show tool row' : 'Hide tool row'}
+                  data-testid="toggle-toolbars"
+                >
+                  {prefs.toolbarsCollapsed ? <PanelTopOpen size={15} /> : <PanelTopClose size={15} />}
+                </button>
+                <button
+                  className="btn ghost"
+                  onClick={store.toggleChromeHidden}
+                  title="Immersive view — hide all chrome (H; Esc restores)"
+                  aria-label="Immersive view"
+                  data-testid="toggle-immersive"
+                >
+                  <Expand size={15} />
+                </button>
                 <button
                   className="btn ghost"
                   onClick={store.undo}
@@ -538,9 +612,22 @@ export function PdfEditorApp() {
       {/* Task 91: bookmarks (document outline) editor — same drawer pattern */}
       <BookmarksDrawer />
 
+      {/* Task 92: immersive view — a thin always-present top strip brings the
+          chrome back on hover or click (pointer/touch escape hatch beside
+          H and Esc). */}
+      {chromeHidden && (
+        <button
+          className="immersive-hotspot"
+          onMouseEnter={() => store.setChromeHidden(false)}
+          onClick={() => store.setChromeHidden(false)}
+          aria-label="Show menus"
+          title="Show menus (Esc or H)"
+        />
+      )}
+
       {dragOver && (
         <div className="drop-zone-overlay">
-          <div className="inner">Drop to open — PDF, image or document (auto-converts to PDF)</div>
+          <div className="inner">Drop to open — PDF, EPUB, image or document (auto-converts to PDF)</div>
         </div>
       )}
     </div>

@@ -1,10 +1,15 @@
 'use client';
 
 // StatusBar + Toast. Spec: docs/APP_TSX_STRUCTURE.md §3.8, §3.11
+// Task 92: the status bar is the CANONICAL home of page navigation and zoom
+// (previously split between the read-only display here and the viewport page
+// bar): ‹ N of M › with the editable jump input, − % +, Fit width and 1:1 are
+// live controls. The floating page pill in the viewport keeps only the
+// per-page ops (insert blank / delete / rotate).
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { AlertTriangle, CheckCircle2, Info, Loader2 } from 'lucide-react';
-import { useAppStore } from '@/state/store';
+import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Info, Loader2, Minus, Plus } from 'lucide-react';
+import { store, useAppStore } from '@/state/store';
 import { getCursor, subscribeCursor } from '@/state/cursorStore';
 import type { ToolType } from '@/state/types';
 
@@ -33,6 +38,52 @@ const TOOL_LABELS: Record<ToolType, string> = {
   sticky: 'Sticky note',
 };
 
+/** Editable direct page-number jump (task 83, moved to the status bar by
+ *  Task 92): the indicator's page number is a live input — type any page
+ *  number, Enter jumps (store clamps into range), Escape reverts. Digits-only,
+ *  select-on-focus; the input target is excluded from every global keyboard
+ *  handler (typing guards + arrow page-flip), so typing here never flips
+ *  pages or triggers shortcuts. */
+function PageJumpInput({ current, total }: { current: number; total: number }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    setDraft(null);
+    const v = Number.parseInt(draft, 10);
+    if (Number.isFinite(v)) store.setCurrentPage(v - 1); // store clamps 0..total-1
+  };
+  return (
+    <>
+      <input
+        className="page-input"
+        value={draft ?? String(current)}
+        onChange={(e) => setDraft(e.target.value.replace(/\D/g, '').slice(0, 5))}
+        onFocus={(e) => {
+          setDraft(String(current));
+          // select() must wait a frame: focus paint order can reset selection
+          requestAnimationFrame(() => e.target.select());
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commit();
+            (e.target as HTMLInputElement).blur();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            setDraft(null);
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+        inputMode="numeric"
+        aria-label="Jump to page number"
+        title="Type a page number and press Enter"
+      />
+      {' '}of {total}
+    </>
+  );
+}
+
 export function StatusBar() {
   const {
     pages, currentPageIndex, zoom, activeTool, fileName, lastSavedAt, backgroundTask, defaults,
@@ -47,19 +98,71 @@ export function StatusBar() {
     activeTool === 'shape' && defaults.shapeType === 'cloud'
       ? 'Revision cloud'
       : TOOL_LABELS[activeTool];
+  const hasPages = pages.length > 0;
 
   return (
     <footer className="status-bar" role="status">
       <span className="status-item" title={fileName}>{fileName || 'No document'}</span>
-      <span className="status-item">
-        Page {pages.length ? currentPageIndex + 1 : 0}/{pages.length}
+      <span className="status-nav">
+        <button
+          className="status-btn"
+          onClick={() => store.setCurrentPage(currentPageIndex - 1)}
+          disabled={!hasPages || currentPageIndex <= 0}
+          aria-label="Previous page"
+        >
+          <ChevronLeft size={14} />
+        </button>
+        <span className="page-indicator">
+          {hasPages ? (
+            <PageJumpInput current={currentPageIndex + 1} total={pages.length} />
+          ) : (
+            'Page 0 of 0'
+          )}
+        </span>
+        <button
+          className="status-btn"
+          onClick={() => store.setCurrentPage(currentPageIndex + 1)}
+          disabled={!hasPages || currentPageIndex >= pages.length - 1}
+          aria-label="Next page"
+        >
+          <ChevronRight size={14} />
+        </button>
+      </span>
+      <span className="status-nav">
+        <button className="status-btn" onClick={store.zoomOut} disabled={!hasPages} aria-label="Zoom out">
+          <Minus size={14} />
+        </button>
+        {/* Canonical zoom display (no-repeat mandate — Task 92 moved it here
+            from the viewport page bar); polite-live so zoom announcements
+            survive the relocation. */}
+        <span className="zoom-value" aria-live="polite">{Math.round(zoom * 100)}%</span>
+        <button className="status-btn" onClick={store.zoomIn} disabled={!hasPages} aria-label="Zoom in">
+          <Plus size={14} />
+        </button>
+        <button
+          className="status-btn wide"
+          onClick={() => store.fitWidth(window.innerWidth - 260)}
+          disabled={!hasPages}
+          aria-label="Fit width"
+          title="Fit width"
+        >
+          Fit
+        </button>
+        <button
+          className="status-btn wide"
+          onClick={() => store.setZoom(1)}
+          disabled={!hasPages}
+          aria-label="Actual size (Ctrl+0)"
+          title="Actual size (Ctrl+0)"
+        >
+          1:1
+        </button>
       </span>
       {page && (
         <span className="status-item">
           {Math.round(page.width)} × {Math.round(page.height)} pt
         </span>
       )}
-      <span className="status-item">Zoom {Math.round(zoom * 100)}%</span>
       <span className="status-item">Tool: {toolLabel}</span>
       <span className="status-item">
         {cursor.active ? `X ${cursor.x.toFixed(0)} · Y ${cursor.y.toFixed(0)} pt` : '—'}

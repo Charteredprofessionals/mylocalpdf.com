@@ -96,7 +96,7 @@ export function WelcomeScreen({ onPickFile }: { onPickFile: () => void }) {
       <div className={`welcome-dropzone ${dragOver ? 'drag-over' : ''}`}>
         <FolderOpen size={40} strokeWidth={1.4} style={{ color: 'var(--accent)' }} />
         <h2>Open a file</h2>
-        <p>PDF — or drop an image / document and it converts to PDF locally</p>
+        <p>PDF or EPUB — or drop an image / document and it converts to PDF locally</p>
         <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
           <button className="btn primary" onClick={() => onPickFile()}>
             <FolderOpen size={15} /> Open

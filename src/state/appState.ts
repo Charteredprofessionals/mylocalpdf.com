@@ -10,6 +10,10 @@ import type { ImageReplacement } from '@/engine/imageReplace';
 import type { AttachmentRecord } from '@/engine/attachments';
 import type { SearchMatch, SearchRect, SearchStatus } from '@/engine/textSearch';
 import type { BookmarkItem } from '@/engine/bookmarks';
+// Task 93: TYPE-ONLY import — engine/epub.ts statically links JSZip, so a
+// value import here would drag the whole zip stack into the first-load
+// bundle. The runtime store holds the parsed book as an opaque reference.
+import type { EpubBook } from '@/engine/epub';
 import type { SigFieldInfo } from '@/engine/sign/pdfsign';
 import type {
   AnyAnnotation,
@@ -111,6 +115,18 @@ export interface AppState {
   currentPageIndex: number;
   zoom: number;
   viewMode: 'single' | 'continuous';
+  /** Task 93: two-page (book spread) view — pairs pages side by side in BOTH
+   *  view modes. Persisted with the session like viewMode (a reading layout,
+   *  not a per-document property). Cover page (page 1) renders alone, then
+   *  (2,3), (4,5) … pairs. */
+  twoPage: boolean;
+  /** Task 93: reflow reading view (transient — never persisted). Extracts the
+   *  pages' embedded text into a single reflowable column. Not part of
+   *  PersistedState: a reload returns to the page-canvas view. */
+  reflowOpen: boolean;
+  reflowFontSize: number; // px, 12..32
+  /** 0 = narrow, 1 = medium, 2 = wide column (px map lives in ReflowView). */
+  reflowColumnWidth: 0 | 1 | 2;
   docLoaded: boolean;
 
   // workflow / ui
@@ -119,6 +135,10 @@ export interface AppState {
   selectedAnnotationId: string | null;
   sidebarOpen: boolean;
   propertiesOpen: boolean;
+  /** Task 92: immersive view — the app header, tool row and status bar are
+   *  hidden (H or the header button; Esc restores). Transient by design:
+   *  excluded from PersistedState, a reload always comes back with chrome. */
+  chromeHidden: boolean;
   theme: ThemeName;
   toast: { message: string; at: number; kind?: ToastKind } | null;
   backgroundTask: BackgroundTask | null;
@@ -189,6 +209,14 @@ export interface AppState {
    * preselects it on mount and clears it (never persisted). */
   sigFieldTarget: { refNum: number; name: string; page: number } | null;
 
+  // Task 93: EPUB reading — a parsed book replaces the editor chrome with the
+  // dedicated reader (PdfEditorApp early-returns into EpubReader). Transient:
+  // the book carries live blob: image URLs that can never survive a reload;
+  // reading position is restored per-book from the guarded progress store.
+  epubDoc: EpubBook | null;
+  epubChapter: number;
+  epubTocOpen: boolean;
+
   // encrypted-source open flow (Unlock)
   passwordGate: { fileName: string; bytes: Uint8Array; size: number } | null;
 
@@ -228,6 +256,10 @@ export const initialState: AppState = {
   currentPageIndex: 0,
   zoom: 1.0,
   viewMode: 'single',
+  twoPage: false,
+  reflowOpen: false,
+  reflowFontSize: 17,
+  reflowColumnWidth: 1,
   docLoaded: false,
 
   activeSection: 'home',
@@ -237,6 +269,7 @@ export const initialState: AppState = {
   // nears the left edge; sidebarOpen is the "pinned open" escape hatch.
   sidebarOpen: false,
   propertiesOpen: false,
+  chromeHidden: false,
   theme: 'dark',
   toast: null,
   backgroundTask: null,
@@ -302,6 +335,10 @@ export const initialState: AppState = {
   bookmarksOpen: false,
   sigFields: [],
   sigFieldTarget: null,
+
+  epubDoc: null,
+  epubChapter: 0,
+  epubTocOpen: false,
 
   passwordGate: null,
 

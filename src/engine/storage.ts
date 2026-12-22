@@ -172,6 +172,9 @@ export interface EditorPrefs {
   shortcutProfile: 'default' | 'acrobat';
   /** Flex page sidecar: hidden until the pointer nears the left edge. */
   sidebarFlex: boolean;
+  /** Task 92: the section-tool row under the app header is collapsed
+   *  (chevron in the header) — persisted so the denser canvas survives reloads. */
+  toolbarsCollapsed: boolean;
   /** Raster resolution (dpi) for pages burned by the Edit-Text export pass.
    *  96..400, snapped to the Settings select presets (150/200/300/400). */
   burnDpi: number;
@@ -181,6 +184,9 @@ export interface EditorPrefs {
    *  Tokens: {name} = source base name, {date} = YYYY-MM-DD, {time} = HHmm.
    *  Validated at loadPrefs (trust boundary) and sanitized again at format time. */
   filenamePattern: string;
+  /** Task 93: EPUB reader body font size (px, 12..32) — persisted so the
+   *  reader reopens at the reader's chosen type size. */
+  epubFontSize: number;
 }
 
 /** DPI choices surfaced in Settings → Save & Export (also the snap targets). */
@@ -195,9 +201,11 @@ const DEFAULT_PREFS: EditorPrefs = {
   scrollSensitivity: 1,
   shortcutProfile: 'default',
   sidebarFlex: true,
+  toolbarsCollapsed: false,
   burnDpi: 200,
   burnJpegQuality: 0.92,
   filenamePattern: DEFAULT_FILENAME_PATTERN,
+  epubFontSize: 18,
 };
 
 export function loadPrefs(): EditorPrefs {
@@ -216,6 +224,8 @@ export function loadPrefs(): EditorPrefs {
           : DEFAULT_PREFS.scrollSensitivity,
       shortcutProfile: p?.shortcutProfile === 'acrobat' ? 'acrobat' : DEFAULT_PREFS.shortcutProfile,
       sidebarFlex: typeof p?.sidebarFlex === 'boolean' ? p.sidebarFlex : DEFAULT_PREFS.sidebarFlex,
+      toolbarsCollapsed:
+        typeof p?.toolbarsCollapsed === 'boolean' ? p.toolbarsCollapsed : DEFAULT_PREFS.toolbarsCollapsed,
       burnDpi:
         typeof p?.burnDpi === 'number' && Number.isFinite(p.burnDpi)
           ? Math.round(Math.min(400, Math.max(96, p.burnDpi)))
@@ -228,6 +238,10 @@ export function loadPrefs(): EditorPrefs {
         typeof p?.filenamePattern === 'string' && isValidFilenamePattern(p.filenamePattern)
           ? p.filenamePattern
           : DEFAULT_PREFS.filenamePattern,
+      epubFontSize:
+        typeof p?.epubFontSize === 'number' && Number.isFinite(p.epubFontSize)
+          ? Math.round(Math.min(32, Math.max(12, p.epubFontSize)))
+          : DEFAULT_PREFS.epubFontSize,
     };
   } catch {
     return { ...DEFAULT_PREFS };

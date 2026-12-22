@@ -25,6 +25,7 @@ interface Row {
 
 const TO_PDF: Row[] = [
   { ext: 'PDF', label: 'Portable Document Format', status: 'full', note: 'Opens natively — the file is read directly, no conversion needed' },
+  { ext: 'EPUB', label: 'E-book (EPUB 2 / 3)', status: 'full', note: 'Opens in the built-in reader — spine chapters, table of contents, images and reading position; books are read, not converted to PDF' },
   { ext: 'JPG · PNG', label: 'Raster images', status: 'full', note: 'One page per image at native resolution — original bytes embedded unmodified' },
   { ext: 'GIF · BMP · WEBP · AVIF · SVG', label: 'Browser-decodable images', status: 'full', note: 'Decoded by the browser engine, rasterized onto the page (SVG at 2× intrinsic size)' },
   { ext: 'TIF · TIFF · HEIC · HEIF', label: 'Engine-restricted images', status: 'no', note: 'Chromium/Firefox cannot decode these — re-export as JPG/PNG first' },

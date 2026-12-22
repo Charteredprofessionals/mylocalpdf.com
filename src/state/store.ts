@@ -119,6 +119,13 @@ async function rehydrateDocument(): Promise<void> {
       searchMatches: EMPTY_SEARCH_MATCHES,
       searchRectsByPage: new Map<number, SearchRect[]>(),
       searchActiveMatch: -1,
+      // Task 93: the restored session is a PDF — reader/reflow never survive
+      // a reload anyway (transient), but a manual restore mid-EPUB must close
+      // the reader so the editor is visible
+      reflowOpen: false,
+      epubDoc: null,
+      epubChapter: 0,
+      epubTocOpen: false,
     });
     void import('@/engine/storage').then(({ clearSession }) => clearSession()); // legacy copy superseded
     toastNow('Previous session restored');
@@ -222,14 +229,103 @@ const base = {
   },
 
   fitWidth(viewportWidthPx: number) {
-    const page = getState().pages[getState().currentPageIndex];
+    const s = getState();
+    const page = s.pages[s.currentPageIndex];
     if (!page) return;
     const eff = page.rotation === 90 || page.rotation === 270 ? page.height : page.width;
-    base.setZoom((viewportWidthPx - 48) / eff);
+    // Task 93 — two-page spread: "Fit" must fit the SPREAD (both pages plus
+    // the 16px gutter), not double-size one page. The cover spread renders
+    // alone (book pairing), so it fits like a single page.
+    const spread = s.twoPage && s.pages.length > 1 && s.currentPageIndex > 0 ? 2 : 1;
+    base.setZoom((viewportWidthPx - 48 - (spread - 1) * 16) / (eff * spread));
+  },
+
+  // ---- Task 93: reflow reading view (transient) ----
+
+  /** Toggle the reflow column over the page canvas. Re-opening a new document
+   *  closes it (openBytes) — the extracted text belongs to the old doc. */
+  toggleReflow() {
+    const open = !getState().reflowOpen;
+    set({ reflowOpen: open });
+    logAction('view', open ? 'reflow-open' : 'reflow-close');
+  },
+
+  setReflowOpen(reflowOpen: boolean) {
+    set({ reflowOpen });
+  },
+
+  setReflowFontSize(reflowFontSize: number) {
+    if (!Number.isFinite(reflowFontSize)) return;
+    set({ reflowFontSize: Math.round(Math.min(32, Math.max(12, reflowFontSize))) });
+  },
+
+  setReflowColumnWidth(reflowColumnWidth: 0 | 1 | 2) {
+    set({ reflowColumnWidth });
+  },
+
+  // ---- Task 93: EPUB reading (transient — books are never persisted) ----
+
+  /** Open an EPUB into the dedicated reader. Parsing is a dynamic import so
+   *  JSZip only loads when a book is actually opened (first-load diet). */
+  async openEpub(file: File): Promise<void> {
+    await ready;
+    set({ pendingModal: null }); // quick-tool promises are PDF-only
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const { loadEpub, loadEpubProgress } = await import('@/engine/epub');
+      const book = await loadEpub(bytes, file.name);
+      const progress = loadEpubProgress(book.progressKey);
+      set({
+        epubDoc: book,
+        epubChapter: progress && progress.chapter < book.chapters.length ? progress.chapter : 0,
+        epubTocOpen: false,
+        modal: null,
+        recovery: null,
+        recentFiles: (await import('@/engine/storage')).addRecentFile(file.name, file.size),
+      });
+      logAction('epub-open', file.name, `${book.chapters.length} chapters${progress ? ', position restored' : ''}`);
+      toastNow(`Opened ${book.title || file.name} — ${book.chapters.length} chapter${book.chapters.length === 1 ? '' : 's'}`);
+    } catch (error) {
+      logCrash('epubOpen', error);
+      toastNow(`Could not open EPUB: ${error instanceof Error ? error.message : 'unknown error'}`, 'warn');
+    }
+  },
+
+  /** Close the reader (back arrow / Escape): whatever was behind it (welcome
+   *  or editor) shows again; the reading position is already saved. */
+  closeEpub() {
+    set({ epubDoc: null, epubChapter: 0, epubTocOpen: false });
+    logAction('epub-close', getState().fileName || '(book)');
+  },
+
+  setEpubChapter(epubChapter: number) {
+    const book = getState().epubDoc;
+    if (!book) return;
+    const clamped = Math.max(0, Math.min(book.chapters.length - 1, epubChapter));
+    set({ epubChapter: clamped, epubTocOpen: false });
+  },
+
+  toggleEpubToc() {
+    set({ epubTocOpen: !getState().epubTocOpen });
+  },
+
+  setEpubTocOpen(epubTocOpen: boolean) {
+    set({ epubTocOpen });
   },
 
   setViewMode(viewMode: 'single' | 'continuous') {
     set({ viewMode });
+  },
+
+  /** Task 93: two-page book-spread layout (persisted with the session like
+   *  viewMode). Direct set — the toolbar toggle passes the next value. */
+  setTwoPage(twoPage: boolean) {
+    set({ twoPage });
+    logAction('view', twoPage ? 'two-page' : 'single-page');
+  },
+
+  toggleTwoPage() {
+    base.setTwoPage(!getState().twoPage);
   },
 
   setCurrentPage(currentPageIndex: number) {
@@ -284,6 +380,21 @@ const base = {
   /** Pin/unpin the page sidecar open (flex overlay stays until unpinned). */
   setSidebarOpen(sidebarOpen: boolean) {
     set({ sidebarOpen });
+  },
+
+  /** Task 92: immersive view — hide the app header, tool row and status bar
+   *  so the document fills the window (H or the header button; Esc restores).
+   *  Entering announces the escape hatches once via an info toast. */
+  toggleChromeHidden() {
+    const hidden = !getState().chromeHidden;
+    set({ chromeHidden: hidden });
+    if (hidden) toastNow('Immersive view — press H or Esc to bring the menus back', 'info');
+    logAction('chrome', hidden ? 'hidden' : 'shown');
+  },
+
+  /** Direct set (hotspot hover / Escape restore) — no announcement. */
+  setChromeHidden(chromeHidden: boolean) {
+    set({ chromeHidden });
   },
 
   toast(message: string, kind?: ToastKind) {
@@ -446,6 +557,13 @@ const base = {
       searchMatches: EMPTY_SEARCH_MATCHES,
       searchRectsByPage: new Map<number, SearchRect[]>(),
       searchActiveMatch: -1,
+      // Task 93: reflow text + the EPUB reader belong to the previous file —
+      // a PDF open must land in the editor, never inside a stale reflow column
+      // or behind a still-open book
+      reflowOpen: false,
+      epubDoc: null,
+      epubChapter: 0,
+      epubTocOpen: false,
       recentFiles: (await import('@/engine/storage')).addRecentFile(fileName, size),
     });
     // Task 56: hydrate source attachments + signature scan off the open path
@@ -505,6 +623,10 @@ const base = {
       currentPageIndex: Math.min(getState().currentPageIndex, pages.length - 1),
       docLoaded: true,
       selectedImage: null,
+      reflowOpen: false,
+      epubDoc: null,
+      epubChapter: 0,
+      epubTocOpen: false,
       // the raster rebuild strips signatures and outlines from the bytes —
       // the listings must not claim otherwise
       hasDigitalSignatures: false,
@@ -547,6 +669,7 @@ const ctx = {
   toast: toastNow,
   openModal: (modal: ModalId, linkTargetId: string | null = null) => base.openModal(modal, linkTargetId),
   openBytes: base.openBytes,
+  openEpub: base.openEpub,
   flushPersistNow,
 };
 

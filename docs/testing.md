@@ -49,6 +49,7 @@ bash scripts/e2e_*.sh     # relevant suite(s) below
 | `scripts/e2e_crop_margins.sh` | 18 | Margins panel, live preview rect, odd/even scoping, single-step undo, /CropBox verified via pdf.js round-trip, degenerate guard, Escape close |
 | `scripts/e2e_live_ink.sh` | — | Pen/highlighter progressive ink, commit, tail capture |
 | `scripts/e2e_flex_sidebar_convert.sh` | — | Sidebar flex-hide, convert menu |
+| `scripts/e2e_task93_reading.sh` | 38 | Task 93 reading batch (v3.28.0): two-page book spread (cover alone + (2,3),(4,5)… pairs in single AND continuous modes, spread-nav arrows, fit-width fits the SPREAD, `twoPage` survives reload via the session store), reflow column (streamed extraction to all 6 pages, font/width controls, page-marker → editor page sync, close returns canvases), EPUB reader (spine=4 chapters, OPF title, position readout, sanitizer burn-down: injected `<script>`/`onclick`/book CSS all dropped, image → blob: URL, internal link → `data-epub-goto`, external link `noopener`), TOC drawer jump, honest disabled next-chapter, ArrowLeft chapter nav, Escape exit, reading-position restore on reopen, PDF-open closes the reader, zero page errors |
 | others (one-off) | — | earlier task suites retained as regression bank (see worklog per task) |
 
 `scripts/audit-verify-encrypted-export.mjs` — byte-level verification of encrypted exports (protect flow). `platform-tests/*.sh` are platform runtime-build scripts, NOT app tests (renamed from `tests/` 2026-10-27). One-shot gate: `bash scripts/verify.sh [--quick]`.

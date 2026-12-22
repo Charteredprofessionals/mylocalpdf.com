@@ -30,6 +30,8 @@ export interface PersistedState {
   currentPageIndex: number;
   zoom: number;
   viewMode: 'single' | 'continuous';
+  /** Task 93: two-page book-spread layout — persisted like viewMode. */
+  twoPage: boolean;
   defaults: AppState['defaults'];
   theme: ThemeName;
   prefs: AppState['prefs'];
@@ -59,6 +61,7 @@ function partializeState(s: AppState): PersistedState {
     currentPageIndex: s.currentPageIndex,
     zoom: s.zoom,
     viewMode: s.viewMode,
+    twoPage: s.twoPage,
     defaults: s.defaults,
     theme: s.theme,
     prefs: s.prefs,

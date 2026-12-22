@@ -691,30 +691,47 @@ button {
 .viewport-scroll-area.continuous {
   align-items: center;
 }
+/* Task 92 — the page-ops pill FLOATS over the canvas top-right inside a
+   sticky zero-height wrapper: page navigation + zoom + fit moved to the
+   status bar (canonical), insert/delete/rotate stay one click away while
+   reading, and the layout row is reclaimed for the document.
+   Class name kept (.page-bar) — e2e_compress_toolbar.sh A3/A4 selectors. */
+.page-bar-float {
+  position: sticky;
+  top: 6px;
+  z-index: 20;
+  height: 0;
+  align-self: stretch;
+}
 .page-bar {
+  position: absolute;
+  top: 0;
+  right: 14px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
+  gap: 2px;
+  padding: 2px 8px;
   background: var(--panel);
-  border-bottom: 1px solid var(--border);
-  position: sticky;
-  top: 0;
-  z-index: 20;
-  align-self: stretch;
-  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: var(--shadow-2);
   flex-shrink: 0;
 }
-.page-bar .page-indicator {
+
+/* page indicator + jump input (canonical home is the status bar since Task 92) */
+.page-indicator {
   font-size: 12px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
-  min-width: 90px;
+  min-width: 72px;
   text-align: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 /* task 83 — editable direct page-number jump */
-.page-bar .page-input {
+.page-input {
   width: 4ch;
   min-width: 4ch;
   max-width: 7ch;
@@ -728,7 +745,7 @@ button {
   border-radius: 6px;
   color: var(--text);
 }
-.page-bar .page-input:focus {
+.page-input:focus {
   outline: 2px solid var(--accent);
   outline-offset: 0;
 }
@@ -1063,14 +1080,14 @@ button {
 .status-bar {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 4px 14px;
+  gap: 10px;
+  padding: 3px 12px;
   background: var(--panel);
   border-top: 1px solid var(--border);
   font-size: 11px;
   color: var(--text-muted);
   flex-shrink: 0;
-  min-height: 26px;
+  min-height: 30px;
   white-space: nowrap;
   overflow: hidden;
 }
@@ -1080,8 +1097,72 @@ button {
   gap: 5px;
   font-variant-numeric: tabular-nums;
 }
+/* Task 92 — interactive status bar: page navigation + zoom + fit live here
+   (canonical home; the viewport pill keeps only per-page ops). */
+.status-bar .status-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.status-bar .status-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.status-bar .status-btn:hover:not(:disabled) {
+  background: var(--chip-bg);
+  color: var(--text);
+}
+.status-bar .status-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.status-bar .status-btn.wide {
+  width: auto;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 600;
+}
 .status-bar .spacer {
   flex: 1;
+}
+
+/* ---------- Task 92: collapsible tool row + immersive view ---------- */
+/* Header chevron: the section-tool row (and only that row — contextual
+   toolbars like Ink stay while their tool is active) collapses away. */
+.main-column.toolbars-collapsed > .toolbar {
+  display: none;
+}
+/* Immersive view (H / header button): everything but the document hides.
+   Restore = Esc, H again, or the fixed top hotspot strip. */
+.app-container.chrome-hidden .app-header,
+.app-container.chrome-hidden .main-column > .toolbar,
+.app-container.chrome-hidden .status-bar {
+  display: none;
+}
+.immersive-hotspot {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 14px;
+  z-index: 160; /* above drawers (120/150), below modals (300) */
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.immersive-hotspot:hover {
+  background: linear-gradient(to bottom, var(--accent) 0%, transparent 100%);
+  opacity: 0.3;
 }
 .status-task {
   color: var(--accent);
@@ -2670,3 +2751,385 @@ kbd {
   color: var(--danger, #dc2626);
   font-weight: 600;
 }
+
+/* ---------- Task 93: two-page book spread ---------- */
+/* Rows pair pages side by side (continuous mode rows + single-mode spread).
+   The cover renders alone on row 0; pairs (2,3), (4,5)… follow book order. */
+.page-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 16px;
+  width: 100%;
+}
+.page-row .page-cell {
+  min-width: 0; /* let wide pages shrink inside the flex row instead of overflowing */
+  position: relative;
+}
+.spread-row {
+  padding: 6px 14px 18px;
+}
+.spread-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 12;
+  width: 34px;
+  height: 56px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text-muted);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-2);
+}
+.spread-nav:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--btn-hover);
+}
+.spread-nav.left { left: 10px; }
+.spread-nav.right { right: 10px; }
+
+/* ---------- Task 93: reflow reading view ---------- */
+.viewport-scroll-area.reflow-active {
+  align-items: stretch;
+  background: var(--bg);
+}
+.reflow-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+.reflow-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  flex-shrink: 0;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.reflow-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--text);
+}
+.reflow-hint {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+.reflow-font-cluster,
+.reflow-width-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+}
+.reflow-ctl {
+  border: 1px solid var(--border);
+  background: var(--btn-bg);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.reflow-ctl:hover:not(:disabled) { background: var(--btn-hover); }
+.reflow-ctl.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.reflow-ctl:disabled { opacity: 0.45; cursor: default; }
+.reflow-size {
+  min-width: 34px;
+  text-align: center;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.reflow-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 22px 16px 60px;
+}
+.reflow-column {
+  margin: 0 auto;
+  width: 100%;
+}
+.reflow-page-block { margin-bottom: 26px; }
+.reflow-page-marker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  padding: 2px 0 10px;
+}
+.reflow-page-marker:hover { text-decoration: underline; }
+.reflow-scan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--chip-bg);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.reflow-page-block > p {
+  line-height: 1.65;
+  color: var(--text);
+  margin: 0 0 12px;
+  text-align: left;
+  overflow-wrap: break-word;
+}
+.reflow-progress {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-faint);
+  font-size: 12px;
+  padding: 10px 2px;
+}
+.reflow-empty {
+  max-width: 520px;
+  margin: 12vh auto 0;
+  text-align: center;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+}
+.reflow-empty h3 { color: var(--text); margin: 0; font-size: 16px; }
+.reflow-empty p { margin: 0; font-size: 13px; line-height: 1.6; }
+
+/* ---------- Task 93: EPUB reader ---------- */
+.app-container.epub-stage-root {
+  display: block; /* the reader is a standalone full-screen stage */
+}
+.epub-reader {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+}
+.epub-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.epub-title {
+  font-weight: 600;
+  font-size: 13px;
+  max-width: 46ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.epub-author { color: var(--text-muted); font-weight: 400; }
+.epub-size {
+  color: var(--text-muted);
+  font-size: 11px;
+  min-width: 30px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.epub-stage {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  padding: 0 6px;
+}
+.epub-chapter-nav {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  width: 40px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+}
+.epub-chapter-nav:hover:not(:disabled) { background: var(--btn-hover); color: var(--text); }
+.epub-chapter-nav:disabled { opacity: 0.3; cursor: default; }
+.epub-chapter-scroll {
+  flex: 1;
+  overflow: auto;
+  min-width: 0;
+  padding: 30px 10px 80px;
+}
+.epub-article {
+  max-width: 720px;
+  margin: 0 auto;
+  line-height: 1.7;
+  --epub-size: 18px;
+  font-size: var(--epub-size);
+}
+.epub-article p { margin: 0 0 0.9em; text-align: justify; hyphens: auto; }
+.epub-article h3, .epub-article h4, .epub-article h5, .epub-article h6 {
+  color: var(--text);
+  line-height: 1.3;
+  margin: 1.4em 0 0.6em;
+}
+.epub-article h3 { font-size: 1.5em; }
+.epub-article h4 { font-size: 1.25em; }
+.epub-article h5, .epub-article h6 { font-size: 1.1em; }
+.epub-article blockquote {
+  border-left: 3px solid var(--accent);
+  margin: 1em 0;
+  padding: 4px 16px;
+  color: var(--text-muted);
+}
+.epub-article ul, .epub-article ol { margin: 0 0 1em; padding-left: 1.6em; }
+.epub-article li { margin-bottom: 0.3em; }
+.epub-article img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  margin: 10px auto;
+  display: block;
+}
+.epub-article figure { margin: 1.2em 0; text-align: center; }
+.epub-article figcaption { font-size: 0.85em; color: var(--text-faint); margin-top: 6px; }
+.epub-article table {
+  border-collapse: collapse;
+  margin: 1em 0;
+  max-width: 100%;
+  display: block;
+  overflow-x: auto;
+}
+.epub-article th, .epub-article td {
+  border: 1px solid var(--border);
+  padding: 5px 9px;
+  text-align: left;
+  font-size: 0.92em;
+}
+.epub-article th { background: var(--panel-2); }
+.epub-article pre {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-size: 0.88em;
+}
+.epub-article code { font-family: var(--font-mono, monospace); font-size: 0.92em; }
+.epub-article a { color: var(--accent); text-decoration: underline; cursor: pointer; }
+.epub-article .epub-link { color: var(--accent); cursor: default; }
+.epub-article sup, .epub-article sub { line-height: 0; }
+.epub-article hr { border: none; border-top: 1px solid var(--border); margin: 1.6em auto; width: 40%; }
+.epub-loading,
+.epub-error {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.epub-error { color: var(--danger); }
+.epub-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text-muted);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.epub-footer span { display: inline-flex; align-items: center; gap: 5px; }
+.epub-footnote { color: var(--text-faint); }
+
+/* Contents drawer — same slide-in pattern as the attachments/bookmarks drawers */
+.epub-toc-scrim {
+  position: fixed;
+  inset: 0;
+  background: var(--overlay-scrim, rgba(0, 0, 0, 0.45));
+  z-index: 140;
+}
+.epub-toc-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(360px, 88vw);
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  box-shadow: var(--shadow-2);
+  z-index: 150;
+  transform: translateX(100%);
+  transition: transform 0.18s ease-out;
+  display: flex;
+  flex-direction: column;
+}
+.epub-toc-drawer.open { transform: translateX(0); }
+.epub-toc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 600;
+}
+.epub-toc-head span { display: inline-flex; align-items: center; gap: 6px; }
+.epub-toc-body { overflow: auto; padding: 8px; }
+.epub-toc-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  padding: 7px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.epub-toc-item:hover:not(:disabled) { background: var(--btn-hover); }
+.epub-toc-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.epub-toc-item:disabled { color: var(--text-faint); cursor: default; }
+.epub-toc-empty { color: var(--text-faint); font-size: 12px; padding: 14px; }

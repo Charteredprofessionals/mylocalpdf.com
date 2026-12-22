@@ -1,86 +1,31 @@
 'use client';
 
-// Viewport — page bar + single/continuous page views. Spec: docs/ARCHITECTURE.md
+// Viewport — floating page-ops pill + single/continuous page views (+ Task 93
+// two-page book spread and the reflow reading column).
+// Spec: docs/ARCHITECTURE.md. Task 92: page navigation, zoom and fit moved to
+// the STATUS BAR (canonical, always visible); the page bar slims to the
+// per-page ops (insert blank / delete / rotate ccw / rotate cw) and floats
+// over the canvas top-right as a zero-height sticky pill so reading reclaims
+// a full toolbar row.
+// Task 93: `twoPage` pairs pages side by side (cover alone, then (2,3), (4,5)
+// …) in BOTH modes; `reflowOpen` swaps the canvases for the reading column.
 
 import { useEffect, useRef, useState } from 'react';
-import {
-  ChevronLeft,
-  ChevronRight,
-  FilePlus2,
-  Minus,
-  Plus,
-  RotateCcw,
-  RotateCw,
-  Trash2,
-} from 'lucide-react';
+import { FilePlus2, RotateCcw, RotateCw, Trash2 } from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
 import { PageCanvas } from './PageCanvas';
+import { ReflowView } from './ReflowView';
 import { ErrorBoundary } from './ErrorBoundary';
 
-/** Editable direct page-number jump (task 83): the indicator's page number is
- *  a live input — type any page number, Enter jumps (store clamps into range),
- *  Escape reverts. Digits-only, select-on-focus; the input target is excluded
- *  from every global keyboard handler (typing guards + the arrow page-flip
- *  below), so typing here never flips pages or triggers shortcuts. */
-function PageJumpInput({ current, total }: { current: number; total: number }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const commit = () => {
-    if (draft === null) return;
-    setDraft(null);
-    const v = Number.parseInt(draft, 10);
-    if (Number.isFinite(v)) store.setCurrentPage(v - 1); // store clamps 0..total-1
-  };
-  return (
-    <>
-      <input
-        className="page-input"
-        value={draft ?? String(current)}
-        onChange={(e) => setDraft(e.target.value.replace(/\D/g, '').slice(0, 5))}
-        onFocus={(e) => {
-          setDraft(String(current));
-          // select() must wait a frame: focus paint order can reset selection
-          requestAnimationFrame(() => e.target.select());
-        }}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            commit();
-            (e.target as HTMLInputElement).blur();
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            setDraft(null);
-            (e.target as HTMLInputElement).blur();
-          }
-        }}
-        inputMode="numeric"
-        aria-label="Jump to page number"
-        title="Type a page number and press Enter"
-      />
-      {' '}of {total}
-    </>
-  );
-}
-
+/** Per-page ops pill (Task 92): navigation + zoom live on the status bar now;
+ *  these four stay one click away while reading. The .page-bar class name is
+ *  deliberately kept — scripts/e2e_compress_toolbar.sh (Task 28 lock) pins the
+ *  rotate buttons to `.page-bar button[aria-label="Rotate …"]`, and the
+ *  no-repeat mandate (Organize toolbar) still holds: this is their only home. */
 function PageBar() {
-  const { currentPageIndex, pages, zoom } = useAppStore();
-  const page = pages[currentPageIndex];
+  const { currentPageIndex } = useAppStore();
   return (
     <div className="page-bar">
-      <button className="tool-btn" onClick={() => store.setCurrentPage(currentPageIndex - 1)} disabled={currentPageIndex <= 0} aria-label="Previous page">
-        <ChevronLeft size={16} />
-      </button>
-      <span className="page-indicator">
-        {pages.length ? (
-          <PageJumpInput current={currentPageIndex + 1} total={pages.length} />
-        ) : (
-          'Page 0 of 0'
-        )}
-      </span>
-      <button className="tool-btn" onClick={() => store.setCurrentPage(currentPageIndex + 1)} disabled={currentPageIndex >= pages.length - 1} aria-label="Next page">
-        <ChevronRight size={16} />
-      </button>
-      <span className="tool-sep" />
       <button className="tool-btn" onClick={() => store.insertBlankPage(currentPageIndex)} title="Insert blank page" aria-label="Insert blank page">
         <FilePlus2 size={15} />
       </button>
@@ -93,27 +38,20 @@ function PageBar() {
       <button className="tool-btn" onClick={() => store.rotatePage(currentPageIndex, 'cw')} title="Rotate clockwise" aria-label="Rotate clockwise">
         <RotateCw size={15} />
       </button>
-      <span className="tool-sep" />
-      <button className="tool-btn" onClick={store.zoomOut} aria-label="Zoom out">
-        <Minus size={15} />
-      </button>
-      {/* Canonical zoom display (no-repeat mandate — the View-toolbar copy was
-          removed); polite-live so zoom announcements survive that removal. */}
-      <span className="zoom-value" aria-live="polite">{Math.round(zoom * 100)}%</span>
-      <button className="tool-btn" onClick={store.zoomIn} aria-label="Zoom in">
-        <Plus size={15} />
-      </button>
-      {page && (
-        <span className="hint">
-          {Math.round(page.width)} × {Math.round(page.height)} pt{page.isBlank ? ' · blank' : ''}
-        </span>
-      )}
     </div>
   );
 }
 
+/** Task 93 — book pairing: the cover (page 1) renders alone; everything else
+ *  pairs (2,3), (4,5) … Returns the LEFT page of the spread containing idx.
+ *  A single-page document never spreads (fitWidth shares this rule). */
+export function spreadStartFor(idx: number): number {
+  if (idx <= 0) return 0;
+  return idx % 2 === 1 ? idx : idx - 1;
+}
+
 function ContinuousScroller() {
-  const { pages, pdfDoc } = useAppStore();
+  const { pages, pdfDoc, twoPage } = useAppStore();
   const containerRef = useRef<HTMLDivElement>(null);
   // Programmatic-scroll guard: while the smooth scrollIntoView triggered by a
   // page-bar/thumbnail jump is still in flight, IntersectionObserver updates
@@ -210,12 +148,38 @@ function ContinuousScroller() {
   }, [currentPageIndex]);
 
   if (!pdfDoc) return null;
+  if (!twoPage || pages.length < 2) {
+    return (
+      <div ref={containerRef} style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+        {pages.map((page, i) => (
+          <ErrorBoundary key={`eb-${i}-${page.originalIndex}-${page.isBlank}`} area={`Page ${i + 1}`}>
+            <PageCanvas key={`${i}-${page.originalIndex}-${page.isBlank}`} page={page} sequenceIndex={i} pdfDoc={pdfDoc} />
+          </ErrorBoundary>
+        ))}
+        <div style={{ height: 40 }} />
+      </div>
+    );
+  }
+  // Two-page continuous: rows follow the book pairing — cover alone, then
+  // (2,3), (4,5) … The IntersectionObserver still observes per-page wrappers
+  // (data-page lives on the cell), so current-page tracking and jump-scroll
+  // keep working unchanged.
+  const rows: number[][] = [[0]];
+  for (let i = 1; i < pages.length; i += 2) {
+    rows.push([i, i + 1].filter((n) => n < pages.length));
+  }
   return (
-    <div ref={containerRef} style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-      {pages.map((page, i) => (
-        <ErrorBoundary key={`eb-${i}-${page.originalIndex}-${page.isBlank}`} area={`Page ${i + 1}`}>
-          <PageCanvas key={`${i}-${page.originalIndex}-${page.isBlank}`} page={page} sequenceIndex={i} pdfDoc={pdfDoc} />
-        </ErrorBoundary>
+    <div ref={containerRef} style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16 }}>
+      {rows.map((row) => (
+        <div key={`row${row[0]}`} className="page-row">
+          {row.map((i) => (
+            <ErrorBoundary key={`eb-${i}-${pages[i].originalIndex}-${pages[i].isBlank}`} area={`Page ${i + 1}`}>
+              <div className="page-cell" data-page={i}>
+                <PageCanvas key={`${i}-${pages[i].originalIndex}-${pages[i].isBlank}`} page={pages[i]} sequenceIndex={i} pdfDoc={pdfDoc} />
+              </div>
+            </ErrorBoundary>
+          ))}
+        </div>
       ))}
       <div style={{ height: 40 }} />
     </div>
@@ -223,7 +187,7 @@ function ContinuousScroller() {
 }
 
 export function Viewport() {
-  const { docLoaded, pages, viewMode, currentPageIndex, pdfDoc, activeSection } = useAppStore();
+  const { docLoaded, pages, viewMode, currentPageIndex, pdfDoc, activeSection, twoPage, reflowOpen } = useAppStore();
 
   // Keyboard page navigation — < > arrows / PageUp / PageDown jump pages when
   // the user is not typing in a field. Complements the page-bar chevrons.
@@ -255,6 +219,86 @@ export function Viewport() {
 
   if (!docLoaded) return null;
 
+  // Task 93: reflow reading column replaces the canvases entirely (the pill
+  // and blank-page banner are page-canvas affordances, not reading ones).
+  if (reflowOpen) {
+    return (
+      <main
+        id="pdf-canvas-main"
+        tabIndex={-1}
+        className="viewport-scroll-area reflow-active"
+        aria-label="Reflow reading view"
+      >
+        <ReflowView />
+      </main>
+    );
+  }
+
+  // Task 93: two-page spread in single mode — the spread containing the
+  // current page (cover alone, then pairs). Both pages render as normal
+  // PageCanvases, so tools/annotations stay per-page.
+  if (viewMode !== 'continuous' && twoPage && pages.length > 1 && pdfDoc) {
+    // Book pairing identical to the continuous rows: the cover (page 1)
+    // renders ALONE; pairs are (2,3), (4,5) … so the spread containing the
+    // current page is [spreadStartFor(idx), +1] — except the cover spread.
+    const left = spreadStartFor(currentPageIndex);
+    const right = left === 0 ? null : left + 1 < pages.length ? left + 1 : null;
+    return (
+      <main
+        id="pdf-canvas-main"
+        tabIndex={-1}
+        className="viewport-scroll-area pe-scroll"
+        aria-label="Document viewport (two-page spread)"
+      >
+        <div className="page-bar-float">
+          <PageBar />
+        </div>
+        <div className="page-row spread-row" data-testid="spread-row">
+          {right !== null && currentPageIndex !== left && (
+            <button
+              type="button"
+              className="spread-nav left"
+              onClick={() => store.setCurrentPage(left)}
+              aria-label={`Go to page ${left + 1}`}
+              title={`Page ${left + 1}`}
+            >
+              ‹
+            </button>
+          )}
+          <div className="page-cell" data-page={left}>
+            <PageCanvas
+              key={`${left}-${pages[left].originalIndex}-${pages[left].isBlank}`}
+              page={pages[left]}
+              sequenceIndex={left}
+              pdfDoc={pdfDoc}
+            />
+          </div>
+          {right !== null && (
+            <div className="page-cell" data-page={right}>
+              <PageCanvas
+                key={`${right}-${pages[right].originalIndex}-${pages[right].isBlank}`}
+                page={pages[right]}
+                sequenceIndex={right}
+                pdfDoc={pdfDoc}
+              />
+            </div>
+          )}
+          {right !== null && currentPageIndex !== right && (
+            <button
+              type="button"
+              className="spread-nav right"
+              onClick={() => store.setCurrentPage(right)}
+              aria-label={`Go to page ${right + 1}`}
+              title={`Page ${right + 1}`}
+            >
+              ›
+            </button>
+          )}
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main
       id="pdf-canvas-main"
@@ -262,7 +306,11 @@ export function Viewport() {
       className="viewport-scroll-area pe-scroll"
       aria-label="Document viewport"
     >
-      <PageBar />
+      {/* Task 92: sticky ZERO-height wrapper — the pill overlays the canvas
+          top-right without consuming a layout row. */}
+      <div className="page-bar-float">
+        <PageBar />
+      </div>
       {pages[currentPageIndex]?.isBlank && activeSection === 'edit' && (
         <div className="scanned-disclaimer-banner">
           This page is blank — use the Edit or Annotate tools to add content.
