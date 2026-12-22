@@ -182,7 +182,7 @@ export function SplitModal() {
             placeholder="1-3, 4-6, 7"
             aria-label="Split ranges"
           />
-          <span className="hint">{rangeGroups.length || 0} group(s) defined — each accepts 1-4 · 3- (open) · 5-1 (reverse) · # · 1,3... · 0 = blank</span>
+          <span className="hint">{rangeGroups.length || 0} group(s) defined</span>
         </div>
       )}
       {mode === 'extract' && (
@@ -203,10 +203,6 @@ export function SplitModal() {
                 : `Document has ${pageCount} pages`}
             </span>
           </div>
-          <p className="hint">
-            Syntax: 1-4 · 3- (to the end) · 5-1 (reverse) · # (last page) · #-1 (all reversed) ·
-            1,3... (odd) · 2,4... (even) · 0 = insert a blank page.
-          </p>
         </>
       )}
       <p className="hint">
@@ -413,7 +409,7 @@ export function CompressModal() {
             </>
           )}
           <div className="field">
-            <label className="field-label">Pages — leave empty for all {pages.length}</label>
+            <label className="field-label">Pages</label>
             <input
               className="pe-input"
               value={pageSpec}
@@ -427,12 +423,7 @@ export function CompressModal() {
                 : 'All pages'}
             </span>
           </div>
-          <p className="hint">
-            Page syntax: 1-4 · 3- (to the end) · 5-1 (reverse) · # (last page) · #-1 (all reversed) ·
-            1,3... (odd) · 2,4... (even) · 0 = insert a blank page. Image-PDF mode re-renders every
-            selected page as a picture at the chosen resolution — pick full color, grayscale, or
-            1-bit black &amp; white (best for scanned text). Text becomes non-selectable.
-          </p>
+          <p className="hint">Image-PDF mode re-renders pages as pictures — text becomes non-selectable.</p>
         </>
       )}
       {preset === 'lossless' && (

@@ -1463,3 +1463,31 @@ Rule", creator "Nick Y.", no DRM, zip OK).
   (chapter 29 + local-render footer note). The Task-12 scanned-notice modal fires
   on this OKEN scan; "Don't show anymore" dismisses it persistently.
 - public/ copies removed after the run; no app source changes; no ADR-0001 impact.
+## 2026-12-22 — Task 94 modal copy cleanup (v3.28.1)
+
+User pasted the Compress-PDF "Pages" helper block ("Pages — leave empty for all …
+Page syntax: 1-4 · 3- (to the end) · … Text becomes non-selectable.") and asked to
+drop the unnecessary UI text — keep it clean.
+
+- EDITS (copy only, zero behavior change):
+  - AdvancedModals.tsx Compress PDF: label "Pages — leave empty for all {n}" →
+    "Pages"; the 6-line "Page syntax: … Image-PDF mode re-renders …" paragraph →
+    one honest line "Image-PDF mode re-renders pages as pictures — text becomes
+    non-selectable."
+  - AdvancedModals.tsx Split PDF ranges hint: "N group(s) defined — each accepts
+    1-4 · 3- (open) · …" → "N group(s) defined".
+  - AdvancedModals.tsx Split PDF extract mode: standalone "Syntax: 1-4 · … 0 =
+    insert a blank page." paragraph removed.
+  - DocumentModals.tsx ExtractPagesModal (dead code — zero callers, Split carries
+    its own extract mode): "brand-new PDF … Syntax: …" paragraph removed.
+- KEPT: live feedback hints (selection counts incl. blank, "order kept exactly as
+  typed", All pages, result sizes) — dialogs now read as fields + feedback, not
+  documentation. Parser untouched (invariant #21; pageSpec unit tests unaffected).
+- HARNESS (scripts/e2e_task94_copy_cleanup.sh, 5 checks): compress modal DOM —
+  no "Page syntax", no "leave empty for all", one-line warning + "All pages" hint
+  present; screenshot download/screenshots/task94-compress-clean.png; split
+  ranges → "group(s) defined" only; split extract → no "Syntax:"; page-error
+  hook n/a (skip semantics, same as Task 93 F1). RESULT: 5/5 PASS.
+- GATES: tsc 0 (strict), eslint 0/0, verify.sh --quick PASS (debug-hook contract
+  OK, 231/231 vendored assets). No app logic, engine, or storage changes.
+

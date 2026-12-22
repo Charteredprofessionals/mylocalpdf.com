@@ -449,11 +449,6 @@ export function ExtractPagesModal() {
             : `Document has ${pages.length} pages`}
         </span>
       </div>
-      <p className="hint">
-        The result is a brand-new PDF containing only the selected pages. Syntax: 1-4 · 3- (to the
-        end) · 5-1 (reverse) · # (last page) · #-1 (all reversed) · 1,3... (odd) · 2,4... (even) ·
-        0 = insert a blank page. Order and duplicates are kept exactly as typed.
-      </p>
     </Modal>
   );
 }

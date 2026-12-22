@@ -2,6 +2,18 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.28.1] — 2026-12-22
+
+### Changed — Task 94: modal copy cleanup — page-selection dialogs
+
+- The verbose page-syntax dumps ("Page syntax: 1-4 · 3- (to the end) · 5-1 (reverse) · # (last page) · #-1 (all reversed) · 1,3... (odd) · 2,4... (even) · 0 = insert a blank page …") are gone from the user interface. Parser capability is unchanged (invariant #21 intact) — only the UI prose was trimmed:
+  - **Compress PDF**: label "Pages — leave empty for all N" → "Pages" (the `1-N` placeholder and the live "All pages / N page(s) selected" hint carry the same meaning); the syntax paragraph is replaced by the single consequence line "Image-PDF mode re-renders pages as pictures — text becomes non-selectable."
+  - **Split PDF (ranges)**: hint is the live "N group(s) defined" only (syntax dump removed).
+  - **Split PDF (extract)**: standalone "Syntax: …" paragraph removed (field label "e.g. 1-3, 5, #" + live selection hint stay).
+  - **ExtractPagesModal** (dead code, zero callers): same paragraph removed.
+- Live feedback hints (selection counts, order-preserving note, before/after result sizes) are kept — dialogs now read as fields + feedback, not documentation.
+- Verified: tsc 0 (strict), eslint 0/0, verify.sh --quick PASS, new harness `scripts/e2e_task94_copy_cleanup.sh` 5/5 (DOM assertions on all three surfaces + screenshot `download/screenshots/task94-compress-clean.png` + zero page errors).
+
 ## [3.28.0] — 2026-12-22
 
 ### Added — Task 93: reading batch — two-page PDF view, reflow PDF view, EPUB reading
