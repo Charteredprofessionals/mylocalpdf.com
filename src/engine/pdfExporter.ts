@@ -34,6 +34,7 @@ import { applyImageReplacements, type ImageReplacement } from './imageReplace';
 // final save.
 import { gcOrphansWithAudit, scrubMergedBaseCatalog } from './reachabilityGc';
 import { savePdfBytes } from './pdfSave';
+import { healEmbeddedTrueTypePrograms, parseTrueTypeProgram } from './fontHeal';
 import { writeBookmarks, type BookmarkItem } from './bookmarks';
 import {
   getSvgPathFromStroke,
@@ -105,6 +106,33 @@ async function inflateZlib(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
+// Vendored TrueType faces by BaseFont name (e.g. 'Carlito-Bold' → 'Carlito-Bold.ttf').
+// The Task 95 heal grafts the self-contained name/OS/2 tables verbatim from the
+// matching vendored face; synthesized fallbacks cover unknown/third-party names.
+const VENDORED_TTF_BY_BASENAME = new Map<string, string>();
+for (const variants of Object.values(FONT_FAMILY_TTF)) {
+  for (const file of Object.values(variants)) {
+    VENDORED_TTF_BY_BASENAME.set(file.replace(/\.ttf$/, ''), file);
+  }
+}
+
+async function resolveVendoredFontTables(fontName: string): Promise<Map<string, Uint8Array> | null> {
+  const file = VENDORED_TTF_BY_BASENAME.get(fontName);
+  if (!file) return null;
+  try {
+    const parsed = parseTrueTypeProgram(new Uint8Array(await fetchTtf(file)));
+    if (!parsed) return null;
+    const out = new Map<string, Uint8Array>();
+    for (const tag of ['name', 'OS/2']) {
+      const t = parsed.tables.get(tag);
+      if (t) out.set(tag, t.slice());
+    }
+    return out.size ? out : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * pdf-lib writes /FontFile2 (TrueType font program) streams WITHOUT the
  * spec-required /Length1 key (uncompressed byte length — PDF 32000-1 §7.4).
@@ -137,6 +165,17 @@ export async function ensureFontFileLength1(doc: PDFDocument): Promise<void> {
     } catch {
       // not zlib-flated / corrupt — leave untouched rather than guess
     }
+  }
+  // Task 95 — the same programs are also structurally incomplete: fontkit's
+  // subsetter omits name/cmap/OS/2/post, so Acrobat refuses to extract the
+  // font ("Cannot extract the embedded font '…'", reported on the SWACHH
+  // authority-letter export 2026-12-25). Rebuild them structure-only (glyph
+  // tables preserved byte-for-byte), including third-party documents we
+  // re-save. Best-effort hardening — never fails the export.
+  try {
+    await healEmbeddedTrueTypePrograms(doc, resolveVendoredFontTables);
+  } catch {
+    // leave the document exactly as the Length1 pass produced it
   }
 }
 

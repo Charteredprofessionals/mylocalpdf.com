@@ -1491,3 +1491,51 @@ drop the unnecessary UI text — keep it clean.
 - GATES: tsc 0 (strict), eslint 0/0, verify.sh --quick PASS (debug-hook contract
   OK, 231/231 vendored assets). No app logic, engine, or storage changes.
 
+## 2026-12-25 — Task 95 Acrobat font heal (v3.28.2) + Task 96 thumbnail action bar (v3.29.0)
+
+TASK 95 — "SOLVE ERROR" / "FONT EMBEDDING ERROR NEVER OCCUR WITH INTER DEFAULT
+FONTS": Acrobat warned "Cannot extract the embedded font 'Carlito-Bold'" on the
+user's edited SWACHH authority letter (upload/…edited-edited.pdf, Producer
+PdfEditor, single Type0/Identity-H CID TrueType, pdffonts: emb yes sub no).
+
+- DIAGNOSIS: embedded FontFile2 = 4347-byte fontkit subset with ONLY {head,
+  hhea, loca, maxp, cvt , fpgm, prep, glyf, hmtx} — missing cmap/name/post
+  (and OS/2). @pdf-lib/fontkit TTFSubset.encode() has them COMMENTED OUT while
+  its comment admits "additional tables required for standalone fonts".
+  Class-wide defect: every subsetted family (Inter included) ships the same
+  incomplete program; Acrobat refuses to extract, pdf.js/Chrome render fine.
+- FIX: src/engine/fontHeal.ts (parse sfnt incl. legacy 'true' magic, numGlyphs
+  = uint16 @ maxp+4) + healEmbeddedTrueTypePrograms() wired inside
+  ensureFontFileLength1 (5 call sites). Structure-only rebuild: synth post v3.0
+  + (3,0) fmt-4 cmap (0xF000+gid→gid; fmt-12 beyond 4095 glyphs) + name grafted
+  from vendored face by BaseFont (fallback synth), OS/2 opportunistic graft;
+  all pre-existing tables byte-identical, head.checkSumAdjustment recomputed;
+  foreign/corrupt programs skipped; heal trigger = name/post/cmap so passes
+  converge (OS/2 optional). Worker bundle regenerated (gen_export_worker).
+- HARNESS: verify_font_heal.ts 14/14 (B1 reproduce, B2 heal+byte-preserve+graft,
+  B3 user file via REAL wiring, B4 idempotent, B5 Inter class) + validate_
+  healed_fonts.py 19/19 (fontTools, cmap bounds, checksum, qpdf, pdftotext) +
+  e2e_task95_font_heal.sh 7/7 (browser, real export path on the user's upload:
+  added OS/2,cmap,name,post / removed none). verify_font_export.ts still ALL
+  PASS. Harness lessons: eval payloads >~128 KB must stream through a FILE —
+  a single 416 KB argv silently exceeds MAX_ARG_STRLEN (E2BIG, python never
+  ran); agent-browser JSON responses arrive backslash-escaped.
+- USER-FACING: opening the broken letter and saving again now produces an
+  Acrobat-clean file; all future saves of every family are healed at export.
+
+TASK 96 — "PAGES NEED THESES FEATURE AS PER IMAGE": per-card toolbar in the
+reference scan-manager (move up, move down, rotate, zoom, delete).
+
+- ThumbnailSidebar: .thumbnail-actions bar on every card (5 mini-btns, edge
+  states disabled), wired to store.reorderPages/rotatePage/deletePage; card
+  keydown no longer intercepts keys focused into bar buttons. This lifts the
+  no-repeat mandate (audit dups #2/#3/#4) BY OWNER REQUEST; page bar unchanged.
+- PagePreview overlay behind the zoom button: 820px render, Page N of M head,
+  Prev/Next + ArrowLeft/Right, Esc/backdrop/X close, viewport selection follows;
+  component-local, on-demand, stale-render masking by (source, rotation);
+  set-state-in-effect lint fixed via masked rendered-state pattern.
+- HARNESS: e2e_task96_page_actions.sh 11/11 (S1 5×3 buttons, S2 rotate→90,
+  S3/S4 move up/down order round-trip, S5 open/flip/close, S6 delete, S7
+  screenshots task96-page-actions.png + task96-preview.png).
+- GATES: tsc 0 (strict), eslint 0/0, verify.sh --quick PASS (worker regenerated,
+  no drift; 231/231 vendored assets). No ADR-0001 impact (no new deps).

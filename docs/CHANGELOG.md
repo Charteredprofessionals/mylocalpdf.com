@@ -2,6 +2,24 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.28.2] — 2026-12-25
+
+### Fixed — Task 95: Acrobat font-extraction error ("Cannot extract the embedded font 'Carlito-Bold'")
+
+- **Root cause** (user-reported on the SWACHH authority letter, Acrobat warning on every open): `@pdf-lib/fontkit`'s `TTFSubset.encode()` embeds the FontFile2 program with ONLY {head, hhea, loca, maxp, glyf, hmtx, cvt, fpgm, prep} — its own source acknowledges "additional tables required for standalone fonts: name, cmap, OS/2, post" but emits none. pdf.js/Chrome render fine; Acrobat's font engine refuses to extract such a program. Class-wide: EVERY dropdown family's subset is affected (Inter included — user reports simply hadn't surfaced it there yet).
+- **Fix** (`src/engine/fontHeal.ts`, new; wired into `ensureFontFileLength1` so all 5 save/merge/rasterize/export call sites heal automatically): after flush, every FontFile2 missing `name`/`post`/`cmap` is rebuilt structure-only — `post` v3.0 synthesized, `(3,0)` format-4 symbolic cmap synthesized (0xF000+gid→gid, Adobe convention; format 12 (3,10) beyond 4095 glyphs), `name` grafted verbatim from the matching vendored face (BaseFont basename → FONT_FAMILY_TTF) or synthesized minimal fallback, `OS/2` grafted opportunistically. Pre-existing tables preserved BYTE-FOR-BYTE except head.checkSumAdjustment (recomputed per OpenType §6.1.3). sfnt magic ('true' vs 0x00010000) preserved. Non-parseable/foreign programs untouched, never fails the export.
+- Third-party documents re-saved through the app heal too — the user's broken SWACHH file is fixed by opening it and saving again.
+- Verified: `scripts/verify_font_heal.ts` 14/14 (reproduce → heal → byte preservation → name graft → user-file heal through real wiring → idempotence → Inter class coverage); `scripts/validate_healed_fonts.py` 19/19 (fontTools parse, cmap bounds, checkSumAdjustment, qpdf --check, pdftotext round-trip); browser E2E `scripts/e2e_task95_font_heal.sh` 7/7 — the REAL app path (debugExportFull ≡ Save-PDF pipeline incl. regenerated export worker) on the user's actual upload adds OS/2+cmap+name+post with zero removals; legacy `verify_font_export.ts` still ALL PASS; tsc 0, eslint 0, verify.sh --quick PASS.
+
+## [3.29.0] — 2026-12-25
+
+### Added — Task 96: per-page action bar on thumbnails + large page preview (owner request "pages need these features as per image")
+
+- **Thumbnail action bar** (ThumbnailSidebar): every page card now carries five compact controls under its preview — **move up, move down, rotate, zoom, delete** — mirroring the reference scan-manager UI. Wired to existing store actions (`reorderPages`, `rotatePage cw`, `deletePage`); edge buttons honestly disabled (first/last card, last page). Card keyboard activation no longer steals Enter/Space from the bar's buttons.
+- **Large page preview** (zoom): new `PagePreview` overlay — renders the target page at readable width (820px), header shows "Page N of M", Prev/Next buttons + ←/→ keys flip pages (viewport selection follows), Esc/backdrop/X closes. Component-local state, on-demand render, stale-render masking by (source, rotation).
+- This supersedes the old no-repeat mandate (audit duplicates #2/#3/#4) by explicit owner decision; the Viewport page bar keeps its own current-page actions.
+- Verified: `scripts/e2e_task96_page_actions.sh` 11/11 (5 buttons × 3 cards, rotate → rotation 90, move up/down order round-trip via originalIndex, preview open/flip/close via keys, delete → 2 pages, screenshots `download/screenshots/task96-page-actions.png` + `task96-preview.png`); tsc 0, eslint 0, verify.sh --quick PASS.
+
 ## [3.28.1] — 2026-12-22
 
 ### Changed — Task 94: modal copy cleanup — page-selection dialogs

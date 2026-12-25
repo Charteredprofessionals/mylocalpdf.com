@@ -2,9 +2,12 @@
 
 // ThumbnailSidebar — page cards with render + drag-and-drop reordering.
 // Spec: docs/PRD.md §7, docs/ARCHITECTURE.md §8.
-// No-repeat mandate (audit duplicates #2/#3/#4): per-thumbnail rotate /
-// insert / delete were removed — the page bar (Viewport PageBar) owns those
-// actions; thumbnails keep click-to-select + drag reorder only.
+// Task 96 (v3.29.0, owner request "pages need these features as per image"):
+// each card carries a compact action bar — move up / move down / rotate / zoom
+// preview / delete — mirroring the reference scan-manager UI. This supersedes
+// the old no-repeat mandate (audit duplicates #2/#3/#4): the owner explicitly
+// asked per-page controls back on the cards; the page bar keeps its own
+// current-page actions unchanged.
 //
 // Flex mode (prefs.sidebarFlex): the sidecar stays hidden and slides in as an
 // overlay only when the pointer approaches the left edge of the workspace —
@@ -14,7 +17,18 @@
 // (trigger click, Pages toolbar button, P shortcut, in-panel pin/close).
 
 import { memo, useEffect, useRef, useState } from 'react';
-import { Pin, PinOff, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronLeft,
+  ChevronRight,
+  Pin,
+  PinOff,
+  RotateCw,
+  Trash2,
+  X,
+  ZoomIn,
+} from 'lucide-react';
 import { store, useAppStore } from '@/state/store';
 import { renderPageToDataUrl, type PdfDocumentProxy } from '@/engine/pdfRenderer';
 import type { PageInfo } from '@/state/types';
@@ -123,6 +137,100 @@ const Thumb = memo(function Thumb({ pdfDoc, page }: { pdfDoc: PdfDocumentProxy; 
   );
 });
 
+// Task 96 — large page preview overlay behind the card zoom button. Renders
+// the target page at readable width; arrows/keys flip pages, Esc/backdrop/X
+// closes. Component-local (no store churn), renders on demand only.
+const PagePreview = memo(function PagePreview({
+  pdfDoc,
+  page,
+  pos,
+  total,
+  onClose,
+  onNav,
+}: {
+  pdfDoc: PdfDocumentProxy;
+  page: PageInfo;
+  pos: number;
+  total: number;
+  onClose: () => void;
+  onNav: (delta: number) => void;
+}) {
+  const source = page.isBlank ? -1 : page.originalIndex;
+  // rendered-once cache masked by (source, rotation) — avoids sync setState in
+  // the effect (react-hooks/set-state-in-effect) and stale-URL flashes when
+  // the overlay flips to another page before its render completes.
+  const [rendered, setRendered] = useState<{ src: number; rot: PageInfo['rotation']; url: string } | null>(null);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (source < 0) return;
+    let alive = true;
+    renderPageToDataUrl(pdfDoc, source, page.rotation, 820)
+      .then((u) => {
+        if (alive) setRendered({ src: source, rot: page.rotation, url: u });
+      })
+      .catch(() => {
+        /* overlay shows the loading/blank state */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [pdfDoc, source, page.rotation]);
+
+  const url = rendered && rendered.src === source && rendered.rot === page.rotation ? rendered.url : null;
+
+  useEffect(() => {
+    boxRef.current?.focus();
+  }, []);
+
+  const eff = page.rotation === 90 || page.rotation === 270
+    ? { w: page.height, h: page.width }
+    : { w: page.width, h: page.height };
+
+  return (
+    <div
+      className="page-preview-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Preview page ${pos + 1} of ${total}`}
+      onClick={onClose}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') onClose();
+        if (e.key === 'ArrowLeft') onNav(-1);
+        if (e.key === 'ArrowRight') onNav(1);
+      }}
+      tabIndex={0}
+      ref={boxRef}
+    >
+      <div className="page-preview-card" onClick={(e) => e.stopPropagation()}>
+        <header className="page-preview-head">
+          <span>Page {pos + 1} of {total}</span>
+          <button className="mini-btn" title="Close preview" aria-label="Close preview" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </header>
+        {source < 0 ? (
+          <div className="page-preview-body blank" style={{ width: 640, height: Math.round((640 * eff.h) / eff.w) }} aria-label="Blank page" />
+        ) : url ? (
+          <img className="page-preview-body" src={url} alt={`Page ${pos + 1}`} draggable={false} />
+        ) : (
+          <div className="page-preview-body loading" style={{ width: 640, height: Math.round((640 * eff.h) / eff.w) }}>
+            Rendering…
+          </div>
+        )}
+        <footer className="page-preview-foot">
+          <button className="btn" onClick={() => onNav(-1)} disabled={pos === 0}>
+            <ChevronLeft size={14} /> Prev
+          </button>
+          <button className="btn" onClick={() => onNav(1)} disabled={pos === total - 1}>
+            Next <ChevronRight size={14} />
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+});
+
 export function ThumbnailSidebar() {
   const { pages, currentPageIndex, pdfDoc, sidebarOpen, prefs } = useAppStore();
   const flex = prefs.sidebarFlex;
@@ -131,6 +239,8 @@ export function ThumbnailSidebar() {
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
+  // Task 96 — zoom-preview target (index into pages); null = overlay closed
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 
   useEffect(() => () => {
     if (hideTimer.current) clearTimeout(hideTimer.current);
@@ -189,7 +299,9 @@ export function ThumbnailSidebar() {
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
-        // button pattern: Enter AND Space both activate (WCAG 2.1.1)
+        // button pattern: Enter AND Space both activate (WCAG 2.1.1) — but
+        // never steal keys from the card's action-bar buttons (Task 96)
+        if ((e.target as HTMLElement).closest('button')) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           store.setCurrentPage(i);
@@ -199,19 +311,85 @@ export function ThumbnailSidebar() {
     >
       <Thumb pdfDoc={pdfDoc} page={page} />
       <span className="thumbnail-page-num">{i + 1}</span>
-      {/* Per-thumbnail rotate/insert/delete buttons removed (no-repeat
-          mandate) — the page bar owns those actions; cards keep
-          click-to-select + drag reorder only. */}
+      {/* Task 96 — per-card action bar: move up / move down / rotate / zoom /
+          delete, mirroring the reference scan-manager UI (owner request). */}
+      <div className="thumbnail-actions" onClick={(e) => e.stopPropagation()}>
+        <button
+          className="mini-btn"
+          title="Move up"
+          aria-label={`Move page ${i + 1} up`}
+          disabled={i === 0}
+          onClick={() => store.reorderPages(i, i - 1)}
+        >
+          <ArrowUp size={12} />
+        </button>
+        <button
+          className="mini-btn"
+          title="Move down"
+          aria-label={`Move page ${i + 1} down`}
+          disabled={i === pages.length - 1}
+          onClick={() => store.reorderPages(i, i + 1)}
+        >
+          <ArrowDown size={12} />
+        </button>
+        <button
+          className="mini-btn"
+          title="Rotate clockwise"
+          aria-label={`Rotate page ${i + 1}`}
+          onClick={() => store.rotatePage(i, 'cw')}
+        >
+          <RotateCw size={12} />
+        </button>
+        <button
+          className="mini-btn"
+          title="Zoom — large preview"
+          aria-label={`Preview page ${i + 1}`}
+          onClick={() => {
+            store.setCurrentPage(i);
+            setPreviewIndex(i);
+          }}
+        >
+          <ZoomIn size={12} />
+        </button>
+        <button
+          className="mini-btn danger"
+          title="Delete page"
+          aria-label={`Delete page ${i + 1}`}
+          disabled={pages.length <= 1}
+          onClick={() => store.deletePage(i)}
+        >
+          <Trash2 size={12} />
+        </button>
+      </div>
     </div>
   ));
+
+  const preview =
+    previewIndex !== null && pdfDoc && pages[previewIndex] ? (
+      <PagePreview
+        pdfDoc={pdfDoc}
+        page={pages[previewIndex]}
+        pos={previewIndex}
+        total={pages.length}
+        onClose={() => setPreviewIndex(null)}
+        onNav={(delta) => {
+          const next = Math.min(pages.length - 1, Math.max(0, previewIndex + delta));
+          setPreviewIndex(next);
+          store.setCurrentPage(next);
+        }}
+      />
+    ) : null;
 
   // ---- classic (pinned) mode: plain in-flow sidebar ----
   if (!flex) {
     if (!sidebarOpen) return null;
     return (
-      <aside className="thumbnail-sidebar pe-scroll" aria-label="Page thumbnails">
-        {cards}
-      </aside>
+      <>
+        <aside className="thumbnail-sidebar pe-scroll" aria-label="Page thumbnails">
+          {cards}
+        </aside>
+        {preview}
+      </>
     );
   }
 
@@ -281,6 +459,7 @@ export function ThumbnailSidebar() {
         </div>
         {cards}
       </aside>
+      {preview}
     </>
   );
 }
