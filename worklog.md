@@ -1539,3 +1539,56 @@ reference scan-manager (move up, move down, rotate, zoom, delete).
   screenshots task96-page-actions.png + task96-preview.png).
 - GATES: tsc 0 (strict), eslint 0/0, verify.sh --quick PASS (worker regenerated,
   no drift; 231/231 vendored assets). No ADR-0001 impact (no new deps).
+
+## 2026-12-25 — Task 97 bridge auto-start (v3.30.0) + emBridge/eMSigner decision
+
+TASK 97 — "IT SHOULD AUTO START IN BACKGROUND" (owner pasted the DSC modal's
+"Run the helper first" hint): the signing helper must not be a manual step.
+
+- HELPER (bridge/pdfbridge.py → v1.1.0): --install-autostart / --uninstall-
+  autostart / --autostart-status / --autostart-dry-run {windows,macos,linux}.
+  One artifact per OS, stdlib only — Windows: hidden pythonw .vbs in the
+  Startup folder (window style 0); macOS: LaunchAgent
+  com.pdfeditor.pdfbridge (RunAtLoad, headless); Linux: freedesktop
+  ~/.config/autostart/pdfbridge.desktop (Terminal=false). No-console PIN:
+  ask_pin() = PDFBRIDGE_PIN env → input() on TTY → tkinter dialog ("the PIN
+  is typed into its own window" holds in background mode). Single-instance
+  guard: any HTTP answer on /bridge/v1/health (incl. 503 tokenless — HTTPError
+  counts as alive, this was a real bug caught by the harness) → second
+  instance exits 0 "already running". Wire contract unchanged (health/sign).
+- PNA: helper + harness mock answer OPTIONS with Access-Control-Allow-
+  Private-Network: true (Chrome blocks public-origin → 127.0.0.1 without it).
+- EDITOR (DscModal.tsx): auto-probe effect on idSrc==='bridge' entry (ref-
+  guarded, re-fires per re-entry), probe(silent=true) misses show the hint
+  without a red error; hint rewritten to lead with the one-time
+  --install-autostart setup + Chrome's one-time local-network prompt clause.
+- HARNESS: scripts/verify_bridge_autostart.py 33/33 — flags, OS dry-run
+  artifact invariants (pythonw substitution unit-tested via patched
+  sys.executable; Startup/LaunchAgents/XDG paths), REAL install→status→
+  uninstall round-trip, single-instance guard, tokenless health 503 with
+  library hint, status bridge_running true/false around a live process,
+  PDFBRIDGE_PIN precedence. scripts/e2e_task97_bridge_autostart.sh 12/12 —
+  browser: auto-probe fires with zero clicks, hint copy, no red error on
+  silent miss, wire-contract identity auto-population (Detect never
+  clicked), no stale identities after the helper dies. Harness lesson:
+  headless Chrome 158 auto-denies the LNA permission and blocks page→
+  127.0.0.1 before ANY network layer (Playwright route interception never
+  sees the request; --disable-features=LocalNetworkAccess* doesn't lift it)
+  → the browser e2e injects scripts/task97_init_mock.js (fetch stub speaking
+  the exact wire contract) via --init-script, while the helper's HTTP layer
+  stays covered against REAL sockets by the python harness. Real users see
+  Chrome's one-time "allow local network" prompt — documented.
+- GATES: tsc 0 (strict), eslint 0/0, verify.sh --quick PASS. No ADR-0001
+  impact (stdlib only). Screenshots: task97-bridge-autostart-hint.png,
+  task97-bridge-auto-probe.png.
+
+EMBRIDGE / EMSIGNER — owner raised as "another option". Investigated:
+eMudhra emBridge = closed-source local REST helper (localhost.emudhra.com:
+26769; /DSC/Version, /DSC/ListToken, /DSC/ListCertificate, /DSC/PKCSSign;
+same token families), used by the MCA portal. Request bodies are AES-
+encrypted with a proprietary per-session key (encryptionKeyId) — reverse-
+engineering notes (Abm32/emudhra-embridge-arch-fix) confirm bodies cannot
+be hand-crafted; the API is otherwise NDA/SDK-gated. DECISION: do not
+integrate (unauditable third party, unverifiable contract); document as a
+coexisting alternative in bridge/README.md ("Alternatives"), pdfbridge
+stays the open digest-only default (9475 ≠ 26769, no port conflict).

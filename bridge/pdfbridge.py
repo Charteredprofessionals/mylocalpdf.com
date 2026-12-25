@@ -22,9 +22,20 @@
 # Run:  python3 pdfbridge.py                       # config auto-detected
 #       python3 pdfbridge.py --config c.json --port 9475 --library "C:\...\eTPKCS11.dll"
 #
+# Auto-start (recommended, Task 97):
+#       python3 pdfbridge.py --install-autostart
+#         → registers a login autostart so the helper sits quietly in the
+#           background at every sign-in (Windows: hidden pythonw launcher in
+#           the Startup folder; macOS: LaunchAgent; Linux: freedesktop
+#           autostart entry). With no console window the PIN is asked in its
+#           own small dialog window the first time the token signs.
+#       --uninstall-autostart removes it; --autostart-status prints state.
+#       Starting a second instance while one is already listening is harmless —
+#       it exits quietly instead of colliding on the port.
+#
 # Wire contract (must match src/engine/sign/bridge.ts):
 #   GET  /bridge/v1/health →
-#     {"ok":true,"name":"pdfbridge","version":"1.0.0","identities":[
+#     {"ok":true,"name":"pdfbridge","version":"1.1.0","identities":[
 #       {"id":"…","cn":"…","issuer":null,"notAfter":null,
 #        "cert":"<base64 DER>"}]}
 #   POST /bridge/v1/sign {"identity":"…","digest":"<64 hex chars>"} →
@@ -40,10 +51,12 @@ import json
 import os
 import sys
 import threading
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BRIDGE_NAME = "pdfbridge"
-BRIDGE_VERSION = "1.0.0"
+BRIDGE_VERSION = "1.1.0"
 DEFAULT_PORT = 9475
 DEFAULT_CONFIG = os.path.join(os.path.expanduser("~"), ".pdfbridge.json")
 
@@ -266,9 +279,39 @@ def ensure_token():
         token = Token(lib)
         STATE["token"] = token
     if token.session is None:
-        pin = os.environ.get("PDFBRIDGE_PIN") or input("Token PIN (kept in this process only, never logged): ")
+        pin = ask_pin("Token PIN (kept in this process only, never logged): ")
         token.open(pin)
     return token
+
+
+def ask_pin(prompt):
+    """Ask for the token PIN without ever persisting it:
+    PDFBRIDGE_PIN env → console input when a TTY exists → a small tkinter
+    dialog when the helper runs in the background (autostart has no console —
+    the PIN is typed into the helper's OWN window either way)."""
+    env = os.environ.get("PDFBRIDGE_PIN")
+    if env:
+        return env
+    if sys.stdin is not None and sys.stdin.isatty():
+        return input(prompt)
+    try:  # background mode: ask in the helper's own dialog window
+        import tkinter as tk
+        from tkinter import simpledialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        pin = simpledialog.askstring("pdfbridge", prompt, show="\u2022")
+        root.destroy()
+    except Pkcs11Error:
+        raise
+    except Exception:
+        raise Pkcs11Error(
+            "no console for the PIN prompt and no GUI toolkit available — "
+            "install python3-tk, run the helper in a terminal, or set PDFBRIDGE_PIN"
+        )
+    if pin is None:
+        raise Pkcs11Error("PIN entry cancelled")
+    return pin
 
 
 def current_identity(ident_id):
@@ -289,6 +332,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        # Chrome Private Network Access: when the editor tab is served from a
+        # less-private space (e.g. https://mylocalpdf.com → 127.0.0.1), Chrome
+        # sends a preflight with Access-Control-Request-Private-Network: true
+        # and BLOCKS the sign/health call unless the preflight answers with
+        # this header. Loopback-only, so the acknowledgment stays safe.
+        self.send_header("Access-Control-Allow-Private-Network", "true")
 
     def _json(self, code, payload):
         body = json.dumps(payload).encode("utf-8")
@@ -369,17 +418,182 @@ def load_config(path):
     return {}
 
 
+# ---- auto-start (Task 97) ---------------------------------------------------
+# One artifact per OS, no dependencies:
+#   windows → a .vbs launcher in the Startup folder that runs the helper with
+#             pythonw.exe, fully hidden (window style 0); the PIN is asked in
+#             its own tkinter dialog at first sign.
+#   macos   → a LaunchAgent plist with RunAtLoad (headless at login).
+#   linux   → a freedesktop autostart .desktop entry, Terminal=false.
+
+AUTOSTART_LABEL = "com.pdfeditor.pdfbridge"
+
+
+def host_os():
+    if os.name == "nt":
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+def _windows_startup_dir():
+    return os.path.join(
+        os.environ.get("APPDATA", os.path.expanduser("~")),
+        "Microsoft", "Windows", "Start Menu", "Programs", "Startup",
+    )
+
+
+def _autostart_artifact(target_os):
+    """(path, content, note) for the requested OS — nothing is written."""
+    script = os.path.abspath(sys.argv[0])
+    if target_os == "windows":
+        pythonw = sys.executable
+        if pythonw.lower().endswith("python.exe"):
+            pythonw = pythonw[: -len("python.exe")] + "pythonw.exe"
+        content = (
+            "' pdfbridge — local signing bridge for PdfEditor (auto-start)\n"
+            "' Runs hidden; the PIN is asked in its own dialog window the first\n"
+            "' time the token signs. Remove via: pdfbridge.py --uninstall-autostart\n"
+            'Set sh = CreateObject("WScript.Shell")\n'
+            f'sh.Run """{pythonw}"" ""{script}""", 0, False\n'
+        )
+        return os.path.join(_windows_startup_dir(), "pdfbridge.vbs"), content, "hidden pythonw launcher in the Startup folder"
+    if target_os == "macos":
+        content = (
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+            "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\">\n<dict>\n"
+            f"  <key>Label</key><string>{AUTOSTART_LABEL}</string>\n"
+            "  <key>ProgramArguments</key>\n  <array>\n"
+            f"    <string>{sys.executable}</string>\n"
+            f"    <string>{script}</string>\n"
+            "  </array>\n"
+            "  <key>RunAtLoad</key><true/>\n"
+            "  <key>KeepAlive</key><false/>\n"
+            "</dict>\n</plist>\n"
+        )
+        return (
+            os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", AUTOSTART_LABEL + ".plist"),
+            content,
+            "LaunchAgent (runs at login, headless)",
+        )
+    content = (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=pdfbridge\n"
+        "Comment=PdfEditor local signing bridge (PKCS#11, 127.0.0.1 only)\n"
+        f"Exec={sys.executable} {script}\n"
+        "Terminal=false\n"
+        "X-GNOME-Autostart-enabled=true\n"
+    )
+    return (
+        os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+                     "autostart", "pdfbridge.desktop"),
+        content,
+        "freedesktop autostart entry (runs at login, no terminal)",
+    )
+
+
+def install_autostart(target_os=None):
+    path, content, note = _autostart_artifact(target_os or host_os())
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(content)
+    return path, note
+
+
+def uninstall_autostart():
+    removed = []
+    candidates = (
+        os.path.join(_windows_startup_dir(), "pdfbridge.vbs"),
+        os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", AUTOSTART_LABEL + ".plist"),
+        os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+                     "autostart", "pdfbridge.desktop"),
+    )
+    for p in candidates:
+        try:
+            if os.path.isfile(p):
+                os.remove(p)
+                removed.append(p)
+        except OSError:
+            pass
+    return removed
+
+
+def bridge_port_alive(port):
+    """True when something answers /bridge/v1/health on 127.0.0.1:port — ANY
+    HTTP answer counts (a pdfbridge without an inserted token answers 503, and
+    that copy must still win the port)."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/bridge/v1/health", timeout=1.0):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except Exception:
+        return False
+
+
+def autostart_status(port):
+    path, _, note = _autostart_artifact(host_os())
+    return {
+        "version": BRIDGE_VERSION,
+        "os": host_os(),
+        "installed": os.path.isfile(path),
+        "artifact": path if os.path.isfile(path) else None,
+        "artifact_note": note,
+        "bridge_running": bridge_port_alive(port),
+        "port": port,
+    }
+
+
 def main():
     ap = argparse.ArgumentParser(description="PdfEditor local signing bridge (PKCS#11, 127.0.0.1 only)")
     ap.add_argument("--config", default=DEFAULT_CONFIG, help="config JSON path (library, port)")
     ap.add_argument("--port", type=int, default=None, help="listen port (default 9475)")
     ap.add_argument("--library", default=None, help="PKCS#11 library path (overrides config)")
+    ap.add_argument("--install-autostart", action="store_true",
+                    help="register a login autostart so the helper runs in the background")
+    ap.add_argument("--uninstall-autostart", action="store_true",
+                    help="remove the login autostart registration")
+    ap.add_argument("--autostart-status", action="store_true",
+                    help="print installed/running state as JSON")
+    ap.add_argument("--autostart-dry-run", choices=["windows", "macos", "linux"], default=None,
+                    help="print the autostart artifact for the given OS without writing it")
     args = ap.parse_args()
 
     STATE["config"] = load_config(args.config)
     if args.library:
         STATE["config"]["library"] = args.library
     port = args.port or int(STATE["config"].get("port", DEFAULT_PORT))
+
+    if args.autostart_dry_run:
+        path, content, note = _autostart_artifact(args.autostart_dry_run)
+        print(f"# {note}")
+        print(f"# path: {path}")
+        print(content, end="")
+        return 0
+    if args.uninstall_autostart:
+        removed = uninstall_autostart()
+        print("removed: " + ("; ".join(removed) if removed else "(nothing installed)"))
+        return 0
+    if args.install_autostart:
+        path, note = install_autostart()
+        print(f"pdfbridge starts itself in the background at every login ({note}).")
+        print(f"installed: {path}")
+        print("remove it anytime:  python pdfbridge.py --uninstall-autostart")
+        return 0
+    if args.autostart_status:
+        print(json.dumps(autostart_status(port), indent=2))
+        return 0
+
+    # single-instance guard: an autostarted background copy plus a manual start
+    # must not collide on the port — the second one simply steps aside
+    if bridge_port_alive(port):
+        print(f"{BRIDGE_NAME}: already running on http://127.0.0.1:{port} — nothing to do.")
+        print("(the running copy handles signing; close it first to use this window)")
+        return 0
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print(f"{BRIDGE_NAME} {BRIDGE_VERSION} listening on http://127.0.0.1:{port}")
@@ -393,7 +607,8 @@ def main():
         if STATE["token"]:
             STATE["token"].close()
         server.server_close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

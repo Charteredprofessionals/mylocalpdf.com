@@ -217,8 +217,10 @@ export function DscModal() {
     }
   };
 
-  // Task 91: probe the local signing bridge (health → identity list + certs)
-  const probe = async () => {
+  // Task 91: probe the local signing bridge (health → identity list + certs).
+  // Task 97: silent=true for the AUTO-probe — a miss just shows the setup
+  // hint below, no red error for a helper the user may not have installed.
+  const probe = async (silent = false) => {
     setProbing(true);
     setError(null);
     setBridgeInfo(null);
@@ -229,11 +231,25 @@ export function DscModal() {
       if (info.identities.length > 0) setBridgeSel(info.identities[0].id);
       logAction('dsc-bridge-probe', info.name, `${info.identities.length} identity(ies)`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Bridge probe failed');
+      if (!silent) setError(e instanceof Error ? e.message : 'Bridge probe failed');
     } finally {
       setProbing(false);
     }
   };
+
+  // Task 97: the helper auto-starts in the background (--install-autostart),
+  // so the panel probes for it on its own the moment the bridge source is
+  // picked — no first click required. Re-probes on each re-entry.
+  const autoProbedRef = useRef(false);
+  useEffect(() => {
+    if (idSrc !== 'bridge') {
+      autoProbedRef.current = false;
+      return;
+    }
+    if (autoProbedRef.current) return;
+    autoProbedRef.current = true;
+    void probe(true);
+  }, [idSrc]);
 
   // ---- pointer interactions on the placement stage ----
   const stagePoint = (e: { clientX: number; clientY: number }): [number, number] | null => {
@@ -568,11 +584,12 @@ export function DscModal() {
                 </>
               )}
               {!bridgeInfo && !probing && (
-                <p className="hint">
-                  Run the helper first: <code>python bridge/pdfbridge.py</code> (see bridge/README.md).
-                  It reads your token via PKCS#11 on 127.0.0.1 — the whole PDF stays in this tab;
-                  only the 32-byte SHA-256 digest crosses to the helper, and the PIN is typed into
-                  its own window.
+                <p className="hint" data-testid="dsc-bridge-hint">
+                  Helper not running — <code>python bridge/pdfbridge.py --install-autostart</code> starts it
+                  in the background at every login (one-time; <code>python bridge/pdfbridge.py</code> runs it
+                  for this session only). Chrome asks once to allow local-network access. The PDF stays
+                  in this tab; only the 32-byte digest crosses to 127.0.0.1, and the PIN is typed into
+                  the helper's own window.
                 </p>
               )}
             </div>

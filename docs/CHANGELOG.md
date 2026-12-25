@@ -2,6 +2,20 @@
 
 All notable changes are logged here (newest first). Each entry corresponds to a work-log task in `/home/z/my-project/worklog.md` with full E2E detail.
 
+## [3.30.0] — 2026-12-25
+
+### Added — Task 97: the signing bridge auto-starts in the background (owner: "IT SHOULD AUTO START IN BACKGROUND")
+
+- **Helper (bridge/pdfbridge.py v1.1.0)**: `--install-autostart` registers a login autostart so the helper sits in the background at every sign-in — Windows: hidden `pythonw` .vbs launcher in the Startup folder; macOS: LaunchAgent `com.pdfeditor.pdfbridge` (RunAtLoad); Linux: freedesktop `~/.config/autostart/pdfbridge.desktop`. `--uninstall-autostart` removes it, `--autostart-status` prints installed/running JSON, `--autostart-dry-run {windows,macos,linux}` previews the artifact for any OS. With no console window the PIN is asked in the helper's own tkinter dialog (memory-only, per the privacy contract); `PDFBRIDGE_PIN` env still wins.
+- **Single-instance guard**: a second `pdfbridge.py` on a live port exits 0 with "already running" instead of crashing on EADDRINUSE — autostart + manual start + repeated logins are all idempotent. Any HTTP answer on `/bridge/v1/health` counts (a tokenless helper answers 503 and still wins the port).
+- **Chrome Private Network Access**: the helper (and the harness mock) now answer preflights with `Access-Control-Allow-Private-Network: true` — Chrome blocks page→127.0.0.1 calls from a public origin without this acknowledgment. Real users additionally see Chrome's one-time Local-Network-Access permission prompt (documented in the README and the modal hint).
+- **Editor (DscModal)**: the bridge panel now **auto-probes** the helper the moment "USB token (local bridge)" is picked (re-probes on re-entry; silent — a miss just shows the hint, no red error), so with the autostart installed, identities appear with zero clicks. The not-running hint now leads with the one-time setup: `python bridge/pdfbridge.py --install-autostart`.
+- **Verified**: `scripts/verify_bridge_autostart.py` 33/33 (flags, all three OS dry-run artifact invariants incl. pythonw substitution, real install→status→uninstall on the host, single-instance guard, tokenless 503 health, status bridge_running tracking, PDFBRIDGE_PIN precedence) + browser E2E `scripts/e2e_task97_bridge_autostart.sh` 12/12 (auto-probe fires without Detect, setup hint + Chrome-prompt clause, no red error on silent miss, identity auto-population from the wire contract, no stale identities). Helper HTTP layer tested against real sockets; the browser side uses the wire-contract fetch stub because headless Chrome 158 auto-denies the LNA permission real users grant once. tsc 0 (strict), eslint 0/0, verify.sh --quick PASS.
+
+### Not integrated — eMudhra emBridge / eMSigner (owner raised as "another option")
+
+- emBridge (`localhost.emudhra.com:26769`; `/DSC/Version`, `/DSC/ListToken`, `/DSC/ListCertificate`, `/DSC/PKCSSign`) and emSigner are closed-source local helpers for the same tokens; the MCA portal works with them. Their request bodies are AES-encrypted with a proprietary per-session key and their API is not publicly documented (SDK under support contact), so the contract can neither be audited nor re-implemented honestly. Documented as a supported-alternative in `bridge/README.md` (coexists fine — different port); pdfbridge remains the open, digest-only default.
+
 ## [3.28.2] — 2026-12-25
 
 ### Fixed — Task 95: Acrobat font-extraction error ("Cannot extract the embedded font 'Carlito-Bold'")

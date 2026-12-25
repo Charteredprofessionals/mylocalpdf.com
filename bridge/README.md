@@ -28,7 +28,28 @@ PdfEditor (browser tab)                pdfbridge (this folder)              USB 
 1. **Python 3.8+** required. No `pip install` — the bridge uses only the
    standard library (`http.server` + `ctypes`).
 
-2. Start the helper:
+2. **Auto-start (recommended)** — one command, after which the helper starts
+   itself in the background at every login:
+
+   ```
+   python bridge/pdfbridge.py --install-autostart
+   ```
+
+   - Windows: a hidden `pythonw` launcher (.vbs) is placed in your Startup
+     folder — no console window, nothing to remember.
+   - macOS: a LaunchAgent (`com.pdfeditor.pdfbridge`) runs it headless at
+     login.
+   - Linux: a freedesktop autostart entry (`~/.config/autostart/pdfbridge.desktop`).
+   - With no console window the **PIN is asked in the helper's own small
+     dialog window** the first time it signs (still memory-only).
+   - Starting a second copy by hand is harmless — it detects the running one
+     and steps aside. `--autostart-status` shows installed/running state;
+     `--uninstall-autostart` removes it.
+   - Note: the first browser call may trigger Chrome's one-time
+     **"allow access to your local network"** prompt — that is Chrome's
+     Local Network Access permission for `127.0.0.1`, answer Allow once.
+
+3. Or start it manually for the current session only:
 
    ```
    Windows:  python bridge\pdfbridge.py --library "C:\Windows\System32\eTPKCS11.dll"
@@ -41,10 +62,10 @@ PdfEditor (browser tab)                pdfbridge (this folder)              USB 
    `--library` overrides. Persist your choice in `~/.pdfbridge.json`
    (see `config.example.json`).
 
-3. In PdfEditor: **Protect → DSC → "USB token (local bridge)" → Detect token**,
-   pick the identity, place the signature (or click a **Sign Here** box), press
-   **Sign PDF**. The token's PIN is asked **in the helper's window** the first
-   time it signs.
+4. In PdfEditor: **Protect → DSC → "USB token (local bridge)"** — the panel
+   probes for the helper automatically, pick the identity, place the signature
+   (or click a **Sign Here** box), press **Sign PDF**. The token's PIN is
+   asked **in the helper's window** the first time it signs.
 
 ## Security notes
 
@@ -77,3 +98,20 @@ PKCS#11 covers every mainstream Indian DSC token, so the CryptoAPI
 one contract. If your token vendor ships **only** a CSP (no PKCS#11 DLL),
 ask them for the PKCS#11 library; every certified India DPI DSC token ships
 one.
+
+## Alternatives: eMudhra emBridge / eMSigner
+
+eMudhra's **emBridge** (`localhost.emudhra.com:26769` — endpoints
+`/DSC/Version`, `/DSC/ListToken`, `/DSC/ListCertificate`, `/DSC/PKCSSign`)
+and the older **emSigner** desktop utility are free closed-source helpers
+that connect the same USB tokens to web applications, and the MCA portal
+works with them. PdfEditor does not integrate with them: their request
+bodies are **AES-encrypted with a proprietary per-session key** (not
+publicly documented — integration requires eMudhra's SDK under support
+contact), so their contract can neither be audited nor re-implemented
+independently. This bridge stays the built-in option because it is
+**open-source, dependency-free, and digest-only**: the browser tab sends
+exactly 32 bytes, the code is this one readable file, and no third party
+is in the loop. If you already sign through emBridge for MCA filings, both
+can coexist — emBridge keeps its port, pdfbridge keeps 9475.
+
